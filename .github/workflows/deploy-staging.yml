@@ -71,8 +71,10 @@ jobs:
       - name: Validate env example
         run: npm run env:check
 
-      - name: Type check
-        run: npx tsc --noEmit
+      # `npm run build` type-checks like `tsc --noEmit` and emits dist/, which
+      # tests/scripts/reencrypt-webhook-secrets.test.ts needs, so build before testing.
+      - name: Type check and build
+        run: npm run build
 
       - name: Run tests
         run: npm test
@@ -80,9 +82,6 @@ jobs:
           CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4
           JWT_SECRET: test-secret
           DB_PATH: ':memory:'
-
-      - name: Build
-        run: npm run build
 
       - name: Dry-run deploy script ordering
         # Validates that the deploy script's dependency/build ordering is correct:

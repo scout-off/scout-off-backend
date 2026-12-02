@@ -91,8 +91,10 @@ jobs:
       - name: Validate env example
         run: npm run env:check
 
-      - name: Type check
-        run: npx tsc --noEmit
+      # `npm run build` type-checks like `tsc --noEmit` and emits dist/, which
+      # tests/scripts/reencrypt-webhook-secrets.test.ts needs, so build before testing.
+      - name: Type check and build
+        run: npm run build
 
       - name: Lint
         run: npm run lint
@@ -107,9 +109,6 @@ jobs:
       - name: Security audit
         # Fail on high-severity vulnerabilities; moderate are logged but not blocking
         run: npm audit --audit-level=high
-
-      - name: Build
-        run: npm run build
 
       - name: Verify dist/index.js produced
         run: |
