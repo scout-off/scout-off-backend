@@ -193,7 +193,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     const payload = verifyToken(header.slice(7));
     // isTokenRevoked is async; we must chain into a Promise to avoid blocking
     // the event loop while still sending the 401 on the same request lifecycle.
-    isTokenRevoked(payload.jti)
+    return isTokenRevoked(payload.jti)
       .then(async (revoked) => {
         if (revoked) {
           logger.warn({ method: req.method, path: req.path, error: 'Token revoked' });
@@ -300,7 +300,7 @@ export function requireRole(...allowedRoles: string[]) {
         return;
       }
 
-      isTokenRevoked(payload.jti)
+      return isTokenRevoked(payload.jti)
         .then(async (revoked) => {
           if (revoked) {
             logger.warn({

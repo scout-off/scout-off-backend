@@ -110,8 +110,11 @@ jobs:
       - name: Validate Helm env-var wiring (issue #1043)
         run: bash scripts/validate-helm-env-wiring.sh
 
-      - name: Type check (src)
-        run: node node_modules/.bin/tsc --noEmit
+      # `npm run build` type-checks src exactly like `tsc --noEmit` and also
+      # emits dist/, which tests/scripts/reencrypt-webhook-secrets.test.ts
+      # (and the script it exercises) load.
+      - name: Type check and build (src)
+        run: npm run build
 
       - name: Type check (scripts)
         run: node node_modules/.bin/tsc --noEmit -p tsconfig.scripts.json
@@ -179,8 +182,11 @@ jobs:
 
       - run: npm ci
 
-      - name: Type check (src)
-        run: node node_modules/.bin/tsc --noEmit
+      # `npm run build` type-checks src exactly like `tsc --noEmit` and also
+      # emits dist/, which tests/scripts/reencrypt-webhook-secrets.test.ts
+      # (and the script it exercises) load.
+      - name: Type check and build (src)
+        run: npm run build
 
       - name: Run test suite against DB_DRIVER=postgres
         run: npm run test:postgres

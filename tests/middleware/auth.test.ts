@@ -36,7 +36,7 @@ describe('requireAuth', () => {
   it('calls next() for a valid JWT', async () => {
     const token = sign({ sub: 'GTEST', role: 'player' });
     const { req, res, next } = makeReqRes(token);
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
     expect(next).toHaveBeenCalledTimes(1);
     expect(req.account).toBe('GTEST');
@@ -44,7 +44,7 @@ describe('requireAuth', () => {
 
   it('returns 401 when Authorization header is missing', async () => {
     const { req, res, next } = makeReqRes();
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'UNAUTHORIZED' }));
@@ -53,7 +53,7 @@ describe('requireAuth', () => {
 
   it('returns 401 for an invalid token', async () => {
     const { req, res, next } = makeReqRes('not.a.valid.token');
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'TOKEN_INVALID' }));
@@ -63,7 +63,7 @@ describe('requireAuth', () => {
   it('returns 401 for an expired token', async () => {
     const token = sign({ sub: 'GTEST' }, SECRET, -1); // already expired
     const { req, res, next } = makeReqRes(token);
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'TOKEN_EXPIRED' }));
@@ -73,7 +73,7 @@ describe('requireAuth', () => {
   it('creates an audit event with action:auth_failed on missing token', async () => {
     const spy = jest.spyOn(auditService, 'logAuditEvent');
     const { req, res, next } = makeReqRes(undefined, '/api/scouts/wallet/subscription');
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -88,7 +88,7 @@ describe('requireAuth', () => {
   it('creates an audit event with action:auth_failed on invalid token', async () => {
     const spy = jest.spyOn(auditService, 'logAuditEvent');
     const { req, res, next } = makeReqRes('bad.token.here');
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'auth_failed', reason: 'Invalid or expired token' }),
@@ -99,7 +99,7 @@ describe('requireAuth', () => {
   it('does not include raw JWT in the audit event', async () => {
     const spy = jest.spyOn(auditService, 'logAuditEvent');
     const { req, res, next } = makeReqRes('bad.token.here');
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
     const call = spy.mock.calls[0][0];
     expect(JSON.stringify(call)).not.toContain('bad.token.here');
@@ -115,7 +115,7 @@ describe('requireAuth', () => {
 
     jest.spyOn(tokenBlocklist, 'isTokenRevoked').mockResolvedValueOnce(true);
 
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
 
     expect(res.status).toHaveBeenCalledWith(401);
@@ -130,7 +130,7 @@ describe('requireAuth', () => {
 
     jest.spyOn(tokenBlocklist, 'isTokenRevoked').mockResolvedValueOnce(false);
 
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
 
     expect(next).toHaveBeenCalledTimes(1);
@@ -146,7 +146,7 @@ describe('requireAuth', () => {
       .spyOn(tokenBlocklist, 'isTokenRevoked')
       .mockRejectedValueOnce(new Error('store unavailable'));
 
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
 
     // Fail-open: legitimate traffic must not be blocked when the store is down
@@ -159,7 +159,7 @@ describe('requireRole', () => {
   it('calls next() when role matches', async () => {
     const token = sign({ sub: 'GTEST', role: 'validator' });
     const { req, res, next } = makeReqRes(token);
-    requireRole('validator')(req, res, next);
+    await requireRole('validator')(req, res, next);
     await flushPromises();
     expect(next).toHaveBeenCalledTimes(1);
   });
@@ -167,7 +167,7 @@ describe('requireRole', () => {
   it('returns 403 when role does not match', async () => {
     const token = sign({ sub: 'GTEST', role: 'player' });
     const { req, res, next } = makeReqRes(token);
-    requireRole('validator')(req, res, next);
+    await requireRole('validator')(req, res, next);
     await flushPromises();
     expect(res.status).toHaveBeenCalledWith(403);
     expect(next).not.toHaveBeenCalled();
@@ -175,7 +175,7 @@ describe('requireRole', () => {
 
   it('returns 401 when Authorization header is missing', async () => {
     const { req, res, next } = makeReqRes();
-    requireRole('validator')(req, res, next);
+    await requireRole('validator')(req, res, next);
     await flushPromises();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'UNAUTHORIZED' }));
@@ -185,7 +185,7 @@ describe('requireRole', () => {
   it('returns 401 for an expired token', async () => {
     const token = sign({ sub: 'GTEST', role: 'validator' }, SECRET, -1);
     const { req, res, next } = makeReqRes(token);
-    requireRole('validator')(req, res, next);
+    await requireRole('validator')(req, res, next);
     await flushPromises();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'TOKEN_EXPIRED' }));
@@ -196,7 +196,7 @@ describe('requireRole', () => {
     const pastExp = Math.floor(Date.now() / 1000) - 7200;
     const token = jwt.sign({ sub: 'GTEST', role: 'validator', exp: pastExp }, SECRET);
     const { req, res, next } = makeReqRes(token);
-    requireRole('validator')(req, res, next);
+    await requireRole('validator')(req, res, next);
     await flushPromises();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'TOKEN_EXPIRED' }));
@@ -207,7 +207,7 @@ describe('requireRole', () => {
     const spy = jest.spyOn(auditService, 'logAuditEvent');
     const token = sign({ sub: 'GWALLET', role: 'player' });
     const { req, res, next } = makeReqRes(token, '/api/admin/stats');
-    requireRole('admin')(req, res, next);
+    await requireRole('admin')(req, res, next);
     await flushPromises();
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -223,7 +223,7 @@ describe('requireRole', () => {
   it('creates an audit event with action:auth_failed on missing token for requireRole', async () => {
     const spy = jest.spyOn(auditService, 'logAuditEvent');
     const { req, res, next } = makeReqRes(undefined, '/api/admin/stats');
-    requireRole('admin')(req, res, next);
+    await requireRole('admin')(req, res, next);
     await flushPromises();
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -242,7 +242,7 @@ describe('requireRole', () => {
 
     jest.spyOn(tokenBlocklist, 'isTokenRevoked').mockResolvedValueOnce(true);
 
-    requireRole('validator')(req, res, next);
+    await requireRole('validator')(req, res, next);
     await flushPromises();
 
     expect(res.status).toHaveBeenCalledWith(401);
@@ -280,7 +280,7 @@ describe('token rejection matrix (#1220)', () => {
         jest.spyOn(tokenBlocklist, 'isTokenRevoked').mockResolvedValueOnce(true);
       }
       const { req, res, next } = makeReqRes(token);
-      requireAuth(req, res, next);
+      await requireAuth(req, res, next);
       await flushPromises();
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: expectedError }));
@@ -292,7 +292,7 @@ describe('token rejection matrix (#1220)', () => {
   it('calls next() for a valid, non-revoked token', async () => {
     const token = sign({ sub: 'GTEST', role: 'player' });
     const { req, res, next } = makeReqRes(token);
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
     expect(next).toHaveBeenCalledTimes(1);
     expect(res.status).not.toHaveBeenCalled();
@@ -309,7 +309,7 @@ describe('JWT key rotation (#273)', () => {
   it('accepts a token signed with the current JWT_SECRET', async () => {
     const token = sign({ sub: 'GTEST', role: 'player' }, SECRET);
     const { req, res, next } = makeReqRes(token);
-    requireAuth(req, res, next);
+    await requireAuth(req, res, next);
     await flushPromises();
     expect(next).toHaveBeenCalledTimes(1);
   });
@@ -322,7 +322,7 @@ describe('JWT key rotation (#273)', () => {
     const { requireAuth: requireAuthFresh } = require('../../src/middleware/auth');
     const token = jwt.sign({ sub: 'GTEST', role: 'player' }, PREV_SECRET, { expiresIn: '1h' });
     const { req, res, next } = makeReqRes(token);
-    requireAuthFresh(req, res, next);
+    await requireAuthFresh(req, res, next);
     await flushPromises();
     expect(next).toHaveBeenCalledTimes(1);
   });
@@ -336,7 +336,7 @@ describe('JWT key rotation (#273)', () => {
       expiresIn: '1h',
     });
     const { req, res, next } = makeReqRes(token);
-    requireAuthFresh(req, res, next);
+    await requireAuthFresh(req, res, next);
     await flushPromises();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(next).not.toHaveBeenCalled();

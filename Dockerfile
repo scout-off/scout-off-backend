@@ -56,7 +56,11 @@ LABEL org.opencontainers.image.title="${TITLE}" \
 # and never needs npm at runtime, so drop the npm/npx bundled with the base
 # image: it is unused attack surface and the source of every HIGH finding in
 # the CI Trivy scan (vulnerable copies of brace-expansion, picomatch, etc.).
+# `apk upgrade` pulls Alpine security fixes (e.g. musl, zlib) that land before
+# the pinned base-image digest is bumped, so the Trivy gate doesn't go red on
+# OS CVEs that already have a fixed package.
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup \
+  && apk upgrade --no-cache \
   && apk add --no-cache tini \
   && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
