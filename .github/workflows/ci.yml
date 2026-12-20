@@ -94,6 +94,13 @@ jobs:
       - name: Check for unsafe SQL string interpolation
         run: npm run check:sql-injection
 
+      # Fails when event symbols emitted by the contracts (Symbol::new /
+      # symbol_short! used as the first topic of env.events().publish) and the
+      # backend's CONTRACT_EVENT_TYPES / decoder aliases diverge without an
+      # explicit, reviewed entry in contracts/event-drift-allowlist.json.
+      - name: Check contract event symbol drift
+        run: node scripts/check-contract-event-drift.cjs
+
       # The Helm chart's defaults must stay internally consistent: SQLite is
       # single-process, so the default topology is one replica with HPA/PDB
       # disabled, and the SQLite + multi-replica combination must be loudly

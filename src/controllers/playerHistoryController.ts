@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { ApiResponse } from '../types';
 import { ErrorCode } from '../utils/errorCodes';
 import { playerIdSchema } from '../utils/playerIdValidator';
+import { resolveMetadataUri } from '../services/ipfs';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -29,28 +30,90 @@ export interface FieldDiff {
 /** Map of field name → { from, to } for fields that changed between two versions. */
 export type ProfileDiff = Record<string, FieldDiff>;
 
+/** Result of resolving a metadata URI into a parsed profile document. */
+export interface ResolvedMetadata {
+  resolved: boolean;
+  data?: Record<string, unknown>;
+  reason?: string;
+}
+
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
 const versionParamSchema = z.coerce.number().int().min(1, 'version must be a positive integer');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+/** Fields that the player-facing API normally redacts and must never be diffed. */
+const REDACTED_FIELDS = new Set<string>([
+  'email',
+  'phone',
+  'wallet',
+  'walletAddress',
+  'privateKey',
+  'secret',
+  'password',
+  'internalNotes',
+]);
+
+/** Maximum size (bytes) of a metadata document we are willing to parse. */
+const MAX_METADATA_BYTES = 64 * 1024;
+
+/** Timeout (ms) for resolving a metadata URI. */
+const METADATA_FETCH_TIMEOUT_MS = 5_000;
+
+/** In-memory cache keyed by CID/URI. IPFS content is immutable, so no TTL is needed. */
+const metadataCache = new Map<string, ResolvedMetadata>();
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Recursively remove fields that the player-facing API redacts. */
+function stripRedacted(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripRedacted);
+  }
+  if (!isPlainObject(value)) {
+    return value;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (REDACTED_FIELDS.has(key)) continue;
+    out[key] = stripRedacted(val);
+  }
+  return out;
+}
+
 /**
- * Compute a field-level diff between two plain objects.
- * Returns only the keys whose values changed (added, removed, or updated).
- * Format: { fieldName: { from: oldValue, to: newValue } }
+ * Compute a field-level diff between two plain objects, including nested
+ * paths (e.g. `stats.goals`). Returns only the paths whose values changed
+ * (added, removed, or updated).
+ * Format: { fieldPath: { from: oldValue, to: newValue } }
  */
-function diffObjects(prev: Record<string, unknown>, curr: Record<string, unknown>): ProfileDiff {
+function diffObjects(
+  prev: Record<string, unknown>,
+  curr: Record<string, unknown>,
+  prefix = '',
+): ProfileDiff {
   const allKeys = new Set([...Object.keys(prev), ...Object.keys(curr)]);
   const diff: ProfileDiff = {};
 
   for (const key of allKeys) {
-    const fromVal = Object.prototype.hasOwnProperty.call(prev, key) ? prev[key] : undefined;
-    const toVal = Object.prototype.hasOwnProperty.call(curr, key) ? curr[key] : undefined;
+    const path = prefix ? `${prefix}.${key}` : key;
+    const hasFrom = Object.prototype.hasOwnProperty.call(prev, key);
+    const hasTo = Object.prototype.hasOwnProperty.call(curr, key);
+    const fromVal = hasFrom ? prev[key] : undefined;
+    const toVal = hasTo ? curr[key] : undefined;
+
+    // Recurse into nested plain objects when both sides are objects
+    if (isPlainObject(fromVal) && isPlainObject(toVal)) {
+      Object.assign(diff, diffObjects(fromVal, toVal, path));
+      continue;
+    }
 
     // Use JSON comparison so nested objects/arrays are compared by value
     if (JSON.stringify(fromVal) !== JSON.stringify(toVal)) {
-      diff[key] = { from: fromVal ?? null, to: toVal ?? null };
+      diff[path] = { from: fromVal ?? null, to: toVal ?? null };
     }
   }
 
@@ -58,12 +121,55 @@ function diffObjects(prev: Record<string, unknown>, curr: Record<string, unknown
 }
 
 /**
- * Convert a history row's metadata_uri into a plain key-value object suitable
- * for diffing. The only field tracked at the DB level is `metadata_uri`; this
- * wrapper makes the diff output uniform and extensible if more fields are
- * added to the history table in the future.
+ * Resolve a metadata URI into a parsed, redaction-stripped profile document.
+ * Results are cached by URI/CID. Never throws: on failure returns
+ * `{ resolved: false, reason }` so callers can degrade gracefully.
  */
-function rowToSnapshot(metadataUri: string): Record<string, unknown> {
+async function resolveMetadata(metadataUri: string): Promise<ResolvedMetadata> {
+  const cached = metadataCache.get(metadataUri);
+  if (cached) return cached;
+
+  let result: ResolvedMetadata;
+  try {
+    const raw = await resolveMetadataUri(metadataUri, {
+      maxBytes: MAX_METADATA_BYTES,
+      timeoutMs: METADATA_FETCH_TIMEOUT_MS,
+    });
+
+    if (raw === null || raw === undefined) {
+      result = { resolved: false, reason: 'metadata not found' };
+    } else {
+      const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+      if (Buffer.byteLength(text, 'utf8') > MAX_METADATA_BYTES) {
+        result = { resolved: false, reason: 'metadata exceeds size limit' };
+      } else {
+        const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!isPlainObject(parsed)) {
+          result = { resolved: false, reason: 'metadata is not a JSON object' };
+        } else {
+          result = { resolved: true, data: stripRedacted(parsed) as Record<string, unknown> };
+        }
+      }
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'unknown error';
+    result = { resolved: false, reason: `metadata fetch failed: ${message}` };
+  }
+
+  metadataCache.set(metadataUri, result);
+  return result;
+}
+
+/**
+ * Convert a history row's metadata_uri into a plain key-value object suitable
+ * for diffing. When the metadata document can be resolved, the parsed (and
+ * redacted) profile fields are used; otherwise we fall back to the URI-only
+ * snapshot so the request still succeeds.
+ */
+function rowToSnapshot(metadataUri: string, resolved?: ResolvedMetadata): Record<string, unknown> {
+  if (resolved?.resolved && resolved.data) {
+    return resolved.data;
+  }
   return { metadataUri };
 }
 
@@ -117,7 +223,8 @@ export async function getPlayerHistory(
   }
 
   // Newest-first for list view (DESC by changed_at)
-  const rows = await getPlayerProfileHistory(playerId);
+  // Use the resolved player_id so wallet-addressed callers get their history.
+  const rows = await getPlayerProfileHistory(player.player_id);
 
   // Build version numbers: version = total - index (so oldest = v1, newest = vN)
   const total = rows.length;
@@ -181,7 +288,8 @@ export async function getPlayerHistoryVersion(
   }
 
   // Fetch oldest-first so index 0 = version 1
-  const rows = await getPlayerProfileHistoryVersioned(playerId);
+  // Use the resolved player_id so wallet-addressed callers get their history.
+  const rows = await getPlayerProfileHistoryVersioned(player.player_id);
   const row = rows[version - 1];
 
   if (!row) {
@@ -254,7 +362,8 @@ export async function getPlayerHistoryDiff(
   }
 
   // Fetch oldest-first so index 0 = version 1
-  const rows = await getPlayerProfileHistoryVersioned(playerId);
+  // Use the resolved player_id so wallet-addressed callers get their history.
+  const rows = await getPlayerProfileHistoryVersioned(player.player_id);
   const currRow = rows[version - 1];
 
   if (!currRow) {
@@ -268,10 +377,22 @@ export async function getPlayerHistoryDiff(
 
   const prevRow = version > 1 ? rows[version - 2] : null;
 
-  const prevSnapshot = prevRow ? rowToSnapshot(prevRow.metadata_uri) : {};
-  const currSnapshot = rowToSnapshot(currRow.metadata_uri);
+  // Resolve both metadata documents (cached per CID). Failures degrade to a
+  // URI-only diff rather than failing the request.
+  const currResolved = await resolveMetadata(currRow.metadata_uri);
+  const prevResolved = prevRow ? await resolveMetadata(prevRow.metadata_uri) : undefined;
+
+  const prevSnapshot = prevRow ? rowToSnapshot(prevRow.metadata_uri, prevResolved) : {};
+  const currSnapshot = rowToSnapshot(currRow.metadata_uri, currResolved);
 
   const diff = diffObjects(prevSnapshot, currSnapshot);
+
+  const resolved = currResolved.resolved && (!prevRow || Boolean(prevResolved?.resolved));
+  const reason = !currResolved.resolved
+    ? currResolved.reason
+    : prevResolved && !prevResolved.resolved
+      ? prevResolved.reason
+      : undefined;
 
   res.json({
     success: true,
@@ -279,6 +400,8 @@ export async function getPlayerHistoryDiff(
       version,
       previousVersion: prevRow ? version - 1 : null,
       diff,
+      resolved,
+      ...(reason ? { reason } : {}),
     },
   });
 }

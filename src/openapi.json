@@ -3550,7 +3550,7 @@
         ],
         "summary": "Returns a field-level diff between version N and N-1.",
         "operationId": "getPlayerHistoryDiff",
-        "description": "Returns a field-level diff between version N and N-1.\nAdmin or profile owner only.",
+        "description": "Returns a field-level diff between version N and N-1.\nAdmin or profile owner only.\n\nBoth versions' `metadata_uri` values are resolved through the IPFS gateway\nlogic (strict size limit, timeout, and a cache keyed by CID since IPFS\ncontent is immutable) and the parsed metadata JSON documents are compared\nwith the object diff helper. Nested paths are reported with dot notation\n(e.g. `stats.goals`). Fields that the player-facing API normally redacts\nare never included in the diff.\n\nIf either metadata document cannot be fetched, the endpoint degrades\ngracefully: it falls back to a URI-only diff and sets `resolved: false`\nwith a `reason` instead of failing the request.",
         "parameters": [
           {
             "name": "playerId",
@@ -3573,7 +3573,123 @@
         ],
         "responses": {
           "200": {
-            "description": "{ success: true, data: { version, previousVersion, diff: { field: { from, to } } } }"
+            "description": "{ success: true, data: { version, previousVersion, resolved, reason?, diff: { [path]: { from, to } } } } - Field-level diff of the resolved metadata documents. `resolved` is false (with `reason`) when metadata could not be fetched and the diff falls back to `metadataUri` only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "previousVersion",
+                        "resolved",
+                        "diff"
+                      ],
+                      "properties": {
+                        "version": {
+                          "type": "integer",
+                          "description": "The requested 1-based version number"
+                        },
+                        "previousVersion": {
+                          "type": "integer",
+                          "description": "The predecessor version number (version - 1)"
+                        },
+                        "resolved": {
+                          "type": "boolean",
+                          "description": "True when both metadata documents were fetched and compared field-by-field; false when the diff fell back to the metadata URI only"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "description": "Present when resolved is false; explains why metadata could not be resolved"
+                        },
+                        "diff": {
+                          "type": "object",
+                          "description": "Map of changed field paths (dot notation for nested fields, e.g. stats.goals) to their previous and new values. When resolved is false, only metadataUri is present.",
+                          "additionalProperties": {
+                            "type": "object",
+                            "required": [
+                              "from",
+                              "to"
+                            ],
+                            "properties": {
+                              "from": {
+                                "nullable": true,
+                                "description": "Value in the previous version (null when the field was added)"
+                              },
+                              "to": {
+                                "nullable": true,
+                                "description": "Value in the requested version (null when the field was removed)"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "resolved": {
+                    "summary": "Field-level diff of resolved metadata",
+                    "value": {
+                      "success": true,
+                      "data": {
+                        "version": 3,
+                        "previousVersion": 2,
+                        "resolved": true,
+                        "diff": {
+                          "name": {
+                            "from": "Ada Obi",
+                            "to": "Ada Obi-Nwosu"
+                          },
+                          "position": {
+                            "from": "Midfielder",
+                            "to": "Attacking Midfielder"
+                          },
+                          "stats.goals": {
+                            "from": 4,
+                            "to": 7
+                          },
+                          "region": {
+                            "from": null,
+                            "to": "Lagos"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "unresolved": {
+                    "summary": "Gateway failure — URI-only fallback",
+                    "value": {
+                      "success": true,
+                      "data": {
+                        "version": 3,
+                        "previousVersion": 2,
+                        "resolved": false,
+                        "reason": "metadata fetch failed: gateway timeout",
+                        "diff": {
+                          "metadataUri": {
+                            "from": "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+                            "to": "ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "{ success: false, error: string } - Invalid playerId or version"

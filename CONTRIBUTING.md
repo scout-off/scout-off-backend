@@ -9,6 +9,7 @@ Welcome! This guide covers contribution workflows, code standards, and critical 
 - [Choosing an Issue](#choosing-an-issue)
 - [Contribution Workflow](#contribution-workflow)
 - [Adding a Route](#adding-a-route)
+- [Adding a Contract Event Type](#adding-a-contract-event-type)
 - [Code Quality Standards](#code-quality-standards)
 - [Security & Dependency Review](#security--dependency-review)
 - [GitHub Labels and Priority Levels](#github-labels-and-priority-levels)
@@ -393,6 +394,39 @@ router
       [docs/mutating-route-validation.md](docs/mutating-route-validation.md)
 - [ ] Unit tests for new logic and an integration test for the endpoint
 
+## Adding a Contract Event Type
+
+Contract events flow from Soroban contracts through the indexer into the
+backend. Adding or renaming an event touches four places, and CI enforces that
+they stay in sync:
+
+1. **Emit the event in the contract** — publish it with a symbol as the first
+   topic, e.g. `env.events().publish((Symbol::new(&env, "player_registered"),), data)`
+   or `symbol_short!("player_rg")`. Shared event helpers live in
+   `contracts/shared/src/events.rs`.
+2. **Register the type in `CONTRACT_EVENT_TYPES`** in
+   [`src/types/index.ts`](src/types/index.ts). This is the canonical list of
+   event types the backend knows about.
+3. **Handle it in the decoder** — add or update the alias mapping in
+   `typeAliases` in [`src/services/indexer/decode.ts`](src/services/indexer/decode.ts)
+   so the on-chain symbol (including short forms such as `player_rg`) resolves
+   to the canonical type, and add a handler branch if the event carries state
+   the indexer must persist.
+4. **Record intentional differences in the allow-list** — if an emitted symbol
+   is deliberately not handled by the backend, or a backend type is synthetic
+   (never emitted on-chain), add an entry with a `reason` to
+   [`contracts/event-drift-allowlist.json`](contracts/event-drift-allowlist.json).
+
+`scripts/check-contract-event-drift.cjs` compares the symbols emitted by
+`contracts/*/src/**/*.rs` against `CONTRACT_EVENT_TYPES` (resolving decoder
+aliases) and fails when there is unexplained drift. It runs in both
+`.github/workflows/ci.yml` and `.github/workflows/contract-ci.yml`, so run it
+locally before opening a PR:
+
+```bash
+node scripts/check-contract-event-drift.cjs
+```
+
 ## Code Quality Standards
 
 ### Pre-commit Hook
@@ -453,6 +487,12 @@ npx lint-staged
 
   ```bash
   npm run check:sql-injection
+  ```
+
+- **Contract Event Drift Check**: emitted contract event symbols must match `CONTRACT_EVENT_TYPES` (or be listed with a reason in `contracts/event-drift-allowlist.json`) — see [Adding a Contract Event Type](#adding-a-contract-event-type)
+
+  ```bash
+  node scripts/check-contract-event-drift.cjs
   ```
 
 - **Types**: Use strict TypeScript; avoid `any` types where possible

@@ -63,6 +63,8 @@ import {
   countStuckPendingPins,
 } from '../db';
 import { observeIpfsLatency, setStuckPendingPinsCount } from '../middleware/metrics';
+import { safeFetch } from '../utils/ssrfSafeFetch';
+import { cacheGet, cacheSet } from '../utils/cache';
 
 const tracer = trace.getTracer('scout-off-backend');
 
@@ -689,6 +691,114 @@ export async function reconcilePendingPins(options?: {
   return result;
 }
 
+// ── Metadata resolution (history diff, #2054) ────────────────────────────────
+
+/** Maximum size of a metadata document we are willing to download. */
+export const MAX_METADATA_BYTES = 256 * 1024; // 256 KiB
+/** Timeout for a single metadata fetch attempt. */
+export const METADATA_FETCH_TIMEOUT_MS = 5000;
+/** How long resolved metadata is cached (IPFS content is immutable). */
+export const METADATA_CACHE_TTL_SECONDS = 24 * 60 * 60;
+
+export type MetadataResolveResult =
+  | { ok: true; cid: string; data: Record<string, unknown>; fromCache: boolean }
+  | { ok: false; cid: string | null; reason: string };
+
+const metadataMemoryCache = new Map<string, Record<string, unknown>>();
+
+/** Exposed for test teardown only — do not call in production code. */
+export function clearMetadataCache(): void {
+  metadataMemoryCache.clear();
+}
+
+/**
+ * Extract the CID from an `ipfs://` URI, or return null for non-IPFS URIs.
+ */
+function extractCidFromUri(uri: string): string | null {
+  if (!uri.startsWith('ipfs://')) return null;
+  const rest = uri.slice('ipfs://'.length).replace(/^ipfs\//, '');
+  const cid = rest.split(/[/?#]/)[0];
+  return cid || null;
+}
+
+/**
+ * Resolve a metadata URI (`ipfs://CID` or `https://…`) to its parsed JSON
+ * document. Results are cached by CID (or by URI for non-IPFS sources) since
+ * IPFS content is immutable.
+ *
+ * Never throws: failures are returned as `{ ok: false, reason }` so callers
+ * can degrade gracefully.
+ */
+export async function resolveMetadataUri(uri: string): Promise<MetadataResolveResult> {
+  if (!uri || typeof uri !== 'string') {
+    return { ok: false, cid: null, reason: 'missing_uri' };
+  }
+
+  const cid = extractCidFromUri(uri);
+  const cacheKey = cid ? `ipfs:metadata:${cid}` : `ipfs:metadata:uri:${uri}`;
+
+  const memCached = metadataMemoryCache.get(cacheKey);
+  if (memCached) {
+    return { ok: true, cid: cid ?? '', data: memCached, fromCache: true };
+  }
+
+  try {
+    const redisCached = await cacheGet(cacheKey);
+    if (redisCached) {
+      const parsed = JSON.parse(redisCached) as Record<string, unknown>;
+      metadataMemoryCache.set(cacheKey, parsed);
+      return { ok: true, cid: cid ?? '', data: parsed, fromCache: true };
+    }
+  } catch {
+    // Cache read failures are non-fatal — fall through to the network.
+  }
+
+  const candidates: string[] = cid ? gatewayUrls(cid) : [uri];
+
+  let lastReason = 'fetch_failed';
+  for (const url of candidates) {
+    try {
+      const res = await safeFetch(url, {
+        timeoutMs: METADATA_FETCH_TIMEOUT_MS,
+        maxBytes: MAX_METADATA_BYTES,
+        headers: { accept: 'application/json' },
+      });
+      if (!res.ok) {
+        lastReason = `http_${res.status}`;
+        continue;
+      }
+      const text = res.body;
+      if (Buffer.byteLength(text, 'utf8') > MAX_METADATA_BYTES) {
+        lastReason = 'response_too_large';
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        lastReason = 'invalid_json';
+        continue;
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        lastReason = 'invalid_json';
+        continue;
+      }
+      const data = parsed as Record<string, unknown>;
+      metadataMemoryCache.set(cacheKey, data);
+      try {
+        await cacheSet(cacheKey, JSON.stringify(data), METADATA_CACHE_TTL_SECONDS);
+      } catch {
+        // Cache write failures are non-fatal.
+      }
+      return { ok: true, cid: cid ?? '', data, fromCache: false };
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : 'fetch_failed';
+    }
+  }
+
+  return { ok: false, cid, reason: lastReason };
+}
+
 export default {
   pinJson,
   pinFile,
@@ -703,4 +813,6 @@ export default {
   clearPinJsonCache,
   getPinJsonCacheSize,
   unpinCid,
+  resolveMetadataUri,
+  clearMetadataCache,
 };

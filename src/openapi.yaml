@@ -2553,6 +2553,17 @@ paths:
       description: |-
         Returns a field-level diff between version N and N-1.
         Admin or profile owner only.
+
+        The metadata JSON referenced by each version's `metadata_uri` (ipfs://CID or
+        https) is resolved through the IPFS gateway (strict size limit, timeout, and a
+        cache keyed by CID since IPFS content is immutable) and the parsed documents are
+        compared field by field. Nested paths are reported with dot notation (e.g.
+        `stats.goals`). Fields that the player-facing API normally redacts are never
+        included in the diff.
+
+        If either metadata document cannot be fetched, the endpoint degrades gracefully:
+        it falls back to a URI-only diff (`metadataUri`) and sets `resolved: false` with
+        a `reason` instead of failing the request.
       parameters:
         - name: playerId
           in: path
@@ -2568,7 +2579,144 @@ paths:
           description: 1-based version number (1 = oldest snapshot, has no diff predecessor)
       responses:
         '200':
-          description: '{ success: true, data: { version, previousVersion, diff: { field: { from, to } } } }'
+          description: >-
+            { success: true, data: { version, previousVersion, resolved, reason?, changed,
+            added, removed, diff } } - Field-level diff between the two metadata documents.
+            `changed` maps field paths to `{ from, to }`, `added` maps paths to their new
+            value, and `removed` maps paths to their previous value. `diff` is retained as a
+            flat `{ field: { from, to } }` map for backwards compatibility. When `resolved`
+            is false, `reason` explains why metadata could not be fetched and only
+            `metadataUri` appears in the diff.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - success
+                  - data
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    required:
+                      - version
+                      - previousVersion
+                      - resolved
+                      - changed
+                      - added
+                      - removed
+                      - diff
+                    properties:
+                      version:
+                        type: integer
+                        description: The requested 1-based version number
+                      previousVersion:
+                        type: integer
+                        description: The predecessor version number (version - 1)
+                      resolved:
+                        type: boolean
+                        description: >-
+                          True when both metadata documents were fetched and compared field
+                          by field; false when the response fell back to a URI-only diff.
+                      reason:
+                        type: string
+                        nullable: true
+                        description: >-
+                          Present when `resolved` is false — why metadata could not be
+                          fetched (e.g. gateway timeout, size limit exceeded, invalid JSON).
+                      changed:
+                        type: object
+                        additionalProperties:
+                          type: object
+                          required:
+                            - from
+                            - to
+                          properties:
+                            from:
+                              nullable: true
+                              description: Value in the previous version
+                            to:
+                              nullable: true
+                              description: Value in the requested version
+                        description: >-
+                          Map of changed field paths (dot notation, e.g. `stats.goals`) to
+                          their previous and new values.
+                      added:
+                        type: object
+                        additionalProperties: true
+                        description: >-
+                          Map of field paths present only in the requested version to their
+                          values.
+                      removed:
+                        type: object
+                        additionalProperties: true
+                        description: >-
+                          Map of field paths present only in the previous version to their
+                          values.
+                      diff:
+                        type: object
+                        additionalProperties:
+                          type: object
+                          required:
+                            - from
+                            - to
+                          properties:
+                            from:
+                              nullable: true
+                            to:
+                              nullable: true
+                        description: >-
+                          Backwards-compatible flat map of `{ field: { from, to } }` for
+                          changed fields.
+              examples:
+                resolved:
+                  summary: Field-level diff of two resolved metadata documents
+                  value:
+                    success: true
+                    data:
+                      version: 3
+                      previousVersion: 2
+                      resolved: true
+                      changed:
+                        name:
+                          from: Ada Obi
+                          to: Ada Obi-Nwosu
+                        stats.goals:
+                          from: 12
+                          to: 15
+                      added:
+                        stats.assists: 4
+                      removed:
+                        stats.yellow_cards: 2
+                      diff:
+                        name:
+                          from: Ada Obi
+                          to: Ada Obi-Nwosu
+                        stats.goals:
+                          from: 12
+                          to: 15
+                unresolved:
+                  summary: Gateway failure — falls back to a URI-only diff
+                  value:
+                    success: true
+                    data:
+                      version: 3
+                      previousVersion: 2
+                      resolved: false
+                      reason: IPFS gateway timeout while fetching metadata
+                      changed:
+                        metadataUri:
+                          from: ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi
+                          to: ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
+                      added: {}
+                      removed: {}
+                      diff:
+                        metadataUri:
+                          from: ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi
+                          to: ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
         '400':
           description: '{ success: false, error: string } - Invalid playerId or version'
         '404':
