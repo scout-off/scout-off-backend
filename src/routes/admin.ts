@@ -103,6 +103,7 @@ import config from '../config';
 import { getRetentionDryRun } from '../controllers/retentionController';
 import { getEncryptionStatusEndpoint } from '../controllers/encryptionController';
 import { adminReactivateWebhook } from '../controllers/webhookSubscriptionController';
+import { adminEraseScout } from '../controllers/scoutErasureController';
 
 /** Stricter rate limit for bulk import — 5 requests per minute per IP (relaxed in tests). */
 const importRateLimit = rateLimit({
@@ -1063,5 +1064,35 @@ router
   .route('/encryption/status')
   .get(requireRole('admin'), getEncryptionStatusEndpoint)
   .all(methodNotAllowed(['GET']));
+
+/**
+ * POST /api/admin/scouts/:wallet/erase
+ *
+ * Admin-initiated erasure (right to be forgotten) of a scout wallet (#2027).
+ * Deletes or irreversibly pseudonymizes all personal data for the wallet
+ * across bookmarks, folders, notes, saved searches, notifications, API keys,
+ * webhooks, sessions, idempotency keys, contact unlocks, profile views and
+ * subscriptions, revokes all tokens and closes SSE sessions. Audit log entries
+ * are retained with PII redacted. On-chain data cannot be erased.
+ *
+ * The admin actor is recorded in the audit entry. Idempotent: re-running
+ * reports zero changes.
+ *
+ * @param wallet {string} - Stellar public key of the scout wallet to erase
+ * @response 200 { success: true, data: { wallet, tables: Record<string, number>, totals, alreadyErased } }
+ * @response 400 { success: false, error: string } - Invalid wallet address
+ * @response 401 { success: false, error: string } - Missing token
+ * @response 403 { success: false, error: string } - Non-admin role
+ * @auth Bearer (admin role required)
+ */
+router
+  .route('/scouts/:wallet/erase')
+  .post(
+    requireRole('admin'),
+    validateParams(walletAddressSchema),
+    validateBody(emptyBodySchema),
+    adminEraseScout,
+  )
+  .all(methodNotAllowed(['POST']));
 
 export default router;

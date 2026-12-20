@@ -38,6 +38,7 @@ export const typeDefs = /* GraphQL */ `
     playerId: String!
     milestoneType: String
     evidenceUri: String
+    evidenceHash: String
     approved: Boolean
     approvedBy: String
     submittedAt: Int

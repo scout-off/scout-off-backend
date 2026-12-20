@@ -81,6 +81,8 @@ import { validateBody } from '../middleware/validate';
 import { walletRateLimit } from '../middleware/rateLimit';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
 import { emptyBodySchema } from '../validators/emptyBody';
+import { requireFreshSep10Token } from '../middleware/requireFreshSep10Token';
+import { eraseScout } from '../controllers/scoutErasureController';
 import config from '../config';
 
 const router = Router();
@@ -1142,5 +1144,43 @@ router
     getScoutDashboard,
   )
   .all(methodNotAllowed(['GET', 'HEAD']));
+
+// ─── Scout account erasure (#2027) ────────────────────────────────────────────
+
+/**
+ * POST /api/scouts/:wallet/erase
+ *
+ * Right-to-be-forgotten erasure for a scout wallet. Deletes or irreversibly
+ * pseudonymizes all personal data held for the wallet (bookmarks, folders,
+ * notes, saved searches, notifications, API keys, webhooks + deliveries +
+ * dead letters, sessions, idempotency keys), pseudonymizes financial records
+ * (contact_unlocks, subscriptions) while keeping amounts and on-chain tx refs,
+ * and retains audit_log entries with PII redacted. On-chain data cannot be
+ * erased.
+ *
+ * Requires a fresh SEP-10 token (issued within the configured re-confirmation
+ * window) to prove the owner is present at the time of erasure. Idempotent:
+ * a second call succeeds and reports zero changes.
+ *
+ * @param wallet {string} - Scout's Stellar public key
+ * @response 200 { success: true, data: { wallet, alreadyErased, counts: Record<string, number>, totalChanges: number } }
+ * @response 400 { success: false, error: string } - Invalid wallet address
+ * @response 401 { success: false, error: string } - Missing/invalid token or wallet mismatch
+ * @response 403 { success: false, error: string } - Scout role required or stale SEP-10 token
+ * @response 429 { success: false, error: string } - Rate limit exceeded
+ * @auth Bearer (scout role required; wallet must match authenticated account; fresh SEP-10 token)
+ */
+router
+  .route('/:wallet/erase')
+  .post(
+    requireRole('scout'),
+    requireWalletOwner(),
+    requireApiKeyScope('write:account'),
+    requireFreshSep10Token(),
+    walletRateLimit(),
+    validateBody(emptyBodySchema),
+    eraseScout,
+  )
+  .all(methodNotAllowed(['POST']));
 
 export default router;

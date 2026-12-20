@@ -161,6 +161,80 @@ For the canonical on-chain and off-chain tier relationship and architecture,
 refer to the contract specifications and the canonical taxonomy issue tracked
 in the repository.
 
+## Milestone Evidence Integrity
+
+A milestone's `evidence_uri` alone does not guarantee that the evidence reviewed
+at submission time is the same evidence that exists at approval time. URIs can
+point to mutable locations (HTTPS), and even IPFS CIDs are not checked against
+the bytes that were actually reviewed. To close this gap, every milestone is
+bound to an immutable digest of its evidence, and that binding is verified end
+to end.
+
+### On-Chain Anchoring (`submit_milestone_v2`)
+
+The progress contract (`contracts/progress/src/lib.rs`) stores a 32-byte
+SHA-256 digest alongside the URI:
+
+```rust
+pub fn submit_milestone_v2(
+    env: Env,
+    validator: Address,
+    player_id: u64,
+    milestone_type: MilestoneType,
+    evidence_uri: String,
+    evidence_hash: BytesN<32>,
+) -> u64
+```
+
+- `evidence_hash` is the SHA-256 of the canonical evidence bytes.
+- It is persisted in `MilestoneData` and emitted in the `milestone_submitted`
+  event, so the anchor is observable from the event log.
+- The legacy `submit_milestone(validator, player_id, milestone_type, evidence_uri)`
+  entrypoint remains available for existing clients during the deprecation
+  window. It records a zeroed digest and is treated as **unverified** by the
+  backend approval path.
+
+### Backend Submission Flow (`POST /api/validators/milestone`)
+
+When a validator submits a milestone:
+
+1. **Uploaded evidence** — the backend computes the SHA-256 of the uploaded
+   bytes directly.
+2. **Referenced URIs** — the backend fetches the resource (subject to size
+   limits) and hashes the fetched bytes.
+3. **IPFS URIs** — the CID's multihash is decoded (via the `multiformats`
+   dependency) and verified to match the content. A CID/content mismatch is
+   rejected before submission.
+4. The resulting digest is passed to `submit_milestone_v2` and persisted in
+   `pending_milestones.evidence_hash`.
+
+### Approval-Time Re-Verification
+
+Before approving a pending milestone, the backend re-fetches and re-hashes the
+evidence and compares it against the stored `evidence_hash` (and, for IPFS, the
+CID multihash). If the content no longer matches, approval is refused with a
+dedicated error code:
+
+| Condition                                   | Error code                |
+| ------------------------------------------- | ------------------------- |
+| Evidence bytes no longer match stored hash  | `EVIDENCE_HASH_MISMATCH`  |
+| IPFS CID multihash does not match content   | `EVIDENCE_CID_MISMATCH`   |
+
+This prevents approval of evidence that was swapped after review, and ensures
+that the on-chain anchor always corresponds to the bytes that were approved.
+
+### API and GraphQL Exposure
+
+Milestone responses include the anchored digest as `evidenceHash` (lowercase
+hex, 64 characters):
+
+- **REST** — `GET /api/players/:id/milestones` and
+  `GET /api/validators/milestones` include `evidenceHash` on each milestone
+  object. The OpenAPI schemas (`src/openapi.yaml`, `src/openapi.json`) document
+  the field and the `EVIDENCE_HASH_MISMATCH` / `EVIDENCE_CID_MISMATCH` error
+  responses.
+- **GraphQL** — the `Milestone` type exposes `evidenceHash: String!`.
+
 ## Trial Offer Expiry and Cancellation
 
 A trial offer is a time-sensitive, real-world proposal. The platform

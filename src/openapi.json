@@ -387,6 +387,57 @@
           }
         }
       },
+      "ScoutErasureCounts": {
+        "type": "object",
+        "description": "Per-table row counts affected by a scout erasure (#2027). Contains counts only — never the erased data.",
+        "additionalProperties": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "ScoutErasureResult": {
+        "type": "object",
+        "required": [
+          "wallet",
+          "status",
+          "counts",
+          "tokensRevoked",
+          "sseSessionsClosed"
+        ],
+        "properties": {
+          "wallet": {
+            "type": "string",
+            "description": "Wallet the erasure was performed for"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "in_progress",
+              "noop"
+            ],
+            "description": "`noop` when a repeated erasure found nothing left to change"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ScoutErasureCounts"
+          },
+          "tokensRevoked": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of tokens/sessions revoked for the wallet"
+          },
+          "sseSessionsClosed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of open SSE streams terminated for the wallet"
+          },
+          "jobId": {
+            "type": "string",
+            "nullable": true,
+            "description": "Identifier of the resumable erasure job when long-running parts are processed asynchronously"
+          }
+        }
+      },
       "Milestone": {
         "type": "object",
         "properties": {
@@ -2216,6 +2267,70 @@
           },
           "403": {
             "description": "{ success: false, error: string } - Non-admin role"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-role": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/wallets/{wallet}/erase": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Admin variant of scout account erasure (right to be forgotten) for a wallet.",
+        "operationId": "adminEraseScoutAccount",
+        "description": "Admin variant of scout account erasure (#2027). Performs the same\nper-table delete/pseudonymize/retain actions documented in\n`docs/data-privacy.md` as `POST /api/scouts/{wallet}/erase`, but does not\nrequire a fresh SEP-10 token from the wallet owner. The action is audited\nwith the acting admin, time and per-table counts (never the erased data).\nIdempotent: a second run succeeds and reports zero changes.",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Stellar public key of the wallet to erase"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Optional audit reason for the erasure"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: { wallet, status, counts, tokensRevoked, sseSessionsClosed, jobId? } }"
+          },
+          "400": {
+            "description": "{ success: false, error: string } - Invalid wallet address"
+          },
+          "401": {
+            "description": "{ success: false, error: string } - Missing token"
+          },
+          "403": {
+            "description": "{ success: false, error: string } - Non-admin role"
+          },
+          "409": {
+            "description": "{ success: false, error: string } - Erasure already in progress"
           }
         },
         "security": [
@@ -6753,6 +6868,76 @@
           "scout"
         ],
         "x-api-key-scope": "write:webhooks",
+        "x-owner-only": true
+      }
+    },
+    "/scouts/{wallet}/erase": {
+      "post": {
+        "tags": [
+          "scouts"
+        ],
+        "summary": "Erase (right to be forgotten) all personal data for the authenticated scout wallet.",
+        "operationId": "eraseScoutAccount",
+        "description": "Erase (right to be forgotten) all personal data for the authenticated scout\nwallet (#2027). Requires re-confirmation via a fresh SEP-10 token issued\nwithin the configured window (see `freshTokenMaxAgeSeconds`).\n\nPer-table behaviour is documented in `docs/data-privacy.md`:\n  - delete: scout_bookmarks, bookmark_folders, scout_player_notes,\n    scout_saved_searches, saved_search_notifications, api_keys,\n    webhook_subscriptions, webhook_deliveries, webhook_dead_letters,\n    wallet_token_sessions, idempotency_keys\n  - pseudonymize: profile_views (hashed viewer id), contact_unlocks and\n    subscriptions (amounts and on-chain tx refs retained, wallet replaced\n    with a salted hash)\n  - retain: audit_log entries (PII redacted)\n\nAll tokens for the wallet are revoked and open SSE sessions are terminated.\nOn-chain data cannot be erased. The operation is idempotent: running it a\nsecond time succeeds and reports zero changes.",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Scout's Stellar public key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Must be true to acknowledge the irreversible nature of erasure"
+                  }
+                },
+                "required": [
+                  "confirm"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: { wallet, status, counts, tokensRevoked, sseSessionsClosed, jobId? } }"
+          },
+          "400": {
+            "description": "{ success: false, error: string } - Invalid wallet address or missing confirmation"
+          },
+          "401": {
+            "description": "{ success: false, error: string } - Missing or invalid token"
+          },
+          "403": {
+            "description": "{ success: false, error: string } - Wallet mismatch or token not fresh enough for re-confirmation"
+          },
+          "409": {
+            "description": "{ success: false, error: string } - Erasure already in progress"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-role": [
+          "scout"
+        ],
         "x-owner-only": true
       }
     },
