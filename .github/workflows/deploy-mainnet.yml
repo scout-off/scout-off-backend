@@ -79,9 +79,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: '.nvmrc'
           cache: npm
@@ -133,7 +133,7 @@ jobs:
             .
           mv "$RUNNER_TEMP/release.tar.gz" release.tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mainnet-release
           path: release.tar.gz
@@ -155,7 +155,7 @@ jobs:
     outputs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -236,7 +236,7 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Log in to GHCR
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -275,12 +275,12 @@ jobs:
         id: set-url
         run: echo "url=${{ secrets.MAINNET_URL }}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: mainnet-release
 
       - name: Upload release to mainnet server
-        uses: appleboy/scp-action@v0.1.7
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v0.1.7
         with:
           host: ${{ secrets.MAINNET_HOST }}
           username: ${{ secrets.MAINNET_SSH_USER }}
@@ -289,7 +289,7 @@ jobs:
           target: ${{ secrets.MAINNET_DEPLOY_PATH }}
 
       - name: Extract and deploy (blue-green)
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee8978220b43da64ed07 # v1.2.0
         env:
           DEPLOY_PATH: ${{ secrets.MAINNET_DEPLOY_PATH }}
         with:
@@ -334,7 +334,7 @@ jobs:
 
       - name: Rollback on readiness failure
         if: failure()
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee8978220b43da64ed07 # v1.2.0
         env:
           DEPLOY_PATH: ${{ secrets.MAINNET_DEPLOY_PATH }}
         with:
@@ -358,7 +358,7 @@ jobs:
     environment: mainnet
     steps:
       - name: Re-encrypt webhook secrets on server
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee8978220b43da64ed07 # v1.2.0
         env:
           DEPLOY_PATH: ${{ secrets.MAINNET_DEPLOY_PATH }}
           WEBHOOK_SECRET_ENCRYPTION_KEY: ${{ secrets.WEBHOOK_SECRET_ENCRYPTION_KEY }}

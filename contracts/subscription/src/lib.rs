@@ -23,6 +23,18 @@ const BASE_FEE_STROOPS: i128 = 1_000_000;
 /// Fee multiplier for premium tier (tier 2) relative to basic (tier 1).
 const PREMIUM_TIER_MULTIPLIER: i128 = 2;
 
+/// Valid subscription tier: basic.
+pub const TIER_BASIC: u32 = 1;
+
+/// Valid subscription tier: premium.
+pub const TIER_PREMIUM: u32 = 2;
+
+/// Minimum accepted subscription duration in days.
+pub const MIN_DURATION_DAYS: u32 = 1;
+
+/// Maximum accepted subscription duration in days (one year).
+pub const MAX_DURATION_DAYS: u32 = 365;
+
 // ---------------------------------------------------------------------------
 // Data types
 // ---------------------------------------------------------------------------
@@ -161,12 +173,38 @@ impl SubscriptionContract {
         Ok(())
     }
 
+    /// Validate that `tier` is one of the supported tiers.
+    ///
+    /// Returns [`Error::InvalidTier`] for any value other than
+    /// [`TIER_BASIC`] or [`TIER_PREMIUM`].
+    fn validate_tier(tier: u32) -> Result<(), Error> {
+        match tier {
+            TIER_BASIC | TIER_PREMIUM => Ok(()),
+            _ => Err(Error::InvalidTier),
+        }
+    }
+
+    /// Validate that `duration_days` is within the accepted range.
+    ///
+    /// Returns [`Error::InvalidInput`] when `duration_days` is outside
+    /// `MIN_DURATION_DAYS..=MAX_DURATION_DAYS`.
+    fn validate_duration(duration_days: u32) -> Result<(), Error> {
+        if duration_days < MIN_DURATION_DAYS || duration_days > MAX_DURATION_DAYS {
+            return Err(Error::InvalidInput);
+        }
+        Ok(())
+    }
+
     /// Calculate the subscription fee in stroops.
     ///
     /// fee = BASE_FEE * tier_multiplier * duration_days
-    /// Uses checked arithmetic to prevent overflow (Error::Overflow on failure).
+    /// Rejects unsupported tiers with [`Error::InvalidTier`] and out-of-range
+    /// durations with [`Error::InvalidInput`]. Uses checked arithmetic to
+    /// prevent overflow (Error::Overflow on failure).
     fn calculate_subscription_fee(tier: u32, duration_days: u32) -> Result<i128, Error> {
-        let tier_multiplier: i128 = if tier <= 1 {
+        Self::validate_tier(tier)?;
+        Self::validate_duration(duration_days)?;
+        let tier_multiplier: i128 = if tier == TIER_BASIC {
             1
         } else {
             PREMIUM_TIER_MULTIPLIER
@@ -214,6 +252,8 @@ impl SubscriptionContract {
         if is_paused(&env) {
             return Err(Error::ContractPaused);
         }
+        Self::validate_tier(tier)?;
+        Self::validate_duration(duration_days)?;
         scout.require_auth();
 
         let fee = Self::calculate_subscription_fee(tier, duration_days)?;
@@ -1061,5 +1101,101 @@ mod tests {
         let (client, _admin, _token_addr) = setup(&env);
         let (major, _minor, _patch) = client.version();
         assert_eq!(major, 0);
+    }
+
+    // ── tier / duration validation ───────────────────────────────────────────
+
+    #[test]
+    fn subscribe_rejects_invalid_tiers() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+
+        for tier in [0u32, 3u32, u32::MAX] {
+            assert_eq!(
+                client.try_subscribe(&scout, &tier, &30u32),
+                Err(Ok(Error::InvalidTier)),
+                "tier {tier} must be rejected"
+            );
+        }
+        assert!(!client.is_subscribed(&scout));
+        assert_eq!(client.get_fee_balance(), 0);
+    }
+
+    #[test]
+    fn subscribe_accepts_valid_tiers() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+
+        assert!(client.try_subscribe(&scout, &TIER_BASIC, &30u32).is_ok());
+        assert!(client.try_subscribe(&scout, &TIER_PREMIUM, &30u32).is_ok());
+    }
+
+    #[test]
+    fn subscribe_rejects_out_of_range_durations() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+
+        for duration in [0u32, MAX_DURATION_DAYS + 1, u32::MAX] {
+            assert_eq!(
+                client.try_subscribe(&scout, &TIER_BASIC, &duration),
+                Err(Ok(Error::InvalidInput)),
+                "duration {duration} must be rejected"
+            );
+        }
+        assert!(!client.is_subscribed(&scout));
+        assert_eq!(client.get_fee_balance(), 0);
+    }
+
+    #[test]
+    fn subscribe_accepts_boundary_durations() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+
+        assert!(client.try_subscribe(&scout, &TIER_BASIC, &MIN_DURATION_DAYS).is_ok());
+        assert!(client.try_subscribe(&scout, &TIER_BASIC, &MAX_DURATION_DAYS).is_ok());
+    }
+
+    #[test]
+    fn calculate_subscription_fee_validates_inputs() {
+        assert_eq!(
+            SubscriptionContract::calculate_subscription_fee(0, 30),
+            Err(Error::InvalidTier)
+        );
+        assert_eq!(
+            SubscriptionContract::calculate_subscription_fee(3, 30),
+            Err(Error::InvalidTier)
+        );
+        assert_eq!(
+            SubscriptionContract::calculate_subscription_fee(u32::MAX, 30),
+            Err(Error::InvalidTier)
+        );
+        assert_eq!(
+            SubscriptionContract::calculate_subscription_fee(TIER_BASIC, 0),
+            Err(Error::InvalidInput)
+        );
+        assert_eq!(
+            SubscriptionContract::calculate_subscription_fee(TIER_BASIC, MAX_DURATION_DAYS + 1),
+            Err(Error::InvalidInput)
+        );
+        assert_eq!(
+            SubscriptionContract::calculate_subscription_fee(TIER_BASIC, 30),
+            Ok(30_000_000)
+        );
+        assert_eq!(
+            SubscriptionContract::calculate_subscription_fee(TIER_PREMIUM, 30),
+            Ok(60_000_000)
+        );
     }
 }

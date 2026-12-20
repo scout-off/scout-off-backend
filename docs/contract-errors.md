@@ -34,6 +34,8 @@ an extra code, or if a pre-existing value changes.
 | 20   | `FeeBpsOutOfRange`         | `FEE_BPS_OUT_OF_RANGE`       | 400  | Fee is outside 0–10 000 bps             |
 | 21   | `ConnectionNotFound`       | `CONNECTION_NOT_FOUND`       | 404  | No such scout–player connection         |
 | 22   | `ConnectionAlreadyClosed`  | `CONNECTION_ALREADY_CLOSED`  | 409  | Connection already closed               |
+| 23   | `InvalidTier`              | `VALIDATION_ERROR`           | 400  | Subscription tier is not a valid tier   |
+| 24   | `InvalidDuration`          | `VALIDATION_ERROR`           | 400  | Subscription duration is out of range   |
 
 ## How failures reach clients
 

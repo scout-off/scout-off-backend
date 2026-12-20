@@ -28,6 +28,9 @@ export interface ScoredPlayerRow extends PlayerRow {
   search_score: number;
 }
 
+export type PlayerSortBy = 'relevance' | 'tier' | 'region' | 'created_at';
+export type PlayerSortOrder = 'asc' | 'desc';
+
 export interface QueryPlayersOptions {
   region?: string;
   position?: string;
@@ -35,6 +38,9 @@ export interface QueryPlayersOptions {
   limit?: number;
   offset?: number;
   includeDeactivated?: boolean;
+  sortBy?: PlayerSortBy;
+  sortOrder?: PlayerSortOrder;
+  cursor?: string | null;
 }
 
 export interface PlayerProfileHistoryRow {
@@ -669,9 +675,29 @@ export async function queryPlayers(opts: QueryPlayersOptions): Promise<PlayerRow
   const { where, params } = buildPlayerWhereClause(opts);
   const limit = opts.limit ?? 20;
   const offset = opts.offset ?? 0;
-  // sql-injection-check-ignore: `where` is built from hardcoded `col = ?` conditions; values are bound via params.
-  const sql = `SELECT * FROM players ${where} ORDER BY created_at ASC LIMIT ? OFFSET ?`;
-  return timedQueryAsync(sql, () => getDriver().all<PlayerRow>(sql, [...params, limit, offset]));
+  const sortBy = opts.sortBy ?? 'created_at';
+  const sortOrder = opts.sortOrder ?? 'asc';
+
+  // When no explicit sort/cursor is requested, keep the historical
+  // `created_at ASC` ordering used by the player list endpoint.
+  if (!opts.sortBy && !opts.cursor) {
+    // sql-injection-check-ignore: `where` is built from hardcoded `col = ?` conditions; values are bound via params.
+    const sql = `SELECT * FROM players ${where} ORDER BY created_at ASC LIMIT ? OFFSET ?`;
+    return timedQueryAsync(sql, () => getDriver().all<PlayerRow>(sql, [...params, limit, offset]));
+  }
+
+  const result = await searchPlayers({
+    region: opts.region,
+    position: opts.position,
+    minTier: opts.minTier,
+    includeDeactivated: opts.includeDeactivated,
+    limit,
+    offset,
+    sortBy,
+    sortOrder,
+    cursor: opts.cursor ?? null,
+  });
+  return result.data;
 }
 
 export async function countPlayers(
@@ -694,8 +720,8 @@ export interface SearchPlayersOptions {
   minTier?: number;
   limit?: number;
   offset?: number;
-  sortBy?: 'relevance' | 'tier' | 'region' | 'created_at';
-  sortOrder?: 'asc' | 'desc';
+  sortBy?: PlayerSortBy;
+  sortOrder?: PlayerSortOrder;
   cursor?: string | null;
   includeDeactivated?: boolean;
 }
@@ -705,13 +731,14 @@ export interface SearchPlayersResult {
   nextCursor: string | null;
 }
 
-function encodeCursor(values: (string | number)[]): string {
+export function encodeCursor(values: (string | number)[]): string {
   return Buffer.from(JSON.stringify(values)).toString('base64');
 }
 
-function decodeCursor(cursor: string): (string | number)[] | null {
+export function decodeCursor(cursor: string): (string | number)[] | null {
   try {
-    return JSON.parse(Buffer.from(cursor, 'base64').toString('utf8'));
+    const decoded = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8'));
+    return Array.isArray(decoded) ? decoded : null;
   } catch {
     return null;
   }
@@ -755,7 +782,8 @@ export async function searchPlayers(opts: SearchPlayersOptions): Promise<SearchP
     if (useCursor) {
       const decoded = decodeCursor(opts.cursor as string);
       if (decoded && decoded.length >= 2) {
-        cursorWhere = 'AND (search_score, player_id) < (?, ?)';
+        const op = sortOrder === 'asc' ? '>' : '<';
+        cursorWhere = `AND (search_score, player_id) ${op} (?, ?)`;
         cursorParams.push(decoded[0] as number, decoded[1] as string);
       }
     }
@@ -771,7 +799,7 @@ export async function searchPlayers(opts: SearchPlayersOptions): Promise<SearchP
     )
     SELECT * FROM scored
     ${cursorWhere}
-    ORDER BY search_score DESC, player_id ASC
+    ORDER BY search_score ${direction}, player_id ASC
     LIMIT ? ${offsetClause}`;
 
     const allParams = [...params, ...cursorParams, fetchLimit];

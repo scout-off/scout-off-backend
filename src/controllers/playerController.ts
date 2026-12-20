@@ -342,6 +342,123 @@ interface FilterPlayersResult {
 }
 
 /**
+ * Serialize a raw player row into the player-list response shape.
+ * Shared by GET /api/players and saved-search execution so both return
+ * identical objects (tier names, metadata URI casing, enrichment).
+ */
+export function serializePlayer(row: PlayerRow): Record<string, unknown> {
+  return {
+    player_id: row.player_id,
+    wallet: row.wallet,
+    position: row.position,
+    region: row.region,
+    metadataUri: row.metadata_uri,
+    progress_level: row.progress_level,
+    created_at: row.created_at,
+    registered_at: row.registered_at,
+    progress_tier_name: tierName(row.progress_level as number),
+    ...enrichPlayerResult(row.progress_level),
+  };
+}
+
+export interface PlayerListQuery {
+  region?: string;
+  position?: string;
+  minTier?: number;
+  sortBy: 'relevance' | 'tier' | 'region' | 'created_at';
+  sortOrder: 'asc' | 'desc';
+  page: number;
+  pageSize: number;
+  cursor?: string;
+}
+
+export interface PlayerListResult {
+  data: Record<string, unknown>[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pages: number;
+  nextCursor: string | null;
+}
+
+/**
+ * Normalize and validate player-list filter parameters. Accepts either a raw
+ * query object (Express `req.query`) or an already-parsed filter object (e.g.
+ * stored saved-search filters). Position aliases are resolved to their
+ * canonical form and free-text values are sanitized.
+ */
+export function parsePlayerListQuery(input: Record<string, unknown>): PlayerListQuery {
+  const { region, position, sortBy, sortOrder, page, pageSize, cursor } = filterSchema.parse(input);
+  const sanitizedRegion = region ? sanitizeInput(region) : undefined;
+  const sanitizedPosition = position ? sanitizeInput(position) : undefined;
+  const normalizedPosition = sanitizedPosition
+    ? normalizePositionOrFallback(sanitizedPosition)
+    : undefined;
+  return {
+    region: sanitizedRegion,
+    position: normalizedPosition,
+    sortBy,
+    sortOrder,
+    page: page ?? 1,
+    pageSize,
+    cursor,
+  };
+}
+
+/**
+ * Execute a player-list query through the shared search/count pipeline and
+ * return serialized rows plus pagination metadata.
+ */
+export async function executePlayerListQuery(
+  query: PlayerListQuery,
+  minTier?: number,
+): Promise<PlayerListResult> {
+  const { region, position, sortBy, sortOrder, page, pageSize, cursor } = query;
+
+  let rows: PlayerRow[];
+  let nextCursor: string | null;
+
+  if (cursor) {
+    const searchResult = await searchPlayers({
+      region,
+      position,
+      minTier,
+      sortBy,
+      sortOrder,
+      limit: pageSize,
+      cursor,
+    });
+    rows = searchResult.data;
+    nextCursor = searchResult.nextCursor;
+  } else {
+    const searchResult = await searchPlayers({
+      region,
+      position,
+      minTier,
+      sortBy,
+      sortOrder,
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
+    });
+    rows = searchResult.data;
+    nextCursor = searchResult.nextCursor;
+  }
+
+  const total = await countPlayers({ region, position, minTier });
+  const pages = Math.ceil(total / pageSize);
+  const enriched = rows.map(serializePlayer);
+
+  return {
+    data: enriched,
+    total,
+    page,
+    pageSize,
+    pages,
+    nextCursor,
+  };
+}
+
+/**
  * Return a copy of `obj` containing only the keys present in `allowedFields`.
  * If `allowedFields` is null/empty the original object is returned unchanged.
  */
@@ -415,13 +532,10 @@ export async function filterPlayers(
     return;
   }
   const minTier = tierResult.tier;
-  const { region, position, sortBy, sortOrder, page, pageSize, cursor, fields } =
-    filterSchema.parse(req.query);
-  const sanitizedRegion = region ? sanitizeInput(region) : undefined;
-  const sanitizedPosition = position ? sanitizeInput(position) : undefined;
-  const normalizedPosition = sanitizedPosition
-    ? normalizePositionOrFallback(sanitizedPosition)
-    : undefined;
+  const { fields } = filterSchema.parse(req.query);
+  const query = parsePlayerListQuery(req.query);
+  const { region: sanitizedRegion, position: normalizedPosition, sortBy, sortOrder, page, pageSize, cursor } =
+    query;
 
   const requestedFields = fields
     ? new Set(
@@ -457,64 +571,7 @@ export async function filterPlayers(
   }
 
   const resolvedPage = page ?? 1;
-
-  let rows: PlayerRow[];
-  let nextCursor: string | null;
-
-  if (cursor) {
-    const searchResult = await searchPlayers({
-      region: sanitizedRegion,
-      position: normalizedPosition,
-      minTier,
-      sortBy,
-      sortOrder,
-      limit: pageSize,
-      cursor,
-    });
-    rows = searchResult.data;
-    nextCursor = searchResult.nextCursor;
-  } else {
-    const searchResult = await searchPlayers({
-      region: sanitizedRegion,
-      position: normalizedPosition,
-      minTier,
-      sortBy,
-      sortOrder,
-      limit: pageSize,
-      offset: (resolvedPage - 1) * pageSize,
-    });
-    rows = searchResult.data;
-    nextCursor = searchResult.nextCursor;
-  }
-
-  const total = await countPlayers({
-    region: sanitizedRegion,
-    position: normalizedPosition,
-    minTier,
-  });
-
-  const pages = Math.ceil(total / pageSize);
-  const enriched = rows.map((row) => ({
-    player_id: row.player_id,
-    wallet: row.wallet,
-    position: row.position,
-    region: row.region,
-    metadataUri: row.metadata_uri,
-    progress_level: row.progress_level,
-    created_at: row.created_at,
-    registered_at: row.registered_at,
-    progress_tier_name: tierName(row.progress_level as number),
-    ...enrichPlayerResult(row.progress_level),
-  }));
-
-  const result: FilterPlayersResult & { nextCursor: string | null } = {
-    data: enriched,
-    total,
-    page: resolvedPage,
-    pageSize,
-    pages,
-    nextCursor,
-  };
+  const result = await executePlayerListQuery(query, minTier);
   await cacheSet(cacheKey, result);
 
   const scoutWallet = req.account ?? 'anonymous';
@@ -527,12 +584,12 @@ export async function filterPlayers(
     page: resolvedPage,
     pageSize,
     cursor: cursor ?? null,
-    resultCount: total,
+    resultCount: result.total,
   });
 
   const responseData = requestedFields
-    ? enriched.map((p) => projectFields(p, requestedFields))
-    : enriched;
+    ? result.data.map((p) => projectFields(p, requestedFields))
+    : result.data;
   res.json({ success: true, ...result, data: responseData });
 }
 

@@ -20,12 +20,16 @@ import {
   getSavedSearchById,
   updateSavedSearch,
   countSavedSearchesByScout,
-  queryPlayers,
-  countPlayers,
 } from '../db';
 import { logger } from '../utils/logger';
 import { clampPageSize } from '../utils/pagination';
 import { MAX_SAVED_SEARCHES_PER_SCOUT } from '../utils/scoutResourceLimits';
+import { normalizePositionOrFallback } from '../utils/positionAliases';
+import {
+  playerFilterSchema,
+  buildPlayerListQuery,
+  serializePlayer,
+} from './playerController';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -66,6 +70,39 @@ export const updateSavedSearchSchema = z
   .strict();
 
 export type UpdateSavedSearchRequest = z.infer<typeof updateSavedSearchSchema>;
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/**
+ * Normalize a filter payload so that position aliases are stored canonically.
+ * Unknown aliases are left untouched (normalizePositionOrFallback falls back to
+ * the original value) so legacy rows remain readable.
+ */
+function normalizeFilters(filters: SavedSearchFilters): SavedSearchFilters {
+  if (filters.position === undefined) {
+    return filters;
+  }
+  return {
+    ...filters,
+    position: normalizePositionOrFallback(filters.position),
+  };
+}
+
+/**
+ * Safely parse the JSON stored in a saved-search row.
+ * Returns null when the stored value is not valid JSON or not an object.
+ */
+function safeParseFilters(raw: string): SavedSearchFilters | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as SavedSearchFilters;
+  } catch {
+    return null;
+  }
+}
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
@@ -110,7 +147,8 @@ export async function createSavedSearch(
   }
 
   const now = Math.floor(Date.now() / 1000);
-  const filtersJson = JSON.stringify(filters);
+  const canonicalFilters = normalizeFilters(filters);
+  const filtersJson = JSON.stringify(canonicalFilters);
 
   const id = await insertSavedSearch({
     scout_wallet: wallet,
@@ -127,7 +165,7 @@ export async function createSavedSearch(
       id,
       scout_wallet: wallet,
       name,
-      filters,
+      filters: canonicalFilters,
       created_at: now,
     },
   });
@@ -155,7 +193,7 @@ export async function listSavedSearches(
     id: row.id,
     scout_wallet: row.scout_wallet,
     name: row.name,
-    filters: JSON.parse(row.filters) as SavedSearchFilters,
+    filters: safeParseFilters(row.filters) ?? {},
     created_at: row.created_at,
   }));
 
@@ -241,7 +279,7 @@ export async function updateSavedSearchHandler(
     updates.name = name;
   }
   if (filters !== undefined) {
-    updates.filters = JSON.stringify(filters);
+    updates.filters = JSON.stringify(normalizeFilters(filters));
   }
 
   const updated = await updateSavedSearch(id, wallet, updates);
@@ -265,7 +303,7 @@ export async function updateSavedSearchHandler(
       id: row.id,
       scout_wallet: row.scout_wallet,
       name: row.name,
-      filters: JSON.parse(row.filters) as SavedSearchFilters,
+      filters: safeParseFilters(row.filters) ?? {},
       created_at: row.created_at,
     },
   });
@@ -280,9 +318,13 @@ export async function updateSavedSearchHandler(
  * @param id  {number} - Row id of the saved search to run
  * @query page {number} - Page number (default 1)
  * @query pageSize {number} - Page size (default 20, max 100)
- * @response 200 { success: true, data: { players: PlayerRow[], total: number, page: number, pageSize: number } }
+ * @query sortBy {string} - Sort field (same options as GET /api/players)
+ * @query sortOrder {string} - Sort direction (asc | desc)
+ * @query cursor {string} - Optional cursor (same semantics as GET /api/players)
+ * @response 200 { success: true, data: { players: SerializedPlayer[], total: number, page: number, pageSize: number } }
  * @response 403 Wallet mismatch or not the scout role
  * @response 404 Saved search not found
+ * @response 422 Saved search filters are corrupt
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
 export async function runSavedSearch(
@@ -303,34 +345,51 @@ export async function runSavedSearch(
     return;
   }
 
-  // Parse filters from saved search
-  const filters = JSON.parse(row.filters) as SavedSearchFilters;
+  // Parse filters from saved search (guarded — corrupt rows must not 500)
+  const storedFilters = safeParseFilters(row.filters);
+  if (storedFilters === null) {
+    logger.warn({ scout: wallet, id, action: 'saved_search_corrupt_filters' });
+    res.status(422).json({
+      success: false,
+      error: 'Saved search filters are corrupt and cannot be executed',
+    });
+    return;
+  }
 
-  // Parse pagination params
-  const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
-  const pageSize = clampPageSize(req.query.pageSize);
-  const offset = (page - 1) * pageSize;
+  // Normalize legacy position aliases so results match GET /api/players
+  const filters = normalizeFilters(storedFilters);
 
-  // Query players with the saved filters
-  const players = await queryPlayers({
-    region: filters.region,
-    position: filters.position,
-    minTier: filters.minTier,
-    limit: pageSize,
-    offset,
+  // Validate the merged query params with the same schema as GET /api/players
+  const queryParsed = playerFilterSchema.safeParse({
+    ...filters,
+    page: req.query.page,
+    pageSize: req.query.pageSize,
+    sortBy: req.query.sortBy,
+    sortOrder: req.query.sortOrder,
+    cursor: req.query.cursor,
   });
+  if (!queryParsed.success) {
+    res.status(400).json({
+      success: false,
+      error: queryParsed.error.issues[0]?.message ?? 'Invalid query parameters',
+    });
+    return;
+  }
 
-  // Get total count for pagination
-  const total = await countPlayers({
-    region: filters.region,
-    position: filters.position,
-    minTier: filters.minTier,
+  const page = Math.max(1, queryParsed.data.page ?? 1);
+  const pageSize = clampPageSize(queryParsed.data.pageSize);
+
+  // Reuse the player-list query builder and serializer
+  const { players, total } = await buildPlayerListQuery({
+    ...queryParsed.data,
+    page,
+    pageSize,
   });
 
   res.json({
     success: true,
     data: {
-      players,
+      players: players.map(serializePlayer),
       total,
       page,
       pageSize,

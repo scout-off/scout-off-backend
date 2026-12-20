@@ -8,8 +8,11 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { requiredError } from '../validators/requiredError';
+import { playerIdSchema } from '../validators/playerIdSchema';
+import { validateBody } from '../validators/validateBody';
 import {
   getPlayerById,
+  getBookmarkByScoutAndPlayer,
   insertBookmark,
   deleteBookmark,
   getBookmarkedPlayersWithDetails,
@@ -29,11 +32,30 @@ import { logger } from '../utils/logger';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
+/** Maximum length of a bookmark note. Overridable via BOOKMARK_NOTE_MAX_LENGTH. */
+export const BOOKMARK_NOTE_MAX_LENGTH = (() => {
+  const raw = Number(process.env.BOOKMARK_NOTE_MAX_LENGTH);
+  return Number.isInteger(raw) && raw > 0 ? raw : 500;
+})();
+
 export const addBookmarkSchema = z
   .object({
-    playerId: z.string(requiredError('playerId is required')).min(1, 'playerId is required'),
-    folderId: z.number().int().optional().nullable(),
-    note: z.string().max(2000).optional().nullable(),
+    playerId: playerIdSchema,
+    folderId: z
+      .number({ error: 'folderId must be a positive integer or null' })
+      .int('folderId must be a positive integer or null')
+      .positive('folderId must be a positive integer or null')
+      .nullable()
+      .optional(),
+    note: z
+      .string({ error: 'note must be a string' })
+      .trim()
+      .max(
+        BOOKMARK_NOTE_MAX_LENGTH,
+        `note must be at most ${BOOKMARK_NOTE_MAX_LENGTH} characters`,
+      )
+      .nullable()
+      .optional(),
   })
   .strict();
 
@@ -71,29 +93,42 @@ function serializePlayer(row: PlayerRow): Record<string, unknown> {
 /**
  * POST /api/scouts/:wallet/bookmarks
  *
- * Bookmark a player with optional folder and note.  Idempotent — bookmarking an
- * already-bookmarked player returns 200 without creating a duplicate row.
- * Body: { playerId: string, folderId?: number, note?: string }
- * Returns 404 when the player does not exist in the local database.
+ * Bookmark a player with optional folder and note.
+ * Body: { playerId: string, folderId?: number | null, note?: string | null }
+ *
+ * Status codes:
+ *  - 201: a new bookmark row was created.
+ *  - 200: the player was already bookmarked. The stored row (folder_id, note,
+ *         created_at) is returned as read back from the database. If the
+ *         incoming folderId/note differ from the stored row, 409 is returned
+ *         instead so the client can explicitly update or remove the bookmark.
+ *  - 400: VALIDATION_ERROR (invalid body fields).
+ *  - 404: the player does not exist, is deactivated, or the folder does not
+ *         belong to the scout.
  */
 export async function addBookmark(req: Request, res: Response, _next: NextFunction): Promise<void> {
-  const { playerId, folderId, note } = req.body;
+  const parsed = validateBody(addBookmarkSchema, req, res);
+  if (!parsed) return;
 
-  if (!playerId) {
-    res.status(400).json({ success: false, error: 'playerId is required' });
-    return;
-  }
+  const { playerId, folderId, note } = parsed;
+  const scoutWallet = req.params.wallet as string;
+  const normalizedFolderId = folderId ?? null;
+  const normalizedNote = note ?? null;
 
-  // Verify the player exists
+  // Verify the player exists and is active
   const player = await getPlayerById(playerId);
   if (!player) {
     res.status(404).json({ success: false, error: 'Player not found' });
     return;
   }
+  if (player.is_active === false) {
+    res.status(404).json({ success: false, error: 'Player is deactivated' });
+    return;
+  }
 
   // If folderId is provided, verify it belongs to the scout
-  if (folderId !== undefined && folderId !== null) {
-    const folder = await getBookmarkFolderById(folderId, req.params.wallet as string);
+  if (normalizedFolderId !== null) {
+    const folder = await getBookmarkFolderById(normalizedFolderId, scoutWallet);
     if (!folder) {
       res.status(404).json({ success: false, error: 'Folder not found' });
       return;
@@ -102,30 +137,67 @@ export async function addBookmark(req: Request, res: Response, _next: NextFuncti
 
   const now = Math.floor(Date.now() / 1000);
   const inserted = await insertBookmark({
-    scout_wallet: req.params.wallet as string,
+    scout_wallet: scoutWallet,
     player_id: playerId,
-    folder_id: folderId,
-    note: note || null,
+    folder_id: normalizedFolderId,
+    note: normalizedNote,
     created_at: now,
   });
 
   if (inserted) {
     logger.info({
-      scout: req.params.wallet as string,
+      scout: scoutWallet,
       playerId,
-      folderId,
+      folderId: normalizedFolderId,
       action: 'bookmark_added',
     });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        scout_wallet: scoutWallet,
+        player_id: playerId,
+        folder_id: normalizedFolderId,
+        note: normalizedNote,
+        created_at: now,
+      },
+    });
+    return;
+  }
+
+  // Duplicate: return the stored row as read back from the database.
+  const existing = await getBookmarkByScoutAndPlayer(scoutWallet, playerId);
+  if (!existing) {
+    // Row disappeared between insert and read-back; treat as a conflict.
+    res.status(409).json({ success: false, error: 'Bookmark state changed, please retry' });
+    return;
+  }
+
+  const storedFolderId = existing.folder_id ?? null;
+  const storedNote = existing.note ?? null;
+  if (storedFolderId !== normalizedFolderId || storedNote !== normalizedNote) {
+    res.status(409).json({
+      success: false,
+      error: 'Bookmark already exists with different folderId or note',
+      data: {
+        scout_wallet: scoutWallet,
+        player_id: playerId,
+        folder_id: storedFolderId,
+        note: storedNote,
+        created_at: existing.created_at,
+      },
+    });
+    return;
   }
 
   res.status(200).json({
     success: true,
     data: {
-      scout_wallet: req.params.wallet as string,
+      scout_wallet: scoutWallet,
       player_id: playerId,
-      folder_id: folderId || null,
-      note: note || null,
-      created_at: now,
+      folder_id: storedFolderId,
+      note: storedNote,
+      created_at: existing.created_at,
     },
   });
 }

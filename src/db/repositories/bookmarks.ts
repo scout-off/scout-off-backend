@@ -28,9 +28,33 @@ export interface ScoutBookmarkFolderRow {
   created_at: number;
 }
 
+export interface InsertBookmarkResult {
+  /** True when a new row was inserted, false when the bookmark already existed. */
+  inserted: boolean;
+  /** The stored bookmark row (the new row, or the pre-existing one on conflict). */
+  bookmark: ScoutBookmarkRow;
+}
+
 /**
- * Insert a bookmark.  Uses INSERT OR IGNORE so re-bookmarking is idempotent.
- * Returns true when a new row was inserted, false when it already existed.
+ * Fetch a single bookmark by scout wallet and player id.
+ * Returns null when the scout has not bookmarked the player.
+ */
+export async function getBookmark(
+  scoutWallet: string,
+  playerId: string,
+): Promise<ScoutBookmarkRow | null> {
+  const sql = `SELECT * FROM scout_bookmarks WHERE scout_wallet = ? AND player_id = ?`;
+  return timedQueryAsync(
+    sql,
+    async () => (await getDriver().get<ScoutBookmarkRow>(sql, [scoutWallet, playerId])) ?? null,
+  );
+}
+
+/**
+ * Insert a bookmark.  Uses ON CONFLICT DO NOTHING so re-bookmarking is idempotent.
+ * Returns whether a new row was inserted plus the stored row read back from the
+ * database (the newly inserted row, or the existing row on conflict) so callers
+ * can report the real stored `folder_id`, `note` and `created_at`.
  */
 export async function insertBookmark(p: {
   scout_wallet: string;
@@ -38,7 +62,7 @@ export async function insertBookmark(p: {
   folder_id?: number | null;
   note?: string | null;
   created_at: number;
-}): Promise<boolean> {
+}): Promise<InsertBookmarkResult> {
   const sql = `
     INSERT INTO scout_bookmarks (scout_wallet, player_id, folder_id, note, created_at)
     VALUES (?, ?, ?, ?, ?)
@@ -52,7 +76,15 @@ export async function insertBookmark(p: {
       p.note ?? null,
       p.created_at,
     ]);
-    return info.changes > 0;
+    const inserted = info.changes > 0;
+    const bookmark = await getBookmark(p.scout_wallet, p.player_id);
+    if (!bookmark) {
+      // Should be unreachable: the row either existed or was just inserted.
+      throw new Error(
+        `insertBookmark: bookmark row missing after insert for ${p.scout_wallet}/${p.player_id}`,
+      );
+    }
+    return { inserted, bookmark };
   });
 }
 

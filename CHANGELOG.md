@@ -16,6 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Pull requests now record whether the changelog was updated (see
   `.github/PULL_REQUEST_TEMPLATE.md`).
+- Running a saved search (`POST /api/scout/saved-searches/:id/run`) now returns
+  the same serialized player shape and pagination/sorting behaviour as
+  `GET /api/players`: position aliases are normalized, `sortBy`, `sortOrder`,
+  `page`, `pageSize` and cursor parameters are accepted and validated like the
+  player-list endpoint, and results are serialized via `serializePlayer`
+  (tier names, metadata URI casing) instead of raw player rows. The response
+  envelope is unchanged and remains backwards compatible.
+- Saved searches now store canonical position values; legacy rows with
+  aliases (e.g. `"ST"`, `"striker"`) are normalized when run.
+- Bookmarks endpoints now return consistent status codes: creating a bookmark
+  returns `201 Created`, and duplicate bookmarks return `409 Conflict` instead
+  of `200`/`400`.
 
 ### Deprecated
 
@@ -25,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+
+- Running a saved search whose stored filter JSON is corrupt now returns
+  `422 Unprocessable Entity` with a clear error message instead of `500`.
 
 ### Security
 
