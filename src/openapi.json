@@ -4969,7 +4969,7 @@
         ],
         "responses": {
           "200": {
-            "description": "{ success: true, data: { scout_wallet, player_id, note, updated_at } }"
+            "description": "{ success: true, data: { scout_wallet, player_id, note, updated_at, etag } } (sets ETag header)"
           },
           "404": {
             "description": "{ success: false, error: string } - No note exists yet"
@@ -5016,6 +5016,15 @@
               "type": "string"
             },
             "description": "Player's unique identifier (cuid2)"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional strong ETag from GET/PUT note response (required when NOTES_REQUIRE_IF_MATCH=true; \"*\" to override)"
           }
         ],
         "requestBody": {
@@ -5042,10 +5051,16 @@
         },
         "responses": {
           "200": {
-            "description": "{ success: true, data: { scout_wallet, player_id, note, updated_at } }"
+            "description": "{ success: true, data: { scout_wallet, player_id, note, updated_at, etag } } (sets ETag header)"
           },
           "400": {
             "description": "{ success: false, error: string } - Invalid or missing note"
+          },
+          "412": {
+            "description": "{ success: false, error: string, code: 'PRECONDITION_FAILED' } - If-Match does not match current version"
+          },
+          "428": {
+            "description": "{ success: false, error: string, code: 'PRECONDITION_REQUIRED' } - If-Match required when NOTES_REQUIRE_IF_MATCH=true"
           }
         },
         "security": [
@@ -5296,9 +5311,9 @@
         "tags": [
           "scouts"
         ],
-        "summary": "Update a note's content.",
-        "operationId": "updatePlayerNote",
-        "description": "Update a note's content. Returns 404 when not found or owned by another scout.",
+        "summary": "Update a note's content with optional optimistic concurrency via `If-Match`.",
+        "operationId": "updatePlayerNoteAtScoutsByWalletPlayersByPlayerIdNotesByNoteIdPut",
+        "description": "Update a note's content with optional optimistic concurrency via `If-Match`.\nReturns 404 when not found or owned by another scout, 412 on stale `If-Match`,\nand 428 when `NOTES_REQUIRE_IF_MATCH=true` and `If-Match` is omitted.",
         "parameters": [
           {
             "name": "wallet",
@@ -5326,6 +5341,15 @@
               "type": "integer"
             },
             "description": "Note row ID"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional strong ETag from note creation/read/update (required when NOTES_REQUIRE_IF_MATCH=true; \"*\" to override)"
           }
         ],
         "requestBody": {
@@ -5351,7 +5375,7 @@
         },
         "responses": {
           "200": {
-            "description": "{ success: true, data: { id, scout_wallet, player_id, content, updated_at } }"
+            "description": "{ success: true, data: { id, scout_wallet, player_id, content, updated_at, etag } } (sets ETag header)"
           },
           "400": {
             "description": "{ success: false, error: string } - Invalid note id or content"
@@ -5361,6 +5385,12 @@
           },
           "404": {
             "description": "{ success: false, error: string } - Note not found"
+          },
+          "412": {
+            "description": "{ success: false, error: string, code: 'PRECONDITION_FAILED' } - Stale If-Match ETag"
+          },
+          "428": {
+            "description": "{ success: false, error: string, code: 'PRECONDITION_REQUIRED' } - If-Match required"
           }
         },
         "security": [
@@ -5379,13 +5409,13 @@
         "x-api-key-scope": "write:notes",
         "x-owner-only": true
       },
-      "delete": {
+      "patch": {
         "tags": [
           "scouts"
         ],
-        "summary": "Delete a note.",
-        "operationId": "deletePlayerNote",
-        "description": "Delete a note. Returns 404 when not found or owned by another scout.",
+        "summary": "Update a note's content (alias for PUT with identical optimistic concurrency semantics).",
+        "operationId": "updatePlayerNoteAtScoutsByWalletPlayersByPlayerIdNotesByNoteIdPatch",
+        "description": "Update a note's content (alias for PUT with identical optimistic concurrency semantics).",
         "parameters": [
           {
             "name": "wallet",
@@ -5413,6 +5443,117 @@
               "type": "integer"
             },
             "description": "Note row ID"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional strong ETag from note creation/read/update (required when NOTES_REQUIRE_IF_MATCH=true; \"*\" to override)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "{ content: string } - 1-2 000 characters",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "content": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "content"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: { id, scout_wallet, player_id, content, updated_at, etag } } (sets ETag header)"
+          },
+          "400": {
+            "description": "{ success: false, error: string } - Invalid note id or content"
+          },
+          "403": {
+            "description": "{ success: false, error: string } - Wallet mismatch"
+          },
+          "404": {
+            "description": "{ success: false, error: string } - Note not found"
+          },
+          "412": {
+            "description": "{ success: false, error: string, code: 'PRECONDITION_FAILED' } - Stale If-Match ETag"
+          },
+          "428": {
+            "description": "{ success: false, error: string, code: 'PRECONDITION_REQUIRED' } - If-Match required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": [
+              "write:notes"
+            ]
+          }
+        ],
+        "x-required-role": [
+          "scout"
+        ],
+        "x-api-key-scope": "write:notes",
+        "x-owner-only": true
+      },
+      "delete": {
+        "tags": [
+          "scouts"
+        ],
+        "summary": "Delete a note with optional optimistic concurrency via `If-Match`.",
+        "operationId": "deletePlayerNote",
+        "description": "Delete a note with optional optimistic concurrency via `If-Match`.\nReturns 404 when not found or owned by another scout, 412 on stale `If-Match`,\nand 428 when `NOTES_REQUIRE_IF_MATCH=true` and `If-Match` is omitted.",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Scout's Stellar public key"
+          },
+          {
+            "name": "playerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Player's unique identifier (cuid2)"
+          },
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Note row ID"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional strong ETag from note creation/read/update (required when NOTES_REQUIRE_IF_MATCH=true; \"*\" to override)"
           }
         ],
         "responses": {
@@ -5427,6 +5568,12 @@
           },
           "404": {
             "description": "{ success: false, error: string } - Note not found"
+          },
+          "412": {
+            "description": "{ success: false, error: string, code: 'PRECONDITION_FAILED' } - Stale If-Match ETag"
+          },
+          "428": {
+            "description": "{ success: false, error: string, code: 'PRECONDITION_REQUIRED' } - If-Match required"
           }
         },
         "security": [

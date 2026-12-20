@@ -146,6 +146,7 @@ const corsOptions: CorsOptions = {
     'X-Idempotency-Key',
     'X-API-Version',
     'API-Version',
+    'If-Match',
   ],
   exposedHeaders: [
     'ETag',

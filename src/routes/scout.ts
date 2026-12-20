@@ -441,9 +441,12 @@ router
  *
  * @param wallet {string} - Scout's Stellar public key
  * @param playerId {string} - Player's unique identifier (cuid2)
+ * @header If-Match {string} - Optional strong ETag from GET/PUT note response (required when NOTES_REQUIRE_IF_MATCH=true; "*" to override)
  * @body { note: string } - 1-10 000 characters
- * @response 200 { success: true, data: { scout_wallet, player_id, note, updated_at } }
+ * @response 200 { success: true, data: { scout_wallet, player_id, note, updated_at, etag } } (sets ETag header)
  * @response 400 { success: false, error: string } - Invalid or missing note
+ * @response 412 { success: false, error: string, code: 'PRECONDITION_FAILED' } - If-Match does not match current version
+ * @response 428 { success: false, error: string, code: 'PRECONDITION_REQUIRED' } - If-Match required when NOTES_REQUIRE_IF_MATCH=true
  * @auth Bearer (scout role required; wallet must match authenticated account)
  *
  * GET /api/scouts/:wallet/notes/:playerId
@@ -451,7 +454,7 @@ router
  *
  * @param wallet {string} - Scout's Stellar public key
  * @param playerId {string} - Player's unique identifier (cuid2)
- * @response 200 { success: true, data: { scout_wallet, player_id, note, updated_at } }
+ * @response 200 { success: true, data: { scout_wallet, player_id, note, updated_at, etag } } (sets ETag header)
  * @response 404 { success: false, error: string } - No note exists yet
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
@@ -538,33 +541,66 @@ router
 
 /**
  * PUT /api/scouts/:wallet/players/:playerId/notes/:noteId
- * Update a note's content. Returns 404 when not found or owned by another scout.
+ * Update a note's content with optional optimistic concurrency via `If-Match`.
+ * Returns 404 when not found or owned by another scout, 412 on stale `If-Match`,
+ * and 428 when `NOTES_REQUIRE_IF_MATCH=true` and `If-Match` is omitted.
  *
  * @param wallet {string} - Scout's Stellar public key
  * @param playerId {string} - Player's unique identifier (cuid2)
  * @param noteId {integer} - Note row ID
+ * @header If-Match {string} - Optional strong ETag from note creation/read/update (required when NOTES_REQUIRE_IF_MATCH=true; "*" to override)
  * @body { content: string } - 1-2 000 characters
- * @response 200 { success: true, data: { id, scout_wallet, player_id, content, updated_at } }
+ * @response 200 { success: true, data: { id, scout_wallet, player_id, content, updated_at, etag } } (sets ETag header)
  * @response 400 { success: false, error: string } - Invalid note id or content
  * @response 403 { success: false, error: string } - Wallet mismatch
  * @response 404 { success: false, error: string } - Note not found
+ * @response 412 { success: false, error: string, code: 'PRECONDITION_FAILED' } - Stale If-Match ETag
+ * @response 428 { success: false, error: string, code: 'PRECONDITION_REQUIRED' } - If-Match required
  * @auth Bearer (scout role required; wallet must match authenticated account)
  *
- * DELETE /api/scouts/:wallet/players/:playerId/notes/:noteId
- * Delete a note. Returns 404 when not found or owned by another scout.
+ * PATCH /api/scouts/:wallet/players/:playerId/notes/:noteId
+ * Update a note's content (alias for PUT with identical optimistic concurrency semantics).
  *
  * @param wallet {string} - Scout's Stellar public key
  * @param playerId {string} - Player's unique identifier (cuid2)
  * @param noteId {integer} - Note row ID
+ * @header If-Match {string} - Optional strong ETag from note creation/read/update (required when NOTES_REQUIRE_IF_MATCH=true; "*" to override)
+ * @body { content: string } - 1-2 000 characters
+ * @response 200 { success: true, data: { id, scout_wallet, player_id, content, updated_at, etag } } (sets ETag header)
+ * @response 400 { success: false, error: string } - Invalid note id or content
+ * @response 403 { success: false, error: string } - Wallet mismatch
+ * @response 404 { success: false, error: string } - Note not found
+ * @response 412 { success: false, error: string, code: 'PRECONDITION_FAILED' } - Stale If-Match ETag
+ * @response 428 { success: false, error: string, code: 'PRECONDITION_REQUIRED' } - If-Match required
+ * @auth Bearer (scout role required; wallet must match authenticated account)
+ *
+ * DELETE /api/scouts/:wallet/players/:playerId/notes/:noteId
+ * Delete a note with optional optimistic concurrency via `If-Match`.
+ * Returns 404 when not found or owned by another scout, 412 on stale `If-Match`,
+ * and 428 when `NOTES_REQUIRE_IF_MATCH=true` and `If-Match` is omitted.
+ *
+ * @param wallet {string} - Scout's Stellar public key
+ * @param playerId {string} - Player's unique identifier (cuid2)
+ * @param noteId {integer} - Note row ID
+ * @header If-Match {string} - Optional strong ETag from note creation/read/update (required when NOTES_REQUIRE_IF_MATCH=true; "*" to override)
  * @response 200 { success: true, data: { removed: true, id } }
  * @response 400 { success: false, error: string } - Invalid note id
  * @response 403 { success: false, error: string } - Wallet mismatch
  * @response 404 { success: false, error: string } - Note not found
+ * @response 412 { success: false, error: string, code: 'PRECONDITION_FAILED' } - Stale If-Match ETag
+ * @response 428 { success: false, error: string, code: 'PRECONDITION_REQUIRED' } - If-Match required
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
 router
   .route('/:wallet/players/:playerId/notes/:noteId')
   .put(
+    requireRole('scout'),
+    requireWalletOwner(),
+    requireApiKeyScope('write:notes'),
+    validateBody(noteContentSchema),
+    updatePlayerNote,
+  )
+  .patch(
     requireRole('scout'),
     requireWalletOwner(),
     requireApiKeyScope('write:notes'),
@@ -577,7 +613,7 @@ router
     requireApiKeyScope('write:notes'),
     deletePlayerNote,
   )
-  .all(methodNotAllowed(['PUT', 'DELETE']));
+  .all(methodNotAllowed(['PUT', 'PATCH', 'DELETE']));
 
 // ─── API key management (#490) ────────────────────────────────────────────────
 

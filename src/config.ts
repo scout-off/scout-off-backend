@@ -900,6 +900,14 @@ const config = {
   // Symmetric key (32-byte hex) for scout_player_notes* content at rest (#1328).
   notesEncryptionKey: process.env.NOTES_ENCRYPTION_KEY ?? '',
   notesEncryptionKeyPrevious: process.env.NOTES_ENCRYPTION_KEY_PREVIOUS ?? '',
+  /**
+   * Optimistic concurrency policy for scout notes (#2072).
+   * When `requireIfMatch` is true (`NOTES_REQUIRE_IF_MATCH=true`), note updates
+   * and deletes must include an `If-Match` header or receive `428 PRECONDITION_REQUIRED`.
+   */
+  notes: {
+    requireIfMatch: process.env.NOTES_REQUIRE_IF_MATCH === 'true',
+  },
   // Keyrings with key ids for online rotation (#1513). Validated at startup below.
   notesEncryptionKeys: process.env.NOTES_ENCRYPTION_KEYS ?? '',
   notesEncryptionActiveKeyId: process.env.NOTES_ENCRYPTION_ACTIVE_KEY_ID ?? '',

@@ -1241,7 +1241,7 @@ paths:
               additionalProperties: false
       responses:
         '202':
-          description: "{ success: true, data: { fromLedger, toLedger, status: 'running' } }"
+          description: '{ success: true, data: { fromLedger, toLedger, status: ''running'' } }'
         '409':
           description: '{ success: false, error: string } - job already running'
         '422':
@@ -1275,7 +1275,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: "{ success: true, data: { status: 'cancel_requested', message } }"
+          description: '{ success: true, data: { status: ''cancel_requested'', message } }'
         '409':
           description: '{ success: false, error: string } - no job running'
       security:
@@ -1740,7 +1740,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: "{ success: true, message, data: { id, status: 'replayed' } }"
+          description: '{ success: true, message, data: { id, status: ''replayed'' } }'
         '400':
           description: '{ success: false, error: string } - Invalid id'
         '404':
@@ -1816,7 +1816,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: "{ success: true, data: { id, url, status: 'active' } }"
+          description: '{ success: true, data: { id, url, status: ''active'' } }'
         '404':
           description: '{ success: false, error: string } - Subscription not found'
         '502':
@@ -1854,7 +1854,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: "{ success: true, message, data: { id, status: 'replayed' } }"
+          description: '{ success: true, message, data: { id, status: ''replayed'' } }'
         '400':
           description: '{ success: false, error: string } - Invalid id'
         '404':
@@ -2010,7 +2010,7 @@ paths:
         `player`) is used.
       requestBody:
         required: true
-        description: "{ transaction: string, role?: 'validator' | 'player' | 'scout' } - Signed challenge XDR"
+        description: '{ transaction: string, role?: ''validator'' | ''player'' | ''scout'' } - Signed challenge XDR'
         content:
           application/json:
             schema:
@@ -2115,7 +2115,7 @@ paths:
         '401':
           description: '{ success: false, error: string } — missing or invalid token'
         '403':
-          description: "{ success: false, error: string, code: 'WALLET_BLOCKLISTED' } — wallet is blocklisted"
+          description: '{ success: false, error: string, code: ''WALLET_BLOCKLISTED'' } — wallet is blocklisted'
         '405':
           description: '{ success: false, error: string } — unsupported method'
         '429':
@@ -2760,9 +2760,9 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: "{ success: true, data: { offerId, playerId, status: 'accepted', respondedAt } }"
+          description: '{ success: true, data: { offerId, playerId, status: ''accepted'', respondedAt } }'
         '403':
-          description: "{ success: false, error: string } - Not the offer's target player"
+          description: '{ success: false, error: string } - Not the offer''s target player'
         '404':
           description: '{ success: false, error: string } - Offer not found'
         '409':
@@ -2807,9 +2807,9 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: "{ success: true, data: { offerId, playerId, status: 'rejected', reason, respondedAt } }"
+          description: '{ success: true, data: { offerId, playerId, status: ''rejected'', reason, respondedAt } }'
         '403':
-          description: "{ success: false, error: string } - Not the offer's target player"
+          description: '{ success: false, error: string } - Not the offer''s target player'
         '404':
           description: '{ success: false, error: string } - Offer not found'
         '409':
@@ -3335,7 +3335,7 @@ paths:
           description: Optional — restrict to a single player
       responses:
         '200':
-          description: "{ success: true, data: Array<{ playerId, contact_status: 'unlocked', unlockedAt }> }"
+          description: '{ success: true, data: Array<{ playerId, contact_status: ''unlocked'', unlockedAt }> }'
         '401':
           description: '{ success: false, error: string } - Wallet mismatch or missing token'
       security:
@@ -3519,7 +3519,9 @@ paths:
           description: Player's unique identifier (cuid2)
       responses:
         '200':
-          description: '{ success: true, data: { scout_wallet, player_id, note, updated_at } }'
+          description: >-
+            { success: true, data: { scout_wallet, player_id, note, updated_at, etag } } (sets ETag
+            header)
         '404':
           description: '{ success: false, error: string } - No note exists yet'
       security:
@@ -3551,6 +3553,14 @@ paths:
           schema:
             type: string
           description: Player's unique identifier (cuid2)
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: >-
+            Optional strong ETag from GET/PUT note response (required when
+            NOTES_REQUIRE_IF_MATCH=true; "*" to override)
       requestBody:
         required: true
         description: '{ note: string } - 1-10 000 characters'
@@ -3568,9 +3578,19 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: '{ success: true, data: { scout_wallet, player_id, note, updated_at } }'
+          description: >-
+            { success: true, data: { scout_wallet, player_id, note, updated_at, etag } } (sets ETag
+            header)
         '400':
           description: '{ success: false, error: string } - Invalid or missing note'
+        '412':
+          description: >-
+            { success: false, error: string, code: 'PRECONDITION_FAILED' } - If-Match does not match
+            current version
+        '428':
+          description: >-
+            { success: false, error: string, code: 'PRECONDITION_REQUIRED' } - If-Match required
+            when NOTES_REQUIRE_IF_MATCH=true
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3614,7 +3634,7 @@ paths:
           required: false
           schema:
             type: string
-          description: "Optional filter: 'contact_unlock' | 'subscription'"
+          description: 'Optional filter: ''contact_unlock'' | ''subscription'''
         - name: page
           in: query
           required: false
@@ -3632,7 +3652,7 @@ paths:
           required: false
           schema:
             type: string
-          description: "'json' (default) | 'csv'"
+          description: '''json'' (default) | ''csv'''
       responses:
         '200':
           description: >-
@@ -3737,9 +3757,12 @@ paths:
     put:
       tags:
         - scouts
-      summary: Update a note's content.
-      operationId: updatePlayerNote
-      description: Update a note's content. Returns 404 when not found or owned by another scout.
+      summary: Update a note's content with optional optimistic concurrency via `If-Match`.
+      operationId: updatePlayerNoteAtScoutsByWalletPlayersByPlayerIdNotesByNoteIdPut
+      description: |-
+        Update a note's content with optional optimistic concurrency via `If-Match`.
+        Returns 404 when not found or owned by another scout, 412 on stale `If-Match`,
+        and 428 when `NOTES_REQUIRE_IF_MATCH=true` and `If-Match` is omitted.
       parameters:
         - name: wallet
           in: path
@@ -3759,6 +3782,14 @@ paths:
           schema:
             type: integer
           description: Note row ID
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: >-
+            Optional strong ETag from note creation/read/update (required when
+            NOTES_REQUIRE_IF_MATCH=true; "*" to override)
       requestBody:
         required: true
         description: '{ content: string } - 1-2 000 characters'
@@ -3775,13 +3806,19 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: '{ success: true, data: { id, scout_wallet, player_id, content, updated_at } }'
+          description: >-
+            { success: true, data: { id, scout_wallet, player_id, content, updated_at, etag } }
+            (sets ETag header)
         '400':
           description: '{ success: false, error: string } - Invalid note id or content'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch'
         '404':
           description: '{ success: false, error: string } - Note not found'
+        '412':
+          description: '{ success: false, error: string, code: ''PRECONDITION_FAILED'' } - Stale If-Match ETag'
+        '428':
+          description: '{ success: false, error: string, code: ''PRECONDITION_REQUIRED'' } - If-Match required'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3790,12 +3827,12 @@ paths:
         - scout
       x-api-key-scope: write:notes
       x-owner-only: true
-    delete:
+    patch:
       tags:
         - scouts
-      summary: Delete a note.
-      operationId: deletePlayerNote
-      description: Delete a note. Returns 404 when not found or owned by another scout.
+      summary: Update a note's content (alias for PUT with identical optimistic concurrency semantics).
+      operationId: updatePlayerNoteAtScoutsByWalletPlayersByPlayerIdNotesByNoteIdPatch
+      description: Update a note's content (alias for PUT with identical optimistic concurrency semantics).
       parameters:
         - name: wallet
           in: path
@@ -3815,6 +3852,87 @@ paths:
           schema:
             type: integer
           description: Note row ID
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: >-
+            Optional strong ETag from note creation/read/update (required when
+            NOTES_REQUIRE_IF_MATCH=true; "*" to override)
+      requestBody:
+        required: true
+        description: '{ content: string } - 1-2 000 characters'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content:
+                  type: string
+                  minLength: 1
+              required:
+                - content
+              additionalProperties: false
+      responses:
+        '200':
+          description: >-
+            { success: true, data: { id, scout_wallet, player_id, content, updated_at, etag } }
+            (sets ETag header)
+        '400':
+          description: '{ success: false, error: string } - Invalid note id or content'
+        '403':
+          description: '{ success: false, error: string } - Wallet mismatch'
+        '404':
+          description: '{ success: false, error: string } - Note not found'
+        '412':
+          description: '{ success: false, error: string, code: ''PRECONDITION_FAILED'' } - Stale If-Match ETag'
+        '428':
+          description: '{ success: false, error: string, code: ''PRECONDITION_REQUIRED'' } - If-Match required'
+      security:
+        - bearerAuth: []
+        - apiKeyAuth:
+            - write:notes
+      x-required-role:
+        - scout
+      x-api-key-scope: write:notes
+      x-owner-only: true
+    delete:
+      tags:
+        - scouts
+      summary: Delete a note with optional optimistic concurrency via `If-Match`.
+      operationId: deletePlayerNote
+      description: |-
+        Delete a note with optional optimistic concurrency via `If-Match`.
+        Returns 404 when not found or owned by another scout, 412 on stale `If-Match`,
+        and 428 when `NOTES_REQUIRE_IF_MATCH=true` and `If-Match` is omitted.
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Scout's Stellar public key
+        - name: playerId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Player's unique identifier (cuid2)
+        - name: noteId
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: Note row ID
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: >-
+            Optional strong ETag from note creation/read/update (required when
+            NOTES_REQUIRE_IF_MATCH=true; "*" to override)
       responses:
         '200':
           description: '{ success: true, data: { removed: true, id } }'
@@ -3824,6 +3942,10 @@ paths:
           description: '{ success: false, error: string } - Wallet mismatch'
         '404':
           description: '{ success: false, error: string } - Note not found'
+        '412':
+          description: '{ success: false, error: string, code: ''PRECONDITION_FAILED'' } - Stale If-Match ETag'
+        '428':
+          description: '{ success: false, error: string, code: ''PRECONDITION_REQUIRED'' } - If-Match required'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4384,7 +4506,7 @@ paths:
           description: Trial offer ID to cancel
       responses:
         '200':
-          description: "{ success: true, data: { offerId, status: 'cancelled', cancelledAt } }"
+          description: '{ success: true, data: { offerId, status: ''cancelled'', cancelledAt } }'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or offer belongs to another scout'
         '404':
@@ -4714,7 +4836,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: "{ success: true, data: { id, url, status: 'active' } }"
+          description: '{ success: true, data: { id, url, status: ''active'' } }'
         '403':
           description: >-
             { success: false, error: string } - Wallet mismatch or subscription belongs to another
