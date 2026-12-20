@@ -28,6 +28,18 @@ The endpoint is mounted at `/graphql`, not under the versioned REST path
 The complete current schema is:
 
 ```graphql
+enum PlayerSortBy {
+  RELEVANCE
+  TIER
+  REGION
+  CREATED_AT
+}
+
+enum SortOrder {
+  ASC
+  DESC
+}
+
 type Player {
   player_id: ID!
   wallet: String!
@@ -48,6 +60,8 @@ type PageInfo {
   page: Int!
   pageSize: Int!
   pages: Int!
+  endCursor: String
+  hasNextPage: Boolean!
 }
 
 type PlayerConnection {
@@ -98,8 +112,13 @@ type Query {
     region: String
     position: String
     minTier: Int
-    page: Int
-    pageSize: Int
+    sortBy: PlayerSortBy
+    sortOrder: SortOrder
+    first: Int
+    after: String
+    cursor: String
+    page: Int @deprecated(reason: "Use cursor pagination with `first` and `after` instead.")
+    pageSize: Int @deprecated(reason: "Use `first` with cursor pagination instead.")
   ): PlayerConnection!
   milestones(playerId: ID!): [Milestone!]!
   scoutSubscription(wallet: String!): ScoutSubscription
@@ -132,8 +151,67 @@ query PlayerProfile($id: ID!) {
 ```
 
 `player` returns `null` when the ID does not exist or when a deactivated
-player is hidden from the caller. `players` defaults to page 1 with 20 items
-and clamps `pageSize` to 1 through 100.
+player is hidden from the caller. `players` defaults to `sortBy: RELEVANCE`,
+`sortOrder: DESC`, and 20 items (`first` / `pageSize` clamped to 1 through 100).
+Position aliases (e.g. `"GK"`, `"ST"`, `"CM"`, `"CB"`) are normalized using the
+exact same canonical mapping as REST `GET /api/players`.
+
+### Sorting and cursor pagination
+
+Use `sortBy`, `sortOrder`, `first`, and `after` (or the `cursor` alias) for
+stable keyset pagination. Cursors reuse the same base64 encoder as REST
+`GET /api/players`, so cursors are interchangeable between REST and GraphQL.
+Offset arguments `page` and `pageSize` remain supported for backward
+compatibility and are marked `@deprecated` in the SDL.
+
+```graphql
+query SortedPlayersPage(
+  $region: String
+  $position: String
+  $sortBy: PlayerSortBy = TIER
+  $sortOrder: SortOrder = DESC
+  $first: Int = 20
+  $after: String
+) {
+  players(
+    region: $region
+    position: $position
+    sortBy: $sortBy
+    sortOrder: $sortOrder
+    first: $first
+    after: $after
+  ) {
+    nodes {
+      player_id
+      wallet
+      position
+      region
+      progress_level
+      tierName
+      created_at
+    }
+    pageInfo {
+      total
+      endCursor
+      hasNextPage
+    }
+  }
+}
+```
+
+Pass `pageInfo.endCursor` back as `$after` on the next request while
+`pageInfo.hasNextPage` is `true`:
+
+```json
+{
+  "region": "europe",
+  "position": "ST",
+  "sortBy": "TIER",
+  "sortOrder": "DESC",
+  "first": 20,
+  "after": "WzMsInBsYXllci0xMjMiXQ=="
+}
+```
 
 ## Authentication and scopes
 
@@ -227,6 +305,11 @@ cost is greater than or equal to 135.
 - Every field node costs 1, including aliased fields.
 - `player`, `players`, `milestones`, and `scoutSubscription` cost 5 each,
   plus the cost of their selected sub-fields.
+- On `players`, the `nodes` sub-selection cost is multiplied by
+  `Math.ceil(listSize / 10)` (where `listSize` is the clamped `first` or
+  `pageSize` argument, defaulting to 20 -> 2x, up to 100 -> 10x), while
+  `pageInfo` stays at 1x. This prevents requesting large pages with heavy nested
+  selections (e.g. `first: 100` with `milestones`) from bypassing the cost cap.
 - Introspection meta-fields are free.
 - Fragment selections are counted when used.
 

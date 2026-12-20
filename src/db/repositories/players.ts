@@ -8,6 +8,12 @@
  */
 import { getDriver, timedQueryAsync } from '../query';
 import config from '../../config';
+import {
+  PLAYER_SORT_BY_VALUES,
+  SORT_ORDER_VALUES,
+  type PlayerSortBy,
+  type SortOrder,
+} from '../../utils/playerSort';
 
 // ─── Player table helpers ─────────────────────────────────────────────────────
 
@@ -694,8 +700,8 @@ export interface SearchPlayersOptions {
   minTier?: number;
   limit?: number;
   offset?: number;
-  sortBy?: 'relevance' | 'tier' | 'region' | 'created_at';
-  sortOrder?: 'asc' | 'desc';
+  sortBy?: PlayerSortBy;
+  sortOrder?: SortOrder;
   cursor?: string | null;
   includeDeactivated?: boolean;
 }
@@ -705,22 +711,59 @@ export interface SearchPlayersResult {
   nextCursor: string | null;
 }
 
-function encodeCursor(values: (string | number)[]): string {
+export function encodePlayerCursor(values: (string | number)[]): string {
   return Buffer.from(JSON.stringify(values)).toString('base64');
 }
 
-function decodeCursor(cursor: string): (string | number)[] | null {
+export function decodePlayerCursor(cursor: string): (string | number)[] | null {
   try {
-    return JSON.parse(Buffer.from(cursor, 'base64').toString('utf8'));
+    const parsed: unknown = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8'));
+    if (!Array.isArray(parsed) || parsed.length < 2) return null;
+    return parsed as (string | number)[];
   } catch {
     return null;
   }
 }
 
+export function encodePlayerRowCursor(
+  row: PlayerRow | ScoredPlayerRow,
+  sortBy: PlayerSortBy,
+): string {
+  if (sortBy === 'relevance') {
+    const scored = row as Partial<ScoredPlayerRow>;
+    const score =
+      typeof scored.search_score === 'number'
+        ? scored.search_score
+        : Number(row.progress_level) * 10.0 + ((row.registered_at ?? 0) > 0 ? 5.0 : 0.0);
+    return encodePlayerCursor([score, row.player_id]);
+  }
+  let val: string | number;
+  switch (sortBy) {
+    case 'tier':
+      val = row.progress_level;
+      break;
+    case 'region':
+      val = row.region ?? '';
+      break;
+    case 'created_at':
+      val = row.registered_at;
+      break;
+    default:
+      val = row.registered_at;
+  }
+  return encodePlayerCursor([val, row.player_id]);
+}
+
 export async function searchPlayers(opts: SearchPlayersOptions): Promise<SearchPlayersResult> {
   const driver = getDriver();
-  const sortBy = opts.sortBy ?? 'relevance';
-  const sortOrder = opts.sortOrder ?? 'desc';
+  const sortBy: PlayerSortBy =
+    opts.sortBy && (PLAYER_SORT_BY_VALUES as readonly string[]).includes(opts.sortBy)
+      ? opts.sortBy
+      : 'relevance';
+  const sortOrder: SortOrder =
+    opts.sortOrder && (SORT_ORDER_VALUES as readonly string[]).includes(opts.sortOrder)
+      ? opts.sortOrder
+      : 'desc';
   const direction = sortOrder === 'asc' ? 'ASC' : 'DESC';
   const limit = opts.limit ?? 20;
 
@@ -746,6 +789,8 @@ export async function searchPlayers(opts: SearchPlayersOptions): Promise<SearchP
   const baseWhere = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '';
 
   const useCursor = !!opts.cursor;
+  const cmpOp = direction === 'ASC' ? '>' : '<';
+  const fetchLimit = limit + 1;
 
   if (sortBy === 'relevance') {
     let cursorWhere = '';
@@ -753,15 +798,16 @@ export async function searchPlayers(opts: SearchPlayersOptions): Promise<SearchP
     const offsetClause = !useCursor && opts.offset ? `OFFSET ${opts.offset}` : '';
 
     if (useCursor) {
-      const decoded = decodeCursor(opts.cursor as string);
+      const decoded = decodePlayerCursor(opts.cursor as string);
       if (decoded && decoded.length >= 2) {
-        cursorWhere = 'AND (search_score, player_id) < (?, ?)';
-        cursorParams.push(decoded[0] as number, decoded[1] as string);
+        const lastScore = Number(decoded[0]);
+        const lastPlayerId = String(decoded[1]);
+        cursorWhere = `WHERE (search_score ${cmpOp} ? OR (search_score = ? AND player_id > ?))`;
+        cursorParams.push(lastScore, lastScore, lastPlayerId);
       }
     }
 
-    const fetchLimit = useCursor ? limit + 1 : limit;
-    // sql-injection-check-ignore: baseWhere/cursorWhere use `?` placeholders for values; offsetClause embeds a validated number.
+    // sql-injection-check-ignore: baseWhere/cursorWhere use `?` placeholders for values; direction is drawn from fixed enum; offsetClause embeds a validated number.
     const sql = `WITH scored AS (
       SELECT *,
         (CAST(progress_level AS REAL) * 10.0) +
@@ -771,65 +817,57 @@ export async function searchPlayers(opts: SearchPlayersOptions): Promise<SearchP
     )
     SELECT * FROM scored
     ${cursorWhere}
-    ORDER BY search_score DESC, player_id ASC
+    ORDER BY search_score ${direction}, player_id ASC
     LIMIT ? ${offsetClause}`;
 
     const allParams = [...params, ...cursorParams, fetchLimit];
     const rows = await timedQueryAsync(sql, () => driver.all<ScoredPlayerRow>(sql, allParams));
-
-    if (useCursor) {
-      return processCursorResults(rows, limit, sortBy, sortOrder);
-    }
-    return { data: rows as PlayerRow[], nextCursor: null };
+    return processCursorResults(rows, limit, sortBy, sortOrder);
   }
 
-  let orderColumn: string;
+  let orderExpr: string;
   switch (sortBy) {
     case 'tier':
-      orderColumn = 'progress_level';
+      orderExpr = 'progress_level';
       break;
     case 'region':
-      orderColumn = 'region';
+      orderExpr = "COALESCE(region, '')";
       break;
     case 'created_at':
-      orderColumn = 'registered_at';
+      orderExpr = 'registered_at';
       break;
     default:
-      orderColumn = 'registered_at';
+      orderExpr = 'registered_at';
   }
 
-  let cursorWhere = '';
+  const allConditions = [...conditions];
   const cursorParams: (string | number)[] = [];
   const offsetClause = !useCursor && opts.offset ? `OFFSET ${opts.offset}` : '';
 
   if (useCursor) {
-    const decoded = decodeCursor(opts.cursor as string);
+    const decoded = decodePlayerCursor(opts.cursor as string);
     if (decoded && decoded.length >= 2) {
       const lastVal = decoded[0] as string | number;
-      const lastPlayerId = decoded[1] as string;
-      const op = direction === 'ASC' ? '>' : '<';
-      cursorWhere = `AND (${orderColumn}, player_id) ${op} (?, ?)`;
-      cursorParams.push(lastVal, lastPlayerId);
+      const lastPlayerId = String(decoded[1]);
+      allConditions.push(`(${orderExpr} ${cmpOp} ? OR (${orderExpr} = ? AND player_id > ?))`);
+      cursorParams.push(lastVal, lastVal, lastPlayerId);
     }
   }
 
-  const fetchLimit = useCursor ? limit + 1 : limit;
-  // sql-injection-check-ignore: baseWhere/cursorWhere use `?` placeholders for values; orderColumn/direction are drawn from fixed enums; offsetClause embeds a validated number.
-  const sql = `SELECT * FROM players ${baseWhere} ${cursorWhere} ORDER BY ${orderColumn} ${direction}, player_id ASC LIMIT ? ${offsetClause}`;
+  const fullWhere = allConditions.length > 0 ? 'WHERE ' + allConditions.join(' AND ') : '';
+  // sql-injection-check-ignore: fullWhere uses `?` placeholders for values; orderExpr/direction are drawn from fixed enums; offsetClause embeds a validated number.
+  const sql = `SELECT * FROM players ${fullWhere} ORDER BY ${orderExpr} ${direction}, player_id ASC LIMIT ? ${offsetClause}`;
   const allParams = [...params, ...cursorParams, fetchLimit];
   const rows = await timedQueryAsync(sql, () => driver.all<PlayerRow>(sql, allParams));
 
-  if (useCursor) {
-    return processCursorResults(rows, limit, sortBy, sortOrder);
-  }
-  return { data: rows as PlayerRow[], nextCursor: null };
+  return processCursorResults(rows, limit, sortBy, sortOrder);
 }
 
 function processCursorResults(
   rows: (PlayerRow | ScoredPlayerRow)[],
   limit: number,
-  sortBy: string,
-  _sortOrder: string,
+  sortBy: PlayerSortBy,
+  _sortOrder: SortOrder,
 ): SearchPlayersResult {
   const hasMore = rows.length > limit;
   const data = hasMore ? rows.slice(0, limit) : rows;
@@ -837,26 +875,7 @@ function processCursorResults(
   let nextCursor: string | null = null;
   if (hasMore && data.length > 0) {
     const last = data[data.length - 1];
-    if (sortBy === 'relevance') {
-      const scored = last as ScoredPlayerRow;
-      nextCursor = encodeCursor([scored.search_score, scored.player_id]);
-    } else {
-      let lastVal: string | number;
-      switch (sortBy) {
-        case 'tier':
-          lastVal = last.progress_level;
-          break;
-        case 'region':
-          lastVal = last.region ?? '';
-          break;
-        case 'created_at':
-          lastVal = last.registered_at;
-          break;
-        default:
-          lastVal = last.registered_at;
-      }
-      nextCursor = encodeCursor([lastVal, last.player_id]);
-    }
+    nextCursor = encodePlayerRowCursor(last, sortBy);
   }
 
   return { data, nextCursor };

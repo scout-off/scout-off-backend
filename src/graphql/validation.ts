@@ -14,7 +14,8 @@
  * plugin required (matches the existing codebase approach).
  */
 
-import { GraphQLError, ValidationContext, Kind, type ASTNode } from 'graphql';
+import { GraphQLError, ValidationContext, Kind, type ASTNode, type FieldNode } from 'graphql';
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../utils/pagination';
 
 /** Maximum nesting depth of a single operation's selection sets. */
 export const MAX_DEPTH = 5;
@@ -40,6 +41,29 @@ const EXPENSIVE_FIELDS = new Set(['milestones', 'players', 'player', 'scoutSubsc
 
 const FIELD_COST = 1;
 const EXPENSIVE_COST = 5;
+
+/**
+ * List-size cost factor for paginated connection fields (`players`).
+ * Each chunk of `LIST_SIZE_COST_UNIT` requested items multiplies the `nodes`
+ * sub-selection cost by 1 (1..10 -> 1x, 11..20 -> 2x, ..., 91..100 -> 10x).
+ */
+const LIST_SIZE_COST_UNIT = 10;
+
+function extractListSizeMultiplier(field: FieldNode): number {
+  if (field.name.value !== 'players') return 1;
+  const sizeArg =
+    field.arguments?.find((arg) => arg.name.value === 'first') ??
+    field.arguments?.find((arg) => arg.name.value === 'pageSize');
+
+  let requestedSize = DEFAULT_PAGE_SIZE;
+  if (sizeArg && sizeArg.value.kind === Kind.INT) {
+    const parsed = parseInt(sizeArg.value.value, 10);
+    if (Number.isFinite(parsed)) {
+      requestedSize = Math.min(Math.max(1, parsed), MAX_PAGE_SIZE);
+    }
+  }
+  return Math.max(1, Math.ceil(requestedSize / LIST_SIZE_COST_UNIT));
+}
 
 /**
  * Returns a GraphQL validation rule that rejects queries deeper than
@@ -141,6 +165,7 @@ export function createQueryCostRule(maxCost: number) {
         function calculateCost(
           node: import('graphql').SelectionSetNode | undefined,
           visited: Set<string>,
+          listMultiplier = 1,
         ): number {
           if (!node) return 0;
           let total = 0;
@@ -151,15 +176,27 @@ export function createQueryCostRule(maxCost: number) {
               const fieldCost = EXPENSIVE_FIELDS.has(selection.name.value)
                 ? EXPENSIVE_COST
                 : FIELD_COST;
-              total += fieldCost;
-              total += calculateCost(selection.selectionSet, visited);
+
+              if (selection.name.value === 'players') {
+                // Account for requested list size (`first` / `pageSize`) on the
+                // `nodes` subtree while keeping `pageInfo` at 1x cost (#2070).
+                const sizeFactor = extractListSizeMultiplier(selection);
+                total += fieldCost;
+                total += calculateCost(selection.selectionSet, visited, sizeFactor);
+              } else if (selection.name.value === 'nodes' && listMultiplier > 1) {
+                const subtreeCost = fieldCost + calculateCost(selection.selectionSet, visited, 1);
+                total += subtreeCost * listMultiplier;
+              } else {
+                total += fieldCost;
+                total += calculateCost(selection.selectionSet, visited, listMultiplier);
+              }
             } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-              total += calculateCost(selection.selectionSet, visited);
+              total += calculateCost(selection.selectionSet, visited, listMultiplier);
             } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
               const fragName = selection.name.value;
               if (!visited.has(fragName) && fragments[fragName]) {
                 visited.add(fragName);
-                total += calculateCost(fragments[fragName].selectionSet, visited);
+                total += calculateCost(fragments[fragName].selectionSet, visited, listMultiplier);
               }
             }
           }

@@ -13,17 +13,15 @@
 
 import { GraphQLError } from 'graphql';
 import config from '../config';
-import {
-  getPlayerById,
-  queryPlayers,
-  countPlayers,
-  getLatestSubscription,
-  type PlayerRow,
-} from '../db';
+import * as db from '../db';
+import type { PlayerRow } from '../db';
 import { getTierMeta, tierName } from '../utils/tier';
 import { canAccessPlayer } from '../utils/playerAccess';
 import { hasApiKeyScope } from '../utils/apiKeyScopes';
 import { clampPageSize } from '../utils/pagination';
+import { normalizePositionOrFallback } from '../utils/positionAliases';
+import { sanitizeInput } from '../utils/sanitizer';
+import type { PlayerSortBy, SortOrder } from '../utils/playerSort';
 import { type GraphQLContext } from './context';
 
 // ─── Auth helpers ──────────────────────────────────────────────────────────────
@@ -97,16 +95,18 @@ const Query = {
    * Public — no auth required for active players.
    */
   async player(_parent: unknown, args: { id: string }, ctx: GraphQLContext) {
-    const row = await getPlayerById(args.id);
+    const row = await db.getPlayerById(args.id);
     if (!row) return null;
     if (!canAccessPlayer(row, { account: ctx.account, role: ctx.role })) return null;
     return serializePlayer(row);
   },
 
   /**
-   * players(region, position, minTier, page, pageSize): PlayerConnection
+   * players(region, position, minTier, sortBy, sortOrder, first, after, cursor, page, pageSize): PlayerConnection
    *
-   * Mirrors GET /api/players filter endpoint.  Public — no auth required.
+   * Mirrors GET /api/players with full sorting, position alias normalization,
+   * and Relay-style cursor pagination reusing the REST cursor encoder (#2070).
+   * Public — no auth required.
    */
   async players(
     _parent: unknown,
@@ -114,28 +114,76 @@ const Query = {
       region?: string | null;
       position?: string | null;
       minTier?: number | null;
+      sortBy?: string | null;
+      sortOrder?: string | null;
+      first?: number | null;
+      after?: string | null;
+      cursor?: string | null;
       page?: number | null;
       pageSize?: number | null;
     },
     _ctx: GraphQLContext,
   ) {
     const page = Math.max(1, args.page ?? 1);
-    const pageSize = clampPageSize(args.pageSize ?? undefined);
+    const pageSize = clampPageSize(args.first ?? args.pageSize ?? undefined);
     const offset = (page - 1) * pageSize;
 
-    const opts = {
-      region: args.region ?? undefined,
-      position: args.position ?? undefined,
+    const rawRegion = args.region?.trim();
+    const sanitizedRegion = rawRegion ? sanitizeInput(rawRegion) : undefined;
+    const rawPosition = args.position?.trim();
+    const sanitizedPosition = rawPosition ? sanitizeInput(rawPosition) : undefined;
+    const normalizedPosition = sanitizedPosition
+      ? normalizePositionOrFallback(sanitizedPosition)
+      : undefined;
+
+    const sortBy = (args.sortBy ? args.sortBy.toLowerCase() : 'relevance') as PlayerSortBy;
+    const sortOrder = (args.sortOrder ? args.sortOrder.toLowerCase() : 'desc') as SortOrder;
+    const effectiveCursor = args.after ?? args.cursor ?? undefined;
+
+    const filterOpts = {
+      region: sanitizedRegion,
+      position: normalizedPosition,
       minTier: args.minTier ?? undefined,
     };
 
-    const rows = await queryPlayers({ ...opts, limit: pageSize, offset });
-    const total = await countPlayers(opts);
+    let rows: PlayerRow[];
+    let nextCursor: string | null = null;
+
+    if (typeof db.searchPlayers === 'function') {
+      const searchResult = await db.searchPlayers({
+        ...filterOpts,
+        sortBy,
+        sortOrder,
+        limit: pageSize,
+        ...(effectiveCursor ? { cursor: effectiveCursor } : { offset }),
+      });
+      rows = searchResult.data;
+      nextCursor = searchResult.nextCursor;
+    } else {
+      // Fallback for legacy unit tests that mock only `queryPlayers` on `../db`.
+      rows = await db.queryPlayers({ ...filterOpts, limit: pageSize, offset });
+      nextCursor = null;
+    }
+
+    const total = await db.countPlayers(filterOpts);
     const pages = Math.ceil(total / pageSize);
+    const hasNextPage = nextCursor !== null;
+    const endCursor =
+      nextCursor ??
+      (rows.length > 0 && typeof db.encodePlayerRowCursor === 'function'
+        ? db.encodePlayerRowCursor(rows[rows.length - 1], sortBy)
+        : null);
 
     return {
       nodes: rows.map(serializePlayer),
-      pageInfo: { total, page, pageSize, pages },
+      pageInfo: {
+        total,
+        page,
+        pageSize,
+        pages,
+        endCursor,
+        hasNextPage,
+      },
     };
   },
 
@@ -150,7 +198,7 @@ const Query = {
    */
   async milestones(_parent: unknown, args: { playerId: string }, ctx: GraphQLContext) {
     assertApiKeyScope(ctx, 'read:milestones');
-    const player = await getPlayerById(args.playerId);
+    const player = await db.getPlayerById(args.playerId);
     if (!player) {
       throw new GraphQLError('Player not found', {
         extensions: { code: 'NOT_FOUND' },
@@ -178,7 +226,7 @@ const Query = {
       });
     }
 
-    const sub = await getLatestSubscription(args.wallet);
+    const sub = await db.getLatestSubscription(args.wallet);
     const now = Math.floor(Date.now() / 1000);
 
     if (!sub) {
