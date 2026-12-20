@@ -1,53 +1,39 @@
 /**
- * API documentation visibility mode configuration.
- * Controls whether the OpenAPI spec and Swagger UI are served, and under what conditions.
+ * API docs visibility settings (#1868).
  *
- * Modes:
- *   public    — API docs are publicly accessible at /api/docs, /api/docs/ui, etc.
- *              Suitable for developer-facing APIs where transparency is desired.
- *   admin     — API docs are behind admin authentication (requireRole('admin')).
- *              Recommended default for production deployments.
- *   disabled  — API docs endpoints return 404. Useful for air-gapped or highly secured deployments.
+ * Self-contained so it can be evaluated without loading the full config
+ * module. Evaluated at import time from API_DOCS_MODE / API_DOCS_HIDE_ADMIN.
  *
- * Environment variable: API_DOCS_MODE (defaults per NODE_ENV; see defaults below)
- * Environment variable: API_DOCS_HIDE_ADMIN (boolean; only in public mode; hides /admin/* paths)
+ * Note: `src/config.ts` reuses `resolveApiDocsMode` but validates
+ * API_DOCS_HIDE_ADMIN strictly at startup; this module is lenient and treats
+ * any unrecognised value as `false`.
  */
+import envConstants from './config/env-constants.json';
 
-type ApiDocsMode = 'public' | 'admin' | 'disabled';
+export type ApiDocsMode = 'public' | 'admin' | 'disabled';
 
-const VALID_MODES: ReadonlySet<string> = new Set(['public', 'admin', 'disabled']);
+export const VALID_API_DOCS_MODES: ReadonlySet<string> = new Set(envConstants.apiDocsModes);
 
-const DEFAULT_MODE_BY_ENV: Record<string, ApiDocsMode> = {
-  development: 'public',
-  test: 'public',
-  staging: 'admin',
-  production: 'admin',
-};
-
-function getApiDocsMode(): ApiDocsMode {
-  const raw = process.env.API_DOCS_MODE?.trim().toLowerCase();
-
-  if (!raw) {
-    const nodeEnv = process.env.NODE_ENV || 'development';
-    return DEFAULT_MODE_BY_ENV[nodeEnv] || 'public';
-  }
-
-  if (!VALID_MODES.has(raw)) {
+export function resolveApiDocsMode(
+  rawMode: string | undefined,
+  nodeEnv: string | undefined,
+): ApiDocsMode {
+  const raw = (rawMode ?? '').trim().toLowerCase();
+  if (raw && !VALID_API_DOCS_MODES.has(raw)) {
     throw new Error(
-      `Invalid API_DOCS_MODE: "${raw}". Must be one of: ${[...VALID_MODES].join(', ')}.`
+      `Invalid API_DOCS_MODE: "${raw}". Must be one of: ${[...VALID_API_DOCS_MODES].join(', ')}.`,
     );
   }
-
-  return raw as ApiDocsMode;
+  if (raw) return raw as ApiDocsMode;
+  return nodeEnv === 'production' || nodeEnv === 'staging' ? 'admin' : 'public';
 }
 
-function getHideAdminPaths(): boolean {
-  const raw = process.env.API_DOCS_HIDE_ADMIN?.trim().toLowerCase();
-  if (!raw) return false;
-  return raw === 'true' || raw === '1' || raw === 'yes';
+function resolveHideAdminPaths(raw: string | undefined): boolean {
+  const value = (raw ?? '').trim().toLowerCase();
+  return value === 'true' || value === '1' || value === 'yes';
 }
 
-export const apiDocsConfig = {
-  mode: getApiDocsMode(),
-  hideAdminPaths: getHideAdminPaths(),
+export const apiDocsConfig: { mode: ApiDocsMode; hideAdminPaths: boolean } = {
+  mode: resolveApiDocsMode(process.env.API_DOCS_MODE, process.env.NODE_ENV),
+  hideAdminPaths: resolveHideAdminPaths(process.env.API_DOCS_HIDE_ADMIN),
 };

@@ -29,8 +29,6 @@ tags:
     description: Server-Sent Events streams and event feeds
   - name: docs
     description: This documentation surface (self-describing)
-  - name: v2
-    description: v2
 components:
   securitySchemes:
     bearerAuth:
@@ -91,6 +89,9 @@ components:
           type: string
         code:
           type: string
+        correlationId:
+          type: string
+          description: Echo of the X-Correlation-ID request header, when present
     VersionInfo:
       type: object
       required:
@@ -1055,9 +1056,13 @@ paths:
                   type: string
                   minLength: 1
                 score:
-                  type: integer
-                  minimum: 0
-                  maximum: 100
+                  oneOf:
+                    - type: number
+                      enum:
+                        - 0
+                    - type: number
+                      enum:
+                        - 100
               required:
                 - ip
                 - score
@@ -1236,7 +1241,7 @@ paths:
               additionalProperties: false
       responses:
         '202':
-          description: '{ success: true, data: { fromLedger, toLedger, status: ''running'' } }'
+          description: "{ success: true, data: { fromLedger, toLedger, status: 'running' } }"
         '409':
           description: '{ success: false, error: string } - job already running'
         '422':
@@ -1270,7 +1275,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: '{ success: true, data: { status: ''cancel_requested'', message } }'
+          description: "{ success: true, data: { status: 'cancel_requested', message } }"
         '409':
           description: '{ success: false, error: string } - no job running'
       security:
@@ -1526,11 +1531,14 @@ paths:
     get:
       tags:
         - admin
-      summary: Returns a validator's lifetime milestone approval/rejection counts.
+      summary: Returns stats for a registered validator wallet.
       operationId: getValidatorStatsEndpoint
       description: |-
-        Returns a validator's lifetime milestone approval/rejection counts.
-        Unknown wallets return zeroed counts rather than 404.
+        Returns stats for a registered validator wallet. Unknown wallets (never
+        registered) return 404 VALIDATOR_NOT_FOUND; revoked validators return stats
+        with status 'revoked'. Optional from/to query params restrict the
+        approval/rejection counts, median approval latency and last_action_at to the
+        given window.
       parameters:
         - name: wallet
           in: path
@@ -1538,11 +1546,103 @@ paths:
           schema:
             type: string
           description: Validator's Stellar public key
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            description: Additional validation is applied beyond this schema — see the route handler.
+          description: Optional inclusive lower bound (ISO 8601) on event time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            description: Additional validation is applied beyond this schema — see the route handler.
+          description: Optional inclusive upper bound (ISO 8601) on event time (max 366-day range)
       responses:
         '200':
-          description: '{ success: true, data: { wallet, milestones_approved, milestones_rejected } }'
+          description: >-
+            { success: true, data: { wallet, status, milestones_approved, milestones_rejected,
+            pending_assigned, median_approval_seconds, last_action_at } }
         '400':
-          description: '{ success: false, error: string } - Invalid Stellar address'
+          description: '{ success: false, error: string } - Invalid Stellar address or query parameters'
+        '404':
+          description: '{ success: false, error: string } - Wallet was never registered as a validator'
+      security:
+        - bearerAuth: []
+      x-required-role:
+        - admin
+  /admin/wallets/{wallet}/sessions:
+    get:
+      tags:
+        - admin
+      summary: >-
+        Lists every active (not superseded, not revoked, not expired) refresh-token session for a
+        wallet: jti, issuedAt, expiresAt, userAgent/IP ...
+      operationId: listWalletSessions
+      description: |-
+        Lists every active (not superseded, not revoked, not expired)
+        refresh-token session for a wallet: jti, issuedAt, expiresAt,
+        userAgent/IP hash.
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Stellar public key of the wallet
+      responses:
+        '200':
+          description: '{ success: true, data: { wallet, sessions: SessionView[], count } }'
+        '400':
+          description: '{ success: false, error: string } - Invalid wallet address'
+        '401':
+          description: '{ success: false, error: string } - Missing token'
+        '403':
+          description: '{ success: false, error: string } - Non-admin role'
+      security:
+        - bearerAuth: []
+      x-required-role:
+        - admin
+  /admin/wallets/{wallet}/sessions/revoke-all:
+    post:
+      tags:
+        - admin
+      summary: >-
+        Revokes every active refresh-token session for a wallet: blocks every active jti in the
+        token blocklist (Redis pipeline), sets the per-wa...
+      operationId: revokeAllWalletSessions
+      description: |-
+        Revokes every active refresh-token session for a wallet: blocks every
+        active jti in the token blocklist (Redis pipeline), sets the per-wallet
+        `tokens_valid_after` cutoff so access tokens issued before it are rejected
+        by requireAuth even before they expire, terminates the wallet's open SSE
+        streams, and audit-logs the action.
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Stellar public key of the wallet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+              additionalProperties: false
+      responses:
+        '200':
+          description: '{ success: true, data: { wallet, revokedCount, tokensValidAfter, message } }'
+        '400':
+          description: '{ success: false, error: string } - Invalid wallet address'
+        '401':
+          description: '{ success: false, error: string } - Missing token'
+        '403':
+          description: '{ success: false, error: string } - Non-admin role'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1640,7 +1740,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: '{ success: true, message, data: { id, status: ''replayed'' } }'
+          description: "{ success: true, message, data: { id, status: 'replayed' } }"
         '400':
           description: '{ success: false, error: string } - Invalid id'
         '404':
@@ -1716,7 +1816,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: '{ success: true, data: { id, url, status: ''active'' } }'
+          description: "{ success: true, data: { id, url, status: 'active' } }"
         '404':
           description: '{ success: false, error: string } - Subscription not found'
         '502':
@@ -1754,7 +1854,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: '{ success: true, message, data: { id, status: ''replayed'' } }'
+          description: "{ success: true, message, data: { id, status: 'replayed' } }"
         '400':
           description: '{ success: false, error: string } - Invalid id'
         '404':
@@ -1816,11 +1916,25 @@ paths:
           schema:
             type: string
           description: Stellar public key (G...) to build the challenge for
+        - name: client_domain
+          in: query
+          required: false
+          schema:
+            type: string
+          description: >-
+            Optional SEP-10 wallet domain; adds a client_domain op sourced by its stellar.toml
+            SIGNING_KEY
       responses:
         '200':
           description: '{ challenge: string, networkPassphrase: string, expiresAt: number }'
         '400':
-          description: '{ success: false, error: string } - Missing/invalid account'
+          description: '{ success: false, error: string } - Missing/invalid account or client_domain'
+        '403':
+          description: '{ success: false, error: string } - client_domain not on SEP10_CLIENT_DOMAIN_ALLOWLIST'
+        '502':
+          description: >-
+            { success: false, error: string } - client_domain stellar.toml unreachable or has no
+            SIGNING_KEY
       security: []
   /auth/logout:
     post:
@@ -1896,7 +2010,7 @@ paths:
         `player`) is used.
       requestBody:
         required: true
-        description: '{ transaction: string, role?: ''validator'' | ''player'' | ''scout'' } - Signed challenge XDR'
+        description: "{ transaction: string, role?: 'validator' | 'player' | 'scout' } - Signed challenge XDR"
         content:
           application/json:
             schema:
@@ -1934,26 +2048,28 @@ paths:
         '200':
           description: OpenAPI 3.0 document (application/json)
         '500':
-          description: '{ success: false, error: string } - Spec file missing or unparsable'
+          description: >-
+            { success: false, error: string, code: string, correlationId?: string } - Spec file
+            missing or unparsable
       security: []
   /docs/swagger-ui-bundle.js:
     get:
       tags:
         - docs
-      summary: Serves the Swagger UI JavaScript bundle from swagger-ui-dist for the /ui page.
-      operationId: getDocsSwagger-ui-bundle.js
-      description: Serves the Swagger UI JavaScript bundle from swagger-ui-dist for the /ui page.
+      summary: Serves the bundled Swagger UI script.
+      operationId: getDocsSwaggerUiBundleJs
+      description: Serves the bundled Swagger UI script.
       responses:
         '200':
-          description: Swagger UI JavaScript bundle (text/javascript)
+          description: Swagger UI script (application/javascript)
       security: []
   /docs/swagger-ui.css:
     get:
       tags:
         - docs
-      summary: Serves the Swagger UI stylesheet from swagger-ui-dist for the /ui page.
-      operationId: getDocsSwagger-ui.css
-      description: Serves the Swagger UI stylesheet from swagger-ui-dist for the /ui page.
+      summary: Serves the bundled Swagger UI stylesheet.
+      operationId: getDocsSwaggerUiCss
+      description: Serves the bundled Swagger UI stylesheet.
       responses:
         '200':
           description: Swagger UI stylesheet (text/css)
@@ -1962,88 +2078,33 @@ paths:
     get:
       tags:
         - docs
-      summary: Serves embedded Swagger UI.
+      summary: Serves the Swagger UI page for the OpenAPI specification.
       operationId: getDocsUi
-      description: |-
-        Serves embedded Swagger UI.
-        Requires `swagger-ui-dist` to be installed:
-          npm install swagger-ui-dist
+      description: Serves the Swagger UI page for the OpenAPI specification.
       responses:
         '200':
           description: Swagger UI HTML page (text/html)
-        '501':
-          description: '{ success: false, error: string } - swagger-ui-dist not installed'
       security: []
   /docs/yaml:
     get:
       tags:
         - docs
-      summary: Returns the raw OpenAPI YAML source.
+      summary: Returns the visible OpenAPI specification as YAML.
       operationId: getDocsYaml
-      description: Returns the raw OpenAPI YAML source.
+      description: Returns the visible OpenAPI specification as YAML.
       responses:
         '200':
-          description: Raw OpenAPI YAML (text/yaml)
+          description: OpenAPI 3.0 document (application/yaml)
         '500':
-          description: '{ success: false, error: string } - Spec file missing'
+          description: '{ success: false, error: string } - Spec file missing or unparsable'
       security: []
   /events/stream:
     get:
       tags:
         - events
-      summary: Server-Sent Events endpoint.
-      operationId: getEventsStream
-      description: |-
-        Server-Sent Events endpoint. Opens a long-lived HTTP connection and pushes
-        relevant contract events to the authenticated client as they are indexed.
-
-        Authentication: Bearer JWT (same as all other protected routes).
-
-        Query parameters (all optional, combinable):
-          - eventType  One or more event type names to subscribe to, comma-separated
-                       (e.g. "milestone_approved" or
-                       "milestone_approved,scout_subscribed"). When omitted the
-                       client receives all event types that pass the
-                       wallet-relevance filter. Unknown values are rejected with 400.
-          - playerId   Only deliver events whose payload contains this player identifier.
-                       When omitted no additional player-level filtering is applied.
-
-        Filtering: only events relevant to the authenticated wallet are sent (wallet
-        isolation is always enforced regardless of query params). Player events are
-        matched through the authenticated wallet's player record, since their payload
-        carries a player ID rather than a wallet address. Optional query params add
-        further narrowing on top.
-
-        SSE event types sent:
-          - milestone_approved  (player: their own milestone approvals)
-          - scout_subscribed    (scout: their own subscription changes)
-          - contact_unlocked    (scout: their own contact unlocks)
-          - trial_offer_logged  (scout/player: trial offers involving them)
-          - player_registered   (player: their own registration)
-          - milestone_submitted (player/validator)
-          - fees_withdrawn      (admin)
-
-        Live authorization enforcement (#1019):
-          - If the authenticated JWT is revoked (via POST /auth/logout or admin
-            token revocation) while the stream is open, the connection emits a
-            terminal `session_ended` event (reason "token_revoked") and closes;
-            no further protected events are delivered.
-          - If the wallet is blocklisted while the stream is open, the same
-            termination happens with reason "wallet_blocklisted".
-          - When the access JWT expires, the stream closes with reason "token_expired".
-          - Detection bound: immediate for revocations/blocklists processed in
-            this process; ≤ SSE_AUTH_SWEEP_INTERVAL_MS (default 30 s) for changes
-            persisted by another instance (one sweep query per process, never a
-            DB query per keep-alive tick).
-          - Blocklisted wallets cannot open a new connection (403).
-          - Concurrent streams are limited per wallet by
-            SSE_MAX_CONNECTIONS_PER_WALLET (default 5; 0 = unlimited).
-
-        Reconnection: initial `retry:` hint is sent on connect (configured via
-        SSE_RETRY_MS, default 5000 ms + up to 20% random jitter) to prevent reconnect storms.
-
-        Keep-alive: a `: ping` comment is sent every SSE_KEEPALIVE_INTERVAL_MS ms
-        (default 15 s) to prevent idle-connection timeouts.
+      summary: Server-Sent Events stream of wallet-relevant contract events (see streamHandler above).
+      operationId: streamHandler
+      description: Server-Sent Events stream of wallet-relevant contract events (see streamHandler above).
       responses:
         '200':
           description: text/event-stream — long-lived SSE connection
@@ -2054,13 +2115,15 @@ paths:
         '401':
           description: '{ success: false, error: string } — missing or invalid token'
         '403':
-          description: '{ success: false, error: string, code: ''WALLET_BLOCKLISTED'' } — wallet is blocklisted'
+          description: "{ success: false, error: string, code: 'WALLET_BLOCKLISTED' } — wallet is blocklisted"
+        '405':
+          description: '{ success: false, error: string } — unsupported method'
         '429':
           description: '{ success: false, error: string } — per-wallet connection limit reached'
         '503':
           description: >-
             { success: false, error: string, code: 'SSE_CAPACITY' } — global connection limit
-            reached (sets Retry-After)
+            reached
       security:
         - bearerAuth: []
   /players:
@@ -2697,9 +2760,9 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: '{ success: true, data: { offerId, playerId, status: ''accepted'', respondedAt } }'
+          description: "{ success: true, data: { offerId, playerId, status: 'accepted', respondedAt } }"
         '403':
-          description: '{ success: false, error: string } - Not the offer''s target player'
+          description: "{ success: false, error: string } - Not the offer's target player"
         '404':
           description: '{ success: false, error: string } - Offer not found'
         '409':
@@ -2744,9 +2807,9 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: '{ success: true, data: { offerId, playerId, status: ''rejected'', reason, respondedAt } }'
+          description: "{ success: true, data: { offerId, playerId, status: 'rejected', reason, respondedAt } }"
         '403':
-          description: '{ success: false, error: string } - Not the offer''s target player'
+          description: "{ success: false, error: string } - Not the offer's target player"
         '404':
           description: '{ success: false, error: string } - Offer not found'
         '409':
@@ -2831,6 +2894,61 @@ paths:
       x-api-key-scope: write:api_keys
       x-owner-only: true
   /scouts/{wallet}/api-keys/{id}:
+    patch:
+      tags:
+        - scouts
+      summary: Update an API key's label and/or scopes in place.
+      operationId: updateApiKey
+      description: |-
+        Update an API key's label and/or scopes in place. The secret is not
+        rotated, so there is nothing to redeploy. Scope changes may only narrow the
+        key's existing privileges: every requested scope must already be held.
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Scout's Stellar public key
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: API key row ID
+      requestBody:
+        required: true
+        description: '{ label?: string, scopes?: string[] } - Omitted fields are left unchanged'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+                  maxLength: 100
+                scopes:
+                  type: array
+                  items:
+                    type: string
+              additionalProperties: false
+      responses:
+        '200':
+          description: '{ success: true, data: { id, label, scopes } }'
+        '400':
+          description: >-
+            { success: false, error: string } - Invalid body, unknown scope, or a scope that would
+            widen access
+        '404':
+          description: '{ success: false, error: string } - API key not found'
+      security:
+        - bearerAuth: []
+        - apiKeyAuth:
+            - write:api_keys
+      x-required-role:
+        - scout
+      x-api-key-scope: write:api_keys
+      x-owner-only: true
     delete:
       tags:
         - scouts
@@ -2991,6 +3109,57 @@ paths:
       x-api-key-scope: write:bookmarks
       x-owner-only: true
   /scouts/{wallet}/bookmark-folders/{folderId}:
+    patch:
+      tags:
+        - scouts
+      summary: Rename a bookmark folder owned by the authenticated scout.
+      operationId: renameBookmarkFolderHandler
+      description: Rename a bookmark folder owned by the authenticated scout.
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Scout's Stellar public key
+        - name: folderId
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: Bookmark folder row ID
+      requestBody:
+        required: true
+        description: '{ name: string }'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+              required:
+                - name
+              additionalProperties: false
+      responses:
+        '200':
+          description: '{ success: true, data: { id, scout_wallet, name, created_at } }'
+        '400':
+          description: '{ success: false, error: string } - Invalid folderId or name'
+        '404':
+          description: '{ success: false, error: string } - Folder not found'
+        '409':
+          description: '{ success: false, error: string } - Name already in use'
+      security:
+        - bearerAuth: []
+        - apiKeyAuth:
+            - write:bookmarks
+      x-required-role:
+        - scout
+      x-api-key-scope: write:bookmarks
+      x-owner-only: true
     delete:
       tags:
         - scouts
@@ -3166,7 +3335,7 @@ paths:
           description: Optional — restrict to a single player
       responses:
         '200':
-          description: '{ success: true, data: Array<{ playerId, contact_status: ''unlocked'', unlockedAt }> }'
+          description: "{ success: true, data: Array<{ playerId, contact_status: 'unlocked', unlockedAt }> }"
         '401':
           description: '{ success: false, error: string } - Wallet mismatch or missing token'
       security:
@@ -3240,14 +3409,6 @@ paths:
           schema:
             type: string
           description: Player's unique identifier (cuid2)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties: {}
-              additionalProperties: false
       responses:
         '200':
           description: >-
@@ -3453,7 +3614,7 @@ paths:
           required: false
           schema:
             type: string
-          description: 'Optional filter: ''contact_unlock'' | ''subscription'''
+          description: "Optional filter: 'contact_unlock' | 'subscription'"
         - name: page
           in: query
           required: false
@@ -3471,7 +3632,7 @@ paths:
           required: false
           schema:
             type: string
-          description: '''json'' (default) | ''csv'''
+          description: "'json' (default) | 'csv'"
       responses:
         '200':
           description: >-
@@ -3972,27 +4133,6 @@ paths:
           description: |-
             Optional. Ensures safe retries: duplicate keys return
               the cached response for 24 hours without triggering a new on-chain transaction.
-      requestBody:
-        required: true
-        description: '{ tier: ''basic'' | ''premium'', duration: number (1–365 days) }'
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                tier:
-                  type: string
-                  enum:
-                    - basic
-                    - premium
-                duration:
-                  type: integer
-                  minimum: 1
-                  maximum: 365
-              required:
-                - tier
-                - duration
-              additionalProperties: false
       responses:
         '201':
           description: '{ success: true, data: { transactionId, tier, expiresAt, status } }'
@@ -4026,27 +4166,6 @@ paths:
           schema:
             type: string
           description: Scout's Stellar public key
-      requestBody:
-        required: true
-        description: '{ tier: ''basic'' | ''premium'', duration: number (1–365 days) }'
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                tier:
-                  type: string
-                  enum:
-                    - basic
-                    - premium
-                duration:
-                  type: integer
-                  minimum: 1
-                  maximum: 365
-              required:
-                - tier
-                - duration
-              additionalProperties: false
       responses:
         '200':
           description: '{ success: true, data: { transactionId, tier, expiresAt, status } } - Renewal'
@@ -4144,25 +4263,6 @@ paths:
           schema:
             type: string
           description: Scout's Stellar public key
-      requestBody:
-        required: true
-        description: '{ playerId: string, detailsUri: string }'
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                playerId:
-                  type: string
-                  minLength: 1
-                detailsUri:
-                  type: string
-                  minLength: 1
-                  description: Additional validation is applied beyond this schema — see the route handler.
-              required:
-                - playerId
-                - detailsUri
-              additionalProperties: false
       responses:
         '201':
           description: >-
@@ -4232,25 +4332,6 @@ paths:
           schema:
             type: string
           description: Scout's Stellar public key
-      requestBody:
-        required: true
-        description: '{ playerId: string, detailsUri: string }'
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                playerId:
-                  type: string
-                  minLength: 1
-                detailsUri:
-                  type: string
-                  minLength: 1
-                  description: Additional validation is applied beyond this schema — see the route handler.
-              required:
-                - playerId
-                - detailsUri
-              additionalProperties: false
       responses:
         '201':
           description: >-
@@ -4303,7 +4384,7 @@ paths:
           description: Trial offer ID to cancel
       responses:
         '200':
-          description: '{ success: true, data: { offerId, status: ''cancelled'', cancelledAt } }'
+          description: "{ success: true, data: { offerId, status: 'cancelled', cancelledAt } }"
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or offer belongs to another scout'
         '404':
@@ -4401,6 +4482,112 @@ paths:
       x-api-key-scope: write:webhooks
       x-owner-only: true
   /scouts/{wallet}/webhooks/{id}:
+    get:
+      tags:
+        - scouts
+      summary: Fetch a single subscription.
+      operationId: getWebhook
+      description: |-
+        Fetch a single subscription. The signing secret is never returned; the
+        response includes the endpoint health fields from migration 038.
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Scout's Stellar public key
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: Webhook subscription row ID
+      responses:
+        '200':
+          description: >-
+            { success: true, data: { id, url, eventTypes, createdAt, status, consecutiveFailures,
+            lastFailureAt, lastSuccessAt, suspendedAt, suspendedReason } }
+        '400':
+          description: '{ success: false, error: string } - Invalid subscription id'
+        '403':
+          description: >-
+            { success: false, error: string } - Wallet mismatch or subscription belongs to another
+            scout
+        '404':
+          description: '{ success: false, error: string } - Subscription not found'
+      security:
+        - bearerAuth: []
+        - apiKeyAuth:
+            - read:webhooks
+      x-required-role:
+        - scout
+      x-api-key-scope: read:webhooks
+      x-owner-only: true
+    patch:
+      tags:
+        - scouts
+      summary: Update a subscription's URL and/or event filter.
+      operationId: updateWebhook
+      description: |-
+        Update a subscription's URL and/or event filter. A replacement URL is
+        re-validated (HTTPS-only in production, no private IPs); `rotateSecret: true`
+        issues a fresh signing secret, returned in plaintext once.
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Scout's Stellar public key
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: Webhook subscription row ID
+      requestBody:
+        required: true
+        description: '{ url?: string, eventTypes?: ContractEventType[], rotateSecret?: boolean }'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                url:
+                  type: string
+                  format: uri
+                  description: Additional validation is applied beyond this schema — see the route handler.
+                eventTypes:
+                  type: array
+                  items:
+                    type: string
+                    enum: []
+                  minItems: 1
+                rotateSecret:
+                  type: boolean
+              additionalProperties: false
+      responses:
+        '200':
+          description: >-
+            { success: true, data: { id, url, eventTypes, createdAt, status, consecutiveFailures,
+            lastFailureAt, lastSuccessAt, suspendedAt, suspendedReason, secret? } }
+        '400':
+          description: '{ success: false, error: string } - Invalid id, invalid body, or disallowed URL'
+        '403':
+          description: >-
+            { success: false, error: string } - Wallet mismatch or subscription belongs to another
+            scout
+        '404':
+          description: '{ success: false, error: string } - Subscription not found'
+      security:
+        - bearerAuth: []
+        - apiKeyAuth:
+            - write:webhooks
+      x-required-role:
+        - scout
+      x-api-key-scope: write:webhooks
+      x-owner-only: true
     delete:
       tags:
         - scouts
@@ -4437,6 +4624,63 @@ paths:
         - scout
       x-api-key-scope: write:webhooks
       x-owner-only: true
+  /scouts/{wallet}/webhooks/{id}/deliveries:
+    get:
+      tags:
+        - scouts
+      summary: Paginated delivery history for a scout's own webhook subscription.
+      operationId: getScoutWebhookDeliveries
+      description: |-
+        Paginated delivery history for a scout's own webhook subscription.
+        Scoped to the owning wallet; no payload or secret data is returned.
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Scout's Stellar public key
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: Webhook subscription row ID
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Optional. Filter by 'failed' or 'succeeded'
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Default 1
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Default 20, max 100
+      responses:
+        '200':
+          description: '{ success: true, data: DeliveryItem[], total, page, pageSize }'
+        '400':
+          description: '{ success: false, error: string } - Invalid params'
+        '403':
+          description: '{ success: false, error: string } - Subscription belongs to another scout'
+        '404':
+          description: '{ success: false, error: string } - Subscription not found'
+      security:
+        - bearerAuth: []
+        - apiKeyAuth:
+            - read:webhooks
+      x-required-role:
+        - scout
+      x-api-key-scope: read:webhooks
+      x-owner-only: true
   /scouts/{wallet}/webhooks/{id}/reactivate:
     post:
       tags:
@@ -4470,7 +4714,7 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: '{ success: true, data: { id, url, status: ''active'' } }'
+          description: "{ success: true, data: { id, url, status: 'active' } }"
         '403':
           description: >-
             { success: false, error: string } - Wallet mismatch or subscription belongs to another
@@ -4573,6 +4817,7 @@ paths:
                 playerId:
                   type: string
                   minLength: 1
+                  description: Additional validation is applied beyond this schema — see the route handler.
                 milestoneType:
                   type: string
                   enum:
@@ -4619,11 +4864,24 @@ paths:
       operationId: approveBulkMilestones
       description: |-
         Approve a batch of milestones assigned to the authenticated validator in
-        one call. Each ID is processed independently — a failure on one does not
-        abort the batch; per-ID outcomes are returned in `data`.
+        one call. Up to 50 unique IDs are accepted; IDs use a bounded, URL-safe
+        opaque format. Each item commits independently, so a failed item does not
+        roll back successful approvals. A repeated approval is reported as
+        `already_processed` and does not repeat its database side effects. Supplying
+        an Idempotency-Key also replays the original response for safe HTTP retries.
+        `success` is false for operational errors or post-commit warnings;
+        `partialFailure` is true when at least one approval committed alongside one
+        of those failures. Missing and unauthorized IDs remain item-level outcomes.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Optional. Replays the original response for retries
       requestBody:
         required: true
-        description: '{ milestoneIds: string[] } - At least one ID required'
+        description: '{ milestoneIds: string[] } - 1–50 IDs, each 1–200 characters'
         content:
           application/json:
             schema:
@@ -4633,6 +4891,9 @@ paths:
                   type: array
                   items:
                     type: string
+                    minLength: 1
+                    maxLength: 200
+                    pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
                   minItems: 1
               required:
                 - milestoneIds
@@ -4640,10 +4901,12 @@ paths:
       responses:
         '200':
           description: >-
-            { success: true, data: Array<{ milestoneId, status:
-            'approved'|'invalid'|'unauthorized'|'error', error? }> }
+            { success, partialFailure, summary, data: Array<{ milestoneId, status:
+            'approved'|'invalid'|'unauthorized'|'already_processed'|'error', error?, warning? }> }
         '400':
-          description: '{ success: false, error: string } - Empty milestoneIds'
+          description: '{ success: false, error: string } - Invalid IDs or batch size'
+        '409':
+          description: '{ success: false, error: string } - Idempotency key reused for a different request'
       security:
         - bearerAuth: []
       x-required-role:
@@ -4805,22 +5068,3 @@ paths:
       x-required-role:
         - validator
       x-owner-only: true
-  /versioning/demo:
-    servers:
-      - url: /api/v2
-        description: API v2 only — not available on /api or /api/v1
-    get:
-      tags:
-        - v2
-      summary: >-
-        Deliberate v2-only example endpoint used to demonstrate intentional divergence and exercise
-        the parity allowlist/test.
-      operationId: getVersioningDemo
-      description: |-
-        Deliberate v2-only example endpoint used to demonstrate intentional
-        divergence and exercise the parity allowlist/test. Not mounted under
-        /api or /api/v1.
-      responses:
-        '200':
-          description: '{ version: 2, demo: true }'
-      security: []

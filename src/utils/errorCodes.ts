@@ -104,6 +104,18 @@ export const ErrorCode = {
    */
   TOKEN_EXPIRED: 'TOKEN_EXPIRED',
 
+  /**
+   * HTTP 502 — The SEP-10 client_domain's stellar.toml could not be fetched (#1514).
+   * Client should: Check the wallet domain serves /.well-known/stellar.toml over HTTPS.
+   */
+  CLIENT_DOMAIN_TOML_FETCH_FAILED: 'CLIENT_DOMAIN_TOML_FETCH_FAILED',
+
+  /**
+   * HTTP 502 — The SEP-10 client_domain's stellar.toml has no valid SIGNING_KEY (#1514).
+   * Client should: Publish a SIGNING_KEY (G... strkey) in the wallet's stellar.toml.
+   */
+  CLIENT_DOMAIN_SIGNING_KEY_MISSING: 'CLIENT_DOMAIN_SIGNING_KEY_MISSING',
+
   // ── Payment (preserve existing PaymentError codes) ────────────────────────
   /**
    * HTTP 402 / 400 — Account balance is insufficient to complete the payment.
@@ -189,6 +201,13 @@ export const ErrorCode = {
    */
   FEATURE_DISABLED: 'FEATURE_DISABLED',
 
+  // ── Documentation ──────────────────────────────────────────────────────────
+  /**
+   * HTTP 500 — The OpenAPI spec could not be loaded or parsed.
+   * Client should: Retry later; contact support if it persists (server-side asset issue).
+   */
+  DOCS_UNAVAILABLE: 'DOCS_UNAVAILABLE',
+
   // ── Conditional requests / optimistic concurrency ─────────────────────────
   /**
    * HTTP 412 — An If-Match header was supplied but does not match the current resource version.
@@ -251,6 +270,13 @@ export const ErrorCode = {
    * Client should: Ask an admin to re-register the validator if appropriate.
    */
   VALIDATOR_REVOKED: 'VALIDATOR_REVOKED',
+
+  /**
+   * HTTP 404 — No validator is registered with the given wallet address.
+   * Client should: Verify the wallet address is correct; list validators to
+   * confirm the address was ever registered.
+   */
+  VALIDATOR_NOT_FOUND: 'VALIDATOR_NOT_FOUND',
 
   /**
    * HTTP 404 — No milestone exists with the requested id.

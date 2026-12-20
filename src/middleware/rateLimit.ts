@@ -7,6 +7,7 @@ import { getRedisClient } from '../services/redis';
 import { logger } from '../utils/logger';
 import { ErrorCode } from '../utils/errorCodes';
 import { incRateLimitRejected, incRateLimitStoreError } from './metrics';
+import { extractClientIp } from '../utils/ipExtractor';
 
 function createStore(): RateLimitStore {
   const redis = getRedisClient();
@@ -20,7 +21,7 @@ const defaultStore: RateLimitStore = createStore();
 
 export interface RateLimitOptions {
   windowMs?: number; // time window in ms (default: config.rateLimit.windowMs)
-  max?: number;      // max requests per window per IP (default: config.rateLimit.max)
+  max?: number; // max requests per window per IP (default: config.rateLimit.max)
   store?: RateLimitStore; // override default store (useful for tests)
   /** Return a stable subject key instead of the request IP for identity-based limits. */
   keyGenerator?: (req: Request) => string | undefined;
@@ -72,7 +73,7 @@ export function rateLimit(options: RateLimitOptions = {}) {
       next();
       return;
     }
-    const ip = req.ip ?? 'unknown';
+    const ip = extractClientIp(req);
 
     try {
       const key = options.keyGenerator?.(req) || `ip:${ip}`;

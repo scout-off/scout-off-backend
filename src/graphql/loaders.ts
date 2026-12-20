@@ -14,6 +14,7 @@ import DataLoader from 'dataloader';
 import { queryEvents } from '../db';
 import { queryMilestones } from '../services/stellar';
 import { withConcurrencyLimit } from '../utils/concurrency';
+import config from '../config';
 
 export interface GqlMilestone {
   milestoneId: string | null;
@@ -39,9 +40,7 @@ export interface GqlMilestone {
  * This runs once per request tick regardless of how many players were
  * requested, satisfying the DataLoader contract.
  */
-async function batchLoadMilestones(
-  playerIds: readonly string[],
-): Promise<GqlMilestone[][]> {
+async function batchLoadMilestones(playerIds: readonly string[]): Promise<GqlMilestone[][]> {
   // ── Step 1: index-based milestones (synchronous, very cheap) ──────────────
   const allIndexed = queryEvents('milestone_approved', {
     payloadIn: { player_id: [...playerIds] },
@@ -72,10 +71,7 @@ async function batchLoadMilestones(
   //
   // MILESTONE_LOADER_CONCURRENCY caps the number of in-flight RPC calls.
   // Default: 8.  Configurable via the MILESTONE_LOADER_CONCURRENCY env var.
-  const concurrencyLimit = parseInt(
-    process.env.MILESTONE_LOADER_CONCURRENCY ?? '8',
-    10,
-  );
+  const concurrencyLimit = config.graphql.milestoneLoaderConcurrency;
 
   const onChainResults = await withConcurrencyLimit(
     playerIds.map((pid) => () => queryMilestones(pid)),
@@ -89,7 +85,7 @@ async function batchLoadMilestones(
     const onChainRaw = onChainResults[idx];
     const onChain: GqlMilestone[] =
       onChainRaw.status === 'fulfilled'
-        ? ((onChainRaw.value as unknown) as Record<string, unknown>[]).map((m) => ({
+        ? (onChainRaw.value as unknown as Record<string, unknown>[]).map((m) => ({
             milestoneId: String(m.milestoneId ?? ''),
             playerId: pid,
             milestoneType: String(m.milestoneType ?? ''),
