@@ -53,6 +53,14 @@ module.exports = {
       rules: { 'no-console': 'off' },
     },
     {
+      // The indexer handles raw Soroban RPC events with precise types
+      // (see RpcEvent in src/services/indexer/types.ts). Disallow `any`
+      // here so field-name drift across stellar-sdk versions stays visible
+      // to the compiler.
+      files: ['src/services/indexer/**/*.ts', 'src/services/eventBatchProcessor.ts'],
+      rules: { '@typescript-eslint/no-explicit-any': 'error' },
+    },
+    {
       // Tests sometimes import helpers or types that are intentionally unused
       // during setup; treat unused vars as warnings in tests to avoid CI failures
       files: ['tests/**/*.ts'],

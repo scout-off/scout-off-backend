@@ -21,6 +21,7 @@ import config from '../config';
 import { getDb } from '../db';
 import { normalizeEventId, normalizeSorobanEvent, getIndexedContractIds } from './indexer';
 import { normalizeAndSortEvents, type RawIndexerEvent } from './eventOrdering';
+import type { RpcEvent } from './indexer/types';
 import { logger } from '../utils/logger';
 
 export interface BatchProcessorOptions {
@@ -128,7 +129,7 @@ export async function processEventBatches(
       const dynamicBatchSize = getBatchSize ? getBatchSize(remaining) : batchSize;
       const batchEnd = Math.min(currentBatchStart + dynamicBatchSize - 1, toLedger);
 
-      let batchEvents: Awaited<ReturnType<typeof server.getEvents>>['events'] = [];
+      let batchEvents: RpcEvent[] = [];
       try {
         const response = await server.getEvents({
           startLedger: currentBatchStart,
@@ -140,8 +141,7 @@ export async function processEventBatches(
           ],
         });
         batchEvents = response.events.filter(
-          (e: (typeof response.events)[number]) =>
-            e.ledger >= currentBatchStart && e.ledger <= batchEnd,
+          (e: RpcEvent) => e.ledger >= currentBatchStart && e.ledger <= batchEnd,
         );
       } catch (rpcErr: unknown) {
         if (isRateLimitError?.(rpcErr)) {
@@ -161,7 +161,7 @@ export async function processEventBatches(
         // Continue to next batch (partial failures don't abort the job)
       }
 
-      const rawEvents: RawIndexerEvent[] = batchEvents.map((raw: any) => ({
+      const rawEvents: RawIndexerEvent[] = batchEvents.map((raw: RpcEvent) => ({
         ledger: raw.ledger,
         txHash: raw.txHash,
         id: raw.id,
@@ -178,7 +178,7 @@ export async function processEventBatches(
       const insertBatch = db.transaction((events: typeof ordered) => {
         let batchInserted = 0;
         for (const event of events) {
-          const raw = event.raw as any;
+          const raw: RpcEvent = event.raw;
           const { type, payload } = normalizeSorobanEvent(raw);
           const eventId = normalizeEventId(
             event.contractId,

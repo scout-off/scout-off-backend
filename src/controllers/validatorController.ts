@@ -6,7 +6,6 @@ import { pinJson, pinFile, isPinataConfigured } from '../services/ipfs';
 import {
   getPendingMilestones as getPendingMilestonesFromDb,
   getDriver,
-  queryEvents,
   getEventsCount,
   getValidatorStats,
 } from '../db';
@@ -498,36 +497,52 @@ export async function getValidatorDashboardStats(
     const rejectedTotal = statsRow?.milestones_rejected ?? 0;
 
     // 3. Derive approvedLast30d from indexed milestone_approved events.
+    //    The `validator` column is populated by the indexer at apply time
+    //    (normalising the legacy `validator` / `validator_wallet` payload keys),
+    //    so this predicate can use the (validator, created_at DESC) index
+    //    instead of scanning JSON payloads.
     const nowSeconds = Math.floor(Date.now() / 1000);
     const cutoff = nowSeconds - THIRTY_DAYS_SECONDS;
 
     const approvedLast30d = getEventsCount('milestone_approved', {
-      payloadAnyOf: [{ validator: wallet }, { validator_wallet: wallet }],
+      validator: wallet,
       createdAfter: cutoff,
     });
 
     // 4. Build the recent-activity list (bounded to RECENT_ACTIVITY_LIMIT).
-    //    Combine submitted, approved, and rejected events for this validator.
+    //    A single indexed query over the three milestone event types, ordered
+    //    newest first and limited in SQL, replaces the per-type JSON scans and
+    //    the in-JS merge/sort.
     const milestoneEventTypes = [
       'milestone_submitted',
       'milestone_approved',
       'milestone_rejected',
     ] as const;
 
-    const recentActivity = milestoneEventTypes
-      .flatMap((type) =>
-        queryEvents(type, {
-          payloadAnyOf: [{ validator: wallet }, { validator_wallet: wallet }],
-        }).map((e) => ({
-          type: e.type as string,
-          playerId: (e.payload.player_id ?? e.payload.playerId ?? null) as string | null,
-          milestoneId: (e.payload.milestone_id ?? e.payload.milestoneId ?? null) as string | null,
-          createdAt: e.created_at ?? null,
-        })),
-      )
-      // Sort newest first (nulls treated as 0).
-      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-      .slice(0, RECENT_ACTIVITY_LIMIT);
+    const driver = getDriver();
+    const typePlaceholders = milestoneEventTypes.map(() => '?').join(', ');
+    const recentRows = await driver.all<{
+      type: string;
+      player_id: string | null;
+      milestone_id: string | null;
+      created_at: number | null;
+    }>(
+      // sql-injection-ok: generated `?` placeholders only; values are bound.
+      `SELECT type, player_id, milestone_id, created_at
+         FROM events
+        WHERE validator = ?
+          AND type IN (${typePlaceholders})
+        ORDER BY created_at DESC
+        LIMIT ?`,
+      [wallet, ...milestoneEventTypes, RECENT_ACTIVITY_LIMIT],
+    );
+
+    const recentActivity = recentRows.map((row) => ({
+      type: row.type,
+      playerId: row.player_id ?? null,
+      milestoneId: row.milestone_id ?? null,
+      createdAt: row.created_at ?? null,
+    }));
 
     res.json({
       success: true,

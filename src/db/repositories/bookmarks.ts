@@ -69,12 +69,13 @@ export async function deleteBookmark(scoutWallet: string, playerId: string): Pro
 }
 
 /**
- * List all bookmarks for a scout, ordered by creation time (newest first).
- * Optionally filter by folder_id.
+ * List bookmarks for a scout, ordered by creation time (newest first).
+ * Optionally filter by folder_id and paginate with limit/offset.
  */
 export async function getBookmarksByScout(
   scoutWallet: string,
   folderId?: number | null,
+  opts?: { limit?: number; offset?: number },
 ): Promise<ScoutBookmarkRow[]> {
   let sql: string;
   let params: (string | number | null)[];
@@ -83,19 +84,49 @@ export async function getBookmarksByScout(
     sql = `
       SELECT * FROM scout_bookmarks
       WHERE scout_wallet = ? AND folder_id = ?
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
     `;
     params = [scoutWallet, folderId];
   } else {
     sql = `
       SELECT * FROM scout_bookmarks
       WHERE scout_wallet = ?
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
     `;
     params = [scoutWallet];
   }
 
+  if (opts?.limit !== undefined) {
+    sql += ` LIMIT ? OFFSET ?`;
+    params.push(opts.limit, opts.offset ?? 0);
+  }
+
   return timedQueryAsync(sql, () => getDriver().all<ScoutBookmarkRow>(sql, params));
+}
+
+/**
+ * Count bookmarks for a scout, optionally filtered by folder_id.
+ * Used for pagination metadata without transferring rows.
+ */
+export async function countBookmarksByScout(
+  scoutWallet: string,
+  folderId?: number | null,
+): Promise<number> {
+  let sql: string;
+  let params: (string | number | null)[];
+
+  if (folderId !== undefined) {
+    sql = `SELECT COUNT(*) AS cnt FROM scout_bookmarks WHERE scout_wallet = ? AND folder_id = ?`;
+    params = [scoutWallet, folderId];
+  } else {
+    sql = `SELECT COUNT(*) AS cnt FROM scout_bookmarks WHERE scout_wallet = ?`;
+    params = [scoutWallet];
+  }
+
+  return timedQueryAsync(sql, async () => {
+    const row = await getDriver().get<{ cnt: number | string }>(sql, params);
+    return Number(row?.cnt ?? 0);
+  });
 }
 
 /**

@@ -275,6 +275,15 @@ impl SubscriptionContract {
         env.ledger().sequence() < record.expires_at
     }
 
+    /// Return the stored subscription record for `scout`, if any.
+    ///
+    /// Read-only and auth-free. Returns `None` when the scout has never
+    /// subscribed. The record exposes the real tier and expiry ledger so the
+    /// backend can report accurate subscription details.
+    pub fn get_subscription(env: Env, scout: Address) -> Option<SubscriptionRecord> {
+        env.storage().instance().get(&DataKey::Subscription(scout))
+    }
+
     /// Pay per-player contact fee and unlock direct contact with a specific player.
     ///
     /// Verifies no existing contact record exists for (scout, player_id), transfers
@@ -1061,5 +1070,50 @@ mod tests {
         let (client, _admin, _token_addr) = setup(&env);
         let (major, _minor, _patch) = client.version();
         assert_eq!(major, 0);
+    }
+
+    // ── get_subscription ─────────────────────────────────────────────────────
+
+    #[test]
+    fn get_subscription_returns_none_for_unknown_scout() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        assert!(client.get_subscription(&scout).is_none());
+    }
+
+    #[test]
+    fn get_subscription_returns_basic_record() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+        let expiry = client.subscribe(&scout, &1u32, &30u32);
+
+        let record = client
+            .get_subscription(&scout)
+            .expect("subscription record must exist");
+        assert_eq!(record.tier, 1u32);
+        assert_eq!(record.expires_at, expiry);
+        assert!(record.expires_at > env.ledger().sequence());
+    }
+
+    #[test]
+    fn get_subscription_returns_premium_record() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+        let expiry = client.subscribe(&scout, &2u32, &30u32);
+
+        let record = client
+            .get_subscription(&scout)
+            .expect("subscription record must exist");
+        assert_eq!(record.tier, 2u32);
+        assert_eq!(record.expires_at, expiry);
+        assert!(record.expires_at > env.ledger().sequence());
     }
 }

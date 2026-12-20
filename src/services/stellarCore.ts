@@ -287,9 +287,112 @@ export async function isSubscribed(
   });
 }
 
+/** Average Stellar ledger close time, used to convert ledger sequences to timestamps. */
+export const LEDGER_CLOSE_TIME_SECONDS = 5;
+
+/**
+ * Convert a ledger sequence to a Unix timestamp (seconds) using the current
+ * ledger sequence as the anchor. This is the single convention used by the
+ * subscription code for ledger → timestamp conversion.
+ */
+export function ledgerToTimestamp(
+  ledgerSequence: number,
+  currentLedgerSequence: number,
+  nowMs: number = Date.now(),
+): number {
+  const deltaLedgers = ledgerSequence - currentLedgerSequence;
+  return Math.floor(nowMs / 1000) + deltaLedgers * LEDGER_CLOSE_TIME_SECONDS;
+}
+
+export interface OnChainSubscription {
+  active: boolean;
+  tier: string;
+  expiresAtLedger: number;
+  /** Unix timestamp (seconds) derived from `expiresAtLedger`. */
+  expiresAt: number;
+}
+
+/**
+ * Read a scout's on-chain subscription record via the contract's
+ * `get_subscription(scout)` view. Simulation only — never submitted — and
+ * routed through the `server` proxy so the circuit breaker applies.
+ *
+ * Returns null when the contract has no record for the wallet.
+ */
+export async function getOnChainSubscription(
+  scoutWallet: string,
+): Promise<OnChainSubscription | null> {
+  return tracer.startActiveSpan('stellar.getOnChainSubscription', async (span) => {
+    span.setAttribute('stellar.contract_function', 'get_subscription');
+    try {
+      if (!scoutWallet) {
+        throw new PaymentError('Missing scoutWallet', 'INVALID_ACCOUNT');
+      }
+
+      try {
+        const contract = new Contract(config.subscriptionContractId);
+        const ephemeral = Keypair.random();
+        const sourceAccount = new Account(ephemeral.publicKey(), '0');
+
+        const tx = createTxBuilder(sourceAccount)
+          .addOperation(
+            contract.call('get_subscription', Address.fromString(scoutWallet).toScVal()),
+          )
+          .setTimeout(30)
+          .build();
+
+        const simResult = await server.simulateTransaction(tx);
+
+        if (rpc.Api.isSimulationError(simResult)) {
+          throw new PaymentError(`Contract simulation failed: ${simResult.error}`, 'NETWORK_ERROR');
+        }
+
+        const successSim = simResult as rpc.Api.SimulateTransactionSuccessResponse;
+        const retval = successSim.result?.retval;
+        if (!retval) {
+          span.setAttribute('stellar.subscription_found', false);
+          return null;
+        }
+
+        const native = scValToNative(retval) as Record<string, unknown> | null;
+        if (!native) {
+          span.setAttribute('stellar.subscription_found', false);
+          return null;
+        }
+
+        const rawTier = native.tier ?? native.Tier;
+        const tier = typeof rawTier === 'string' ? rawTier.toLowerCase() : 'basic';
+        const rawExpiry = native.expires_at_ledger ?? native.expiresAtLedger ?? native.expiry_ledger;
+        const expiresAtLedger = Number(rawExpiry ?? 0);
+
+        const currentLedger = await getLatestLedger();
+        const expiresAt = ledgerToTimestamp(expiresAtLedger, currentLedger);
+        const active = expiresAtLedger > currentLedger;
+
+        span.setAttribute('stellar.subscription_found', true);
+        span.setAttribute('stellar.tier', tier);
+        span.setAttribute('stellar.active', active);
+
+        return { active, tier, expiresAtLedger, expiresAt };
+      } catch (err) {
+        if (err instanceof PaymentError) throw err;
+        throw new PaymentError(`RPC call failed: ${(err as Error).message}`, 'NETWORK_ERROR');
+      }
+    } catch (err) {
+      span.recordException(err as Error);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
+      span.setAttribute('error.type', (err as Error).name);
+      throw err;
+    } finally {
+      span.end();
+    }
+  });
+}
+
 /**
  * Invoke `pay_to_contact(scout, player_id)` on the Soroban contract to unlock
  * direct contact with a player by paying the platform's micro-fee.
+=======
  *
  * Flow mirrors purchaseSubscription() / logTrialOffer():
  *   getAccount → build tx → simulateTransaction → assembleTransaction
