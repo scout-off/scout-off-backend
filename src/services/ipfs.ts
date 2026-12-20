@@ -42,13 +42,12 @@
 // content — defeating the purpose of the lock in multi-instance deployments.
 
 import { createHash } from 'crypto';
-import axios from 'axios';
-import FormData from 'form-data';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
 import config from '../config';
 import { logger } from '../utils/logger';
 import { CircuitBreaker, CircuitBreakerOpenError } from '../utils/circuitBreaker';
 import { getRequestSignal } from '../utils/requestContext';
+import { httpClient, httpPost, HttpError } from '../utils/httpClient';
 import {
   insertPendingPin,
   getPendingPins,
@@ -139,8 +138,18 @@ function hashMetadata(body: object): string {
   return createHash('sha256').update(canonicalStringify(body)).digest('hex');
 }
 
-/** Shared axios timeout option for all Pinata/IPFS HTTP calls (#1143). */
-const axiosTimeout = { timeout: config.ipfsHttpTimeoutMs };
+/** Shared timeout option for all Pinata/IPFS HTTP calls (#1143). */
+const ipfsTimeoutMs = config.ipfsHttpTimeoutMs;
+
+/** Extract the HTTP status code from an error thrown by the unified httpClient. */
+function getHttpStatus(err: unknown): number | undefined {
+  if (err instanceof HttpError) return err.status;
+  if (err && typeof err === 'object' && 'status' in err) {
+    const status = (err as { status?: unknown }).status;
+    return typeof status === 'number' ? status : undefined;
+  }
+  return undefined;
+}
 
 interface PinCacheEntry {
   cid: string;
@@ -273,13 +282,13 @@ export async function pinJson(body: object): Promise<string> {
 
           try {
             const res = await ipfsBreaker.execute(() =>
-              axios.post(PINATA_PIN_JSON_URL, body, {
+              httpPost<{ IpfsHash: string }>(PINATA_PIN_JSON_URL, body, {
                 headers: pinataHeaders(),
-                ...axiosTimeout,
+                timeoutMs: ipfsTimeoutMs,
                 signal: getRequestSignal(),
               }),
             );
-            const uploadedCid = res.data.IpfsHash as string;
+            const uploadedCid = res.data.IpfsHash;
             // Persist the CID into the pending_pins row BEFORE deleting it so any
             // other instance waiting in its poll loop can read it via
             // getResolvedCidByHash() and avoid a duplicate upload.
@@ -331,16 +340,15 @@ export async function pinFile(buffer: Buffer, filename: string, mimeType: string
       return devStubCid(filename);
     }
     const form = new FormData();
-    form.append('file', buffer, { filename, contentType: mimeType });
+    form.append('file', new Blob([buffer], { type: mimeType }), filename);
     const res = await ipfsBreaker.execute(() =>
-      axios.post(PINATA_PIN_FILE_URL, form, {
-        headers: { ...pinataHeaders(), ...form.getHeaders() },
-        maxBodyLength: Infinity,
-        ...axiosTimeout,
+      httpPost<{ IpfsHash: string }>(PINATA_PIN_FILE_URL, form, {
+        headers: pinataHeaders(),
+        timeoutMs: ipfsTimeoutMs,
         signal: getRequestSignal(),
       }),
     );
-    const cid = res.data.IpfsHash as string;
+    const cid = res.data.IpfsHash;
     span.setAttribute('ipfs.cid', cid);
     return cid;
   } catch (err) {
@@ -386,7 +394,11 @@ export async function checkHealth(): Promise<void> {
       return;
     }
     await ipfsBreaker.execute(() =>
-      axios.get(PINATA_TEST_URL, { headers: pinataHeaders(), ...axiosTimeout }),
+      httpClient(PINATA_TEST_URL, {
+        method: 'GET',
+        headers: pinataHeaders(),
+        timeoutMs: ipfsTimeoutMs,
+      }),
     );
   } finally {
     observeIpfsLatency('checkHealth', Date.now() - start);
@@ -425,11 +437,11 @@ export async function retryPendingPins(): Promise<void> {
 
     try {
       const body = JSON.parse(row.payload) as object;
-      const res = await axios.post(PINATA_PIN_JSON_URL, body, {
+      const res = await httpPost<{ IpfsHash: string }>(PINATA_PIN_JSON_URL, body, {
         headers: pinataHeaders(),
-        ...axiosTimeout,
+        timeoutMs: ipfsTimeoutMs,
       });
-      logger.info(`[ipfs] retried pending pin id=${row.id} cid=${res.data.IpfsHash as string}`);
+      logger.info(`[ipfs] retried pending pin id=${row.id} cid=${res.data.IpfsHash}`);
       await deletePendingPin(row.id);
     } catch {
       await incrementPendingPinAttempts(row.id);
@@ -454,11 +466,15 @@ export async function unpinCid(cid: string): Promise<void> {
     return;
   }
   try {
-    await axios.delete(`${PINATA_UNPIN_URL}/${cid}`, { headers: pinataHeaders(), ...axiosTimeout });
+    await httpClient(`${PINATA_UNPIN_URL}/${cid}`, {
+      method: 'DELETE',
+      headers: pinataHeaders(),
+      timeoutMs: ipfsTimeoutMs,
+    });
     logger.info(`[ipfs] unpinned ${cid}`);
   } catch (err) {
     // 404 means already unpinned — not an error.
-    if (axios.isAxiosError(err) && err.response?.status === 404) {
+    if (getHttpStatus(err) === 404) {
       logger.debug(`[ipfs] unpin: CID already gone: ${cid}`);
       return;
     }
@@ -500,7 +516,7 @@ export interface ReconcileResult {
 export async function checkGatewayReachable(cid: string, timeoutMs = 5000): Promise<boolean> {
   const url = gatewayUrl(cid);
   try {
-    const res = await axios.head(url, { timeout: timeoutMs });
+    const res = await httpClient(url, { method: 'HEAD', timeoutMs });
     return res.status >= 200 && res.status < 300;
   } catch {
     return false;
@@ -520,9 +536,10 @@ export async function checkPinataPinStatus(
 
   try {
     if (cid) {
-      const res = await axios.get<PinataPinListResponse>(
+      const res = await httpClient<PinataPinListResponse>(
         `${PINATA_PIN_LIST_URL}?hashContains=${encodeURIComponent(cid)}&status=pinned`,
         {
+          method: 'GET',
           headers: pinataHeaders(),
         },
       );
@@ -534,9 +551,10 @@ export async function checkPinataPinStatus(
     }
 
     if (hash) {
-      const res = await axios.get<PinataPinListResponse>(
+      const res = await httpClient<PinataPinListResponse>(
         `${PINATA_PIN_LIST_URL}?metadata[keyvalues][hash]={"value":"${hash}","op":"eq"}&status=pinned`,
         {
+          method: 'GET',
           headers: pinataHeaders(),
         },
       );
@@ -657,10 +675,11 @@ export async function reconcilePendingPins(options?: {
 
     // 3. Attempt re-pinning payload to Pinata
     try {
-      const pinRes = await axios.post(PINATA_PIN_JSON_URL, payloadObj, {
+      const pinRes = await httpPost<{ IpfsHash: string }>(PINATA_PIN_JSON_URL, payloadObj, {
         headers: pinataHeaders(),
+        timeoutMs: ipfsTimeoutMs,
       });
-      const newCid = pinRes.data.IpfsHash as string;
+      const newCid = pinRes.data.IpfsHash;
       await updatePendingPinReconciliation({
         id: row.id,
         status: 'resolved',

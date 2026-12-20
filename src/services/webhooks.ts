@@ -1,4 +1,3 @@
-import fetch from 'node-fetch';
 import crypto from 'crypto';
 import {
   listWebhookSubscriptions,
@@ -17,6 +16,7 @@ import config from '../config';
 import { getCorrelationId } from '../utils/requestContext';
 import { getVersionInfo } from '../version';
 import { CircuitBreakerOpenError } from '../utils/circuitBreaker';
+import { httpRequest, HttpResponse } from '../utils/httpClient';
 import {
   CIRCUIT_OPEN_REASON,
   getWebhookBreaker,
@@ -139,9 +139,9 @@ export function signWebhookPayload(rawBody: string, secret: string, timestamp: s
   return `sha256=${computeHmac(rawBody, secret, timestamp)}`;
 }
 
-function parseRetryAfter(response: Awaited<ReturnType<typeof fetch>>): number | null {
+function parseRetryAfter(response: HttpResponse): number | null {
   const retryAfter = response.headers.get('retry-after');
-  if (retryAfter === null) return null;
+  if (retryAfter === null || retryAfter === undefined) return null;
 
   const value = retryAfter.trim();
   if (/^\d+$/.test(value)) {
@@ -189,8 +189,6 @@ export async function postWebhookWithRetry(
 
     for (let attempt = 1; attempt <= retries; attempt += 1) {
       span.setAttribute('webhook.attempt', attempt);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
       let retryAfterMs: number | null = null;
       try {
         const requestHeaders = { ...headers };
@@ -212,11 +210,11 @@ export async function postWebhookWithRetry(
           requestHeaders['X-Webhook-Signature'] = legacy ?? '';
           requestHeaders['X-Webhook-Signature-V1'] = versioned;
         }
-        const response = await fetch(url, {
+        const response = await httpRequest(url, {
           method: 'POST',
           body: rawBody,
           headers: requestHeaders,
-          signal: controller.signal,
+          timeoutMs,
         });
 
         if (!response.ok) {
@@ -224,18 +222,12 @@ export async function postWebhookWithRetry(
           if (response.status === 429 || response.status === 503) {
             retryAfterMs = parseRetryAfter(response);
           }
-          response.body?.resume();
           throw new Error(`Webhook dispatch failed with status ${response.status}`);
         }
         span.setAttribute('webhook.status', response.status);
-        response.body?.resume();
         return;
       } catch (err) {
-        lastError = controller.signal.aborted
-          ? new Error(`Webhook dispatch timed out after ${timeoutMs}ms`)
-          : err;
-      } finally {
-        clearTimeout(timer);
+        lastError = err;
       }
 
       if (attempt < retries) {

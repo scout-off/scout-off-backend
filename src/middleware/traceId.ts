@@ -3,11 +3,11 @@
  * header so clients can correlate requests with distributed traces (#344).
  *
  * Also propagates the active trace context downstream: outgoing HTTP calls
- * made via axios during request handling — to Pinata/IPFS
- * (src/services/ipfs.ts) and to Soroban RPC (src/services/stellar.ts, via
- * the Stellar SDK's own AxiosClient instance) — get a standard W3C
- * `traceparent` header, so those calls appear as child spans of the
- * originating request in any trace backend.
+ * made through src/utils/httpClient.ts — to Pinata/IPFS
+ * (src/services/ipfs.ts), webhooks (src/services/webhooks.ts) and Soroban
+ * RPC (src/services/stellar.ts) — get a standard W3C `traceparent` header,
+ * so those calls appear as child spans of the originating request in any
+ * trace backend.
  *
  * When tracing is disabled (no OTLP endpoint / Noop exporter) the
  * active span is an invalid span whose trace-id is all-zeros; in that case
@@ -17,7 +17,6 @@
 
 import { Request, Response, NextFunction } from 'express';
 import { trace, isSpanContextValid, SpanContext } from '@opentelemetry/api';
-import axios, { InternalAxiosRequestConfig } from 'axios';
 
 const TRACEPARENT_VERSION = '00';
 
@@ -47,23 +46,29 @@ export function traceId(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-/** Injects `traceparent` into an outgoing axios request when a valid span is active. */
-export function propagateTraceParent(
-  requestConfig: InternalAxiosRequestConfig,
-): InternalAxiosRequestConfig {
-  const traceparent = currentTraceParent();
-  if (traceparent) {
-    requestConfig.headers.set('traceparent', traceparent);
-  }
-  return requestConfig;
+/**
+ * Returns the `traceparent` header value for the active span, or null when
+ * tracing is disabled/inactive. Used by src/utils/httpClient.ts to inject
+ * W3C trace context into every outgoing fetch request.
+ */
+export function getTraceParentHeader(): string | null {
+  return currentTraceParent();
 }
 
-// Registered once at module load. src/services/ipfs.ts (Pinata) makes its
-// calls through the default axios instance imported here.
-//
-// Note: In @stellar/stellar-sdk v16+ the Soroban RPC server switched its
-// internal HTTP client from axios to the platform's native fetch, so the
-// SDK no longer exposes an AxiosClient to intercept. Trace propagation for
-// Soroban RPC calls now relies on the OpenTelemetry auto-instrumentation
-// layer rather than an explicit axios interceptor.
-axios.interceptors.request.use(propagateTraceParent);
+/**
+ * Injects `traceparent` into a fetch-compatible header set when a valid span
+ * is active. Accepts a `Headers` instance or a plain record of headers and
+ * returns the (possibly mutated) header collection.
+ */
+export function propagateTraceParent<T extends Headers | Record<string, string>>(
+  headers: T,
+): T {
+  const traceparent = currentTraceParent();
+  if (!traceparent) return headers;
+  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+    headers.set('traceparent', traceparent);
+  } else {
+    (headers as Record<string, string>)['traceparent'] = traceparent;
+  }
+  return headers;
+}
