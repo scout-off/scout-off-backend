@@ -26,6 +26,7 @@ import {
 import { getTierMeta } from '../utils/tier';
 import { DEFAULT_PAGE_SIZE, clampPageSize } from '../utils/pagination';
 import { logger } from '../utils/logger';
+import { invalidateRecommendations } from '../services/cache';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -110,6 +111,7 @@ export async function addBookmark(req: Request, res: Response, _next: NextFuncti
   });
 
   if (inserted) {
+    await invalidateRecommendations(req.params.wallet as string);
     logger.info({
       scout: req.params.wallet as string,
       playerId,
@@ -147,6 +149,8 @@ export async function removeBookmark(
     res.status(404).json({ success: false, error: 'Bookmark not found' });
     return;
   }
+
+  await invalidateRecommendations(req.params.wallet as string);
 
   logger.info({ scout: req.params.wallet as string, playerId, action: 'bookmark_removed' });
 
@@ -346,6 +350,9 @@ export async function deleteBookmarkFolderHandler(
     res.status(404).json({ success: false, error: 'Folder not found' });
     return;
   }
+
+  // Bookmarks were moved to root and the folder removed — refresh recommendations.
+  await invalidateRecommendations(req.params.wallet as string);
 
   logger.info({
     scout: req.params.wallet as string,

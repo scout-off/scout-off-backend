@@ -35,7 +35,7 @@ import {
   type PlayerRow,
   type SavedSearchRow,
 } from '../db';
-import { cacheGet, cacheSet } from '../services/cache';
+import { cacheGet, cacheSet, getRecommendationsVersion } from '../services/cache';
 import { checkWalletOwnership } from '../middleware/requireOwner';
 import { getTierMeta, tierName } from '../utils/tier';
 import { logger } from '../utils/logger';
@@ -63,13 +63,13 @@ const recQuerySchema = z.object({
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-interface SavedSearchFilters {
+export interface SavedSearchFilters {
   region?: string;
   position?: string;
   minTier?: number;
 }
 
-interface ScoutPreferences {
+export interface ScoutPreferences {
   /** Dominant region from saved searches (weighted 2×) + bookmarks (1×). */
   region: string | null;
   /** Dominant position from saved searches (weighted 2×) + bookmarks (1×). */
@@ -82,7 +82,7 @@ interface ScoutPreferences {
   hasHistory: boolean;
 }
 
-interface ScoredPlayer extends PlayerRow {
+export interface ScoredPlayer extends PlayerRow {
   _score: number;
 }
 
@@ -113,11 +113,33 @@ interface RecommendationsPage {
 // ─── Preference derivation ────────────────────────────────────────────────────
 
 /**
+ * Picks the highest-weight key from a weight map.  Ties are broken
+ * deterministically by lexicographic order of the key so the result never
+ * depends on insertion order.
+ */
+function pickTopWeighted(weights: Map<string, number>): string | null {
+  let bestKey: string | null = null;
+  let bestWeight = -Infinity;
+  for (const [key, weight] of weights.entries()) {
+    if (
+      weight > bestWeight ||
+      (weight === bestWeight && bestKey !== null && key < bestKey)
+    ) {
+      bestKey = key;
+      bestWeight = weight;
+    }
+  }
+  return bestKey;
+}
+
+/**
  * Derives scout preferences by frequency-counting region and position signals
  * from saved searches and bookmarks.  Saved searches carry double weight
  * (explicit intent) vs bookmarks (implicit interest).
+ *
+ * Exported for property-based testing.
  */
-function derivePreferences(
+export function derivePreferences(
   savedSearches: SavedSearchRow[],
   bookmarkedPlayers: PlayerRow[],
   contactedIds: Set<string>,
@@ -158,8 +180,8 @@ function derivePreferences(
   const hasHistory =
     savedSearches.length > 0 || bookmarkedPlayers.length > 0 || contactedIds.size > 0;
 
-  const topRegion = [...regionWeights.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-  const topPosition = [...positionWeights.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const topRegion = pickTopWeighted(regionWeights);
+  const topPosition = pickTopWeighted(positionWeights);
 
   return {
     region: topRegion,
@@ -207,7 +229,28 @@ export function scorePlayer(
     score += WEIGHT_RECENT_MILESTONE;
   }
 
-  return score;
+  // Defensive clamp: the score is always within [0, MAX_SCORE].
+  return Math.max(0, Math.min(MAX_SCORE, score));
+}
+
+/** Upper bound of scorePlayer: 3 + 2 + 2 + 1 + 1. */
+export const MAX_SCORE =
+  WEIGHT_REGION + WEIGHT_POSITION + WEIGHT_TIER + WEIGHT_FRESH + WEIGHT_RECENT_MILESTONE;
+
+/**
+ * Total-order comparator for ranked players: score DESC, then progress_level
+ * DESC, then created_at DESC, then player_id ASC as a deterministic final
+ * tie-break so sorting the same input twice always yields the same order.
+ *
+ * Exported for property-based testing.
+ */
+export function compareScoredPlayers(a: ScoredPlayer, b: ScoredPlayer): number {
+  return (
+    b._score - a._score ||
+    b.progress_level - a.progress_level ||
+    (b.created_at ?? 0) - (a.created_at ?? 0) ||
+    (a.player_id < b.player_id ? -1 : a.player_id > b.player_id ? 1 : 0)
+  );
 }
 
 // ─── Recently-approved milestone player IDs ───────────────────────────────────
@@ -320,12 +363,7 @@ async function buildRecommendations(wallet: string): Promise<{
       ...p,
       _score: scorePlayer(p, prefs, recentlyApproved),
     }))
-    .sort(
-      (a, b) =>
-        b._score - a._score ||
-        b.progress_level - a.progress_level ||
-        (b.created_at ?? 0) - (a.created_at ?? 0),
-    );
+    .sort(compareScoredPlayers);
 
   return { ranked, prefs };
 }
@@ -335,12 +373,17 @@ async function buildRecommendations(wallet: string): Promise<{
 /**
  * Applies cursor-based pagination over the pre-sorted ranked list.
  * The cursor is the player_id of the last item on the previous page.
+ *
+ * An unknown/stale cursor resets pagination to the first page rather than
+ * silently returning an empty page.
+ *
+ * Exported for property-based testing.
  */
-function applyPagination(
-  ranked: ScoredPlayer[],
+export function applyPagination<T extends { player_id: string }>(
+  ranked: T[],
   cursor: string | undefined,
   pageSize: number,
-): { page: ScoredPlayer[]; nextCursor: string | null } {
+): { page: T[]; nextCursor: string | null } {
   let startIndex = 0;
   if (cursor) {
     const cursorIndex = ranked.findIndex((p) => p.player_id === cursor);
@@ -398,7 +441,10 @@ export async function getScoutRecommendations(
     // ── Cache check ────────────────────────────────────────────────────────
     // We cache the full ranked list, not a single page, so pagination works
     // across cache hits without re-querying the DB.
-    const cacheKey = `recommendations:${wallet}`;
+    // The cache key embeds a per-scout preference version so writes (bookmark,
+    // saved search, contact unlock) can invalidate without delete races.
+    const version = await getRecommendationsVersion(wallet);
+    const cacheKey = `recommendations:${wallet}:v${version}`;
     let cachedResult = await cacheGet<{ ranked: ScoredPlayer[]; prefs: ScoutPreferences }>(
       cacheKey,
     );

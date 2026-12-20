@@ -26,6 +26,7 @@ import {
 import { logger } from '../utils/logger';
 import { clampPageSize } from '../utils/pagination';
 import { MAX_SAVED_SEARCHES_PER_SCOUT } from '../utils/scoutResourceLimits';
+import { invalidateRecommendations } from '../services/cache';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -119,6 +120,8 @@ export async function createSavedSearch(
     created_at: now,
   });
 
+  await invalidateRecommendations(wallet);
+
   logger.info({ scout: wallet, id, name, action: 'saved_search_created' });
 
   res.status(201).json({
@@ -193,6 +196,8 @@ export async function deleteSavedSearchHandler(
     return;
   }
 
+  await invalidateRecommendations(req.params.wallet as string);
+
   logger.info({ scout: req.params.wallet as string, id, action: 'saved_search_deleted' });
 
   res.json({ success: true, data: { removed: true, id } });
@@ -256,6 +261,8 @@ export async function updateSavedSearchHandler(
     res.status(404).json({ success: false, error: 'Saved search not found' });
     return;
   }
+
+  await invalidateRecommendations(wallet);
 
   logger.info({ scout: wallet, id, action: 'saved_search_updated' });
 
