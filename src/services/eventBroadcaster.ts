@@ -3,6 +3,9 @@ import { ContractEventType } from '../types';
 import { logger } from '../utils/logger';
 import { getRedisSubscriberClient, publishSseEvent, subscribeSseEvents } from './redis';
 import config from '../config';
+import { isEventRelevantToWallet } from './webhookRelevance';
+
+export { isEventRelevantToWallet };
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
