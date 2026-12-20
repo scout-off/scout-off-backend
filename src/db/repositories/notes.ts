@@ -8,6 +8,7 @@
  */
 import { getDriver, timedQueryAsync } from '../query';
 import { decryptField, encryptField } from '../../utils/fieldCipher';
+import type { UnixSeconds } from '../../utils/time';
 
 // ─── Scout player notes helpers (#488) ───────────────────────────────────────
 
@@ -16,7 +17,8 @@ export interface ScoutPlayerNoteRow {
   scout_wallet: string;
   player_id: string;
   note_text: string;
-  updated_at: number;
+  /** Unix timestamp in **seconds**. */
+  updated_at: UnixSeconds;
 }
 
 /**
@@ -44,7 +46,8 @@ export async function upsertScoutNote(p: {
   scout_wallet: string;
   player_id: string;
   note_text: string;
-  updated_at: number;
+  /** Unix timestamp in **seconds**. */
+  updated_at: UnixSeconds;
 }): Promise<void> {
   const sql = `
     INSERT INTO scout_player_notes (scout_wallet, player_id, note_text, updated_at)
@@ -92,8 +95,10 @@ export interface ScoutPlayerNoteV2Row {
   scout_wallet: string;
   player_id: string;
   content: string;
-  created_at: number;
-  updated_at: number;
+  /** Unix timestamp in **seconds**. */
+  created_at: UnixSeconds;
+  /** Unix timestamp in **seconds**. */
+  updated_at: UnixSeconds;
 }
 
 /**
@@ -104,8 +109,10 @@ export async function insertScoutPlayerNote(p: {
   scout_wallet: string;
   player_id: string;
   content: string;
-  created_at: number;
-  updated_at: number;
+  /** Unix timestamp in **seconds**. */
+  created_at: UnixSeconds;
+  /** Unix timestamp in **seconds**. */
+  updated_at: UnixSeconds;
 }): Promise<number> {
   const sql = `
     INSERT INTO scout_player_notes_v2 (scout_wallet, player_id, content, created_at, updated_at)
@@ -152,7 +159,8 @@ export async function updateScoutPlayerNote(p: {
   id: number;
   scout_wallet: string;
   content: string;
-  updated_at: number;
+  /** Unix timestamp in **seconds**. */
+  updated_at: UnixSeconds;
 }): Promise<boolean> {
   const sql = `
     UPDATE scout_player_notes_v2

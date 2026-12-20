@@ -24,6 +24,7 @@ import {
   recordDeliveryFailure,
   recordDeliverySuccess,
 } from './webhookHealth';
+import { getEventSchemaVersion, normalizeEventPayload } from '../schemas/eventSchemas';
 
 /**
  * Generate a unique, stable delivery identifier for a webhook event.
@@ -286,10 +287,12 @@ export async function dispatchEventWebhook(eventType: string, payload: unknown):
   // replays reuse the ID from the original delivery (stored in the payload).
   const deliveryId = generateDeliveryId();
   const correlationId = getCorrelationId();
+  const schemaVersion = getEventSchemaVersion(eventType);
   const body = {
     deliveryId,
     eventType,
-    payload,
+    schemaVersion,
+    payload: normalizeEventPayload(eventType, payload),
     ...(correlationId ? { correlationId } : {}),
   };
 

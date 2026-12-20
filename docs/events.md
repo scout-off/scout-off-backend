@@ -162,7 +162,7 @@ Every event is a standard SSE frame:
 
 ```
 event: <event_type>
-data: {"type":"<event_type>","payload":{...}}
+data: {"type":"<event_type>","schemaVersion":"1.0","payload":{...}}
 
 ```
 
@@ -170,9 +170,15 @@ Concretely:
 
 ```
 event: milestone_approved
-data: {"type":"milestone_approved","payload":{"player_id":"player-001","wallet":"GABCDEF...","scout":"G123456..."}}
+data: {"type":"milestone_approved","schemaVersion":"1.0","payload":{"player_id":"player-001","wallet":"GABCDEF...","scout":"G123456..."}}
 
 ```
+
+`schemaVersion` identifies the version of the published JSON Schema that
+describes the `payload` object for that `eventType` (see
+[Payload schemas and versioning](#payload-schemas-and-versioning) below). It is
+present on all indexed contract event frames; the control frames listed in the
+next table (`connected`, `session_ended`) are not versioned payloads.
 
 Other frames you may see:
 
@@ -203,6 +209,53 @@ reconnect with the same credentials. Reconnection should use fresh authenticatio
 the REST API.
 
 The `data` field is JSON; parse it with `JSON.parse(e.data)`.
+
+## Payload schemas and versioning
+
+Every event type that can be delivered over the stream has a published
+[JSON Schema (2020-12)](https://json-schema.org/draft/2020-12) describing its
+`payload` object. The schemas are served by the API at:
+
+```
+GET /api/schemas/events
+```
+
+The response maps each `eventType` to its schema document, and the same
+documents are referenced from the OpenAPI specification. Each schema file lives
+at `schemas/events/<eventType>.v1.json` in the repository, and generated
+TypeScript types for receivers are published in `clients/typescript`.
+
+| Event type             | Schema                                                                 |
+| ---------------------- | ---------------------------------------------------------------------- |
+| `player_registered`    | `schemas/events/player_registered.v1.json`                             |
+| `milestone_submitted`  | `schemas/events/milestone_submitted.v1.json`                           |
+| `milestone_approved`   | `schemas/events/milestone_approved.v1.json`                            |
+| `scout_subscribed`     | `schemas/events/scout_subscribed.v1.json`                              |
+| `contact_unlocked`     | `schemas/events/contact_unlocked.v1.json`                              |
+| `trial_offer_logged`   | `schemas/events/trial_offer_logged.v1.json`                            |
+| `trial_offer_accepted` | `schemas/events/trial_offer_accepted.v1.json`                          |
+| `trial_offer_rejected` | `schemas/events/trial_offer_rejected.v1.json`                          |
+| `fees_withdrawn`       | `schemas/events/fees_withdrawn.v1.json`                                |
+| `player_deactivated`   | `schemas/events/player_deactivated.v1.json`                            |
+| `player_reactivated`   | `schemas/events/player_reactivated.v1.json`                            |
+
+### Versioning policy
+
+The versioning policy is identical to the one used for webhook deliveries (see
+[docs/webhooks.md § Payload schemas and versioning](webhooks.md#payload-schemas-and-versioning)):
+
+- **Additive changes are non-breaking** and stay within the current version:
+  adding a new optional field, relaxing a constraint, or adding a new event
+  type. Receivers must ignore unknown fields.
+- **Breaking changes require a new version**: removing or renaming a field,
+  changing a field's type, making an optional field required, or changing the
+  meaning of an existing field. A new schema file
+  (`<eventType>.v2.json`) is published and the frame's `schemaVersion` is
+  bumped accordingly.
+- **Both versions are served during a deprecation window** so receivers can
+  migrate; the old schema is only removed after the deprecation period.
+- CI enforces this: modifying a published schema without bumping its version
+  fails the build (the schema is compared against the base branch).
 
 ## Wallet-relevance rules
 
@@ -310,3 +363,4 @@ for the full model.
 | Stream opens but no events arrive    | Filter too narrow, or the events simply aren't relevant to your wallet            |
 | Events missed after a reconnect      | Expected — there is no `Last-Event-ID` replay; re-fetch state from REST           |
 | Keep-alives stop and connection dies | Proxy buffering — ensure `X-Accel-Buffering: no` is honoured (set by the backend) |
+| Payload fails validation against schema | Check the frame's `schemaVersion` and fetch the matching schema from `GET /api/schemas/events` |

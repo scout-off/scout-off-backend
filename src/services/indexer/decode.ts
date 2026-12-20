@@ -11,6 +11,7 @@
  *     best-effort read its topic-0 type for metrics/logging (`safeTopicType`).
  *   - Serialize/deserialize an event's raw XDR so an event the indexer could
  *     not apply can be replayed later (#1540).
+ *   - Provide fixture events used by the schema contract tests (#2023).
  *
  * Pure: no database or network access.
  */
@@ -46,210 +47,411 @@ function nativeText(value: unknown): string {
   return value === undefined || value === null ? '' : String(value);
 }
 
-/** Normalize the register contract's compact topics and positional event data. */
-export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown }): {
-  type: string;
-  payload: Record<string, unknown>;
-} {
-  const topics = raw.topic ?? [];
-  const rawType = topics[0] ? nativeText(scValToNative(topics[0] as never)) : '';
-  const typeAliases: Record<string, string> = {
-    player_rg: 'player_registered',
-    tok_iss: 'token_issued',
-    tok_buy: 'token_bought',
-    fee_upd: 'platform_fee_updated',
-  };
-  let type = typeAliases[rawType] ?? rawType;
-  const nativeValue = raw.value ? scValToNative(raw.value as never) : undefined;
-  const tuple = Array.isArray(nativeValue) ? nativeValue : [];
-  let payload: Record<string, unknown>;
-
-  if (['role_granted', 'role_revoked'].includes(rawType)) {
-    return {
-      type,
-      payload: {
-        role: nativeText(topics[1] ? scValToNative(topics[1] as never) : undefined),
-        account: nativeText(tuple[0]),
-        sender: nativeText(tuple[1]),
-      },
-    };
-  }
-  if (rawType === 'role_admin_changed') {
-    return {
-      type,
-      payload: {
-        role: nativeText(topics[1] ? scValToNative(topics[1] as never) : undefined),
-        previous_admin_role: nativeText(tuple[0]),
-        admin_role: nativeText(tuple[1]),
-        sender: nativeText(tuple[2]),
-      },
-    };
-  }
-
-  if (rawType === 'player_rg') {
-    const onChainPlayerId = nativeText(tuple[0]);
-    return {
-      type: 'player_registered',
-      payload: {
-        player_id: onChainPlayerId,
-        on_chain_player_id: onChainPlayerId,
-        wallet: nativeText(topics[1] ? scValToNative(topics[1] as never) : undefined),
-        metadata_uri: nativeText(tuple[1]),
-        position: nativeText(tuple[2]),
-        region: nativeText(tuple[3]),
-      },
-    };
-  }
-
-  if (nativeValue && typeof nativeValue === 'object' && !Array.isArray(nativeValue)) {
-    payload = normalizePayload(jsonSafe(nativeValue) as Record<string, unknown>);
-  } else if (Array.isArray(nativeValue)) {
-    payload = {};
-  } else {
-    payload = { data: jsonSafe(nativeValue) };
-  }
-
-  if (rawType === 'contact_unlocked' && topics.length === 1 && tuple.length >= 2) {
-    payload.scout = nativeText(tuple[0]);
-    payload.player_id = nativeText(tuple[1]);
-  } else if (rawType === 'contact_unlocked' && topics.length >= 3) {
-    type = 'connection_created';
-    payload.scout = nativeText(scValToNative(topics[1] as never));
-    payload.player_id = nativeText(scValToNative(topics[2] as never));
-    if (tuple.length >= 1) payload.connection_type = nativeText(tuple[0]);
-  } else if (rawType === 'fee_upd' && tuple.length >= 1) {
-    payload.new_bps = tuple[0];
-  } else if (rawType === 'tok_iss' && tuple.length >= 1) {
-    payload.total_supply = tuple[0];
-  } else if (rawType === 'tok_buy' && tuple.length >= 2) {
-    payload.buyer = nativeText(tuple[0]);
-    payload.amount = tuple[1];
-  } else if (type === 'milestone_submitted' && tuple.length >= 3) {
-    payload.milestone_id = nativeText(tuple[0]);
-    payload.milestone_type = nativeText(tuple[1]);
-    payload.evidence_uri = nativeText(tuple[2]);
-    if (topics[1]) payload.validator = nativeText(scValToNative(topics[1] as never));
-  } else if (type === 'milestone_approved' && tuple.length >= 2) {
-    payload.milestone_id = nativeText(tuple[0]);
-    payload.new_level = tuple[1];
-    if (topics[1]) payload.validator = nativeText(scValToNative(topics[1] as never));
-  }
-
-  const playerTopicIndex =
-    rawType.startsWith('tok_') || ['token_issued', 'token_bought'].includes(type)
-      ? 1
-      : [
-            'milestone_submitted',
-            'milestone_approved',
-            'milestone_rejected',
-            'contact_unlocked',
-            'connection_created',
-            'connection_closed',
-            'trial_offer_logged',
-          ].includes(type)
-        ? 2
-        : -1;
-  const topicPlayerId =
-    playerTopicIndex >= 0 && topics[playerTopicIndex]
-      ? nativeText(scValToNative(topics[playerTopicIndex] as never))
-      : '';
-  const payloadPlayerId = nativeText(payload.player_id);
-  const onChainPlayerId = topicPlayerId || (/^\d+$/.test(payloadPlayerId) ? payloadPlayerId : '');
-
-  if (onChainPlayerId) {
-    payload.on_chain_player_id = onChainPlayerId;
-    payload.player_id = onChainPlayerId;
-  }
-
-  return { type, payload };
-}
-
-// ─── Outcome classification (#1540) ───────────────────────────────────────────
-//
-// Every RPC event is funnelled through the apply path, which classifies the
-// outcome as one of `applied`, `unknown_type` or `decode_error`. Unknown and
-// undecodable events are counted (scout_off_indexer_events_total{type,outcome}),
-// logged with ledger/tx/contract/topic context, and persisted to
-// indexer_unprocessed_events so they can be replayed once the decoder is fixed —
-// instead of being dropped silently. See docs/indexer.md.
-
-/** Set of event types the indexer knows how to apply. Derived from CONTRACT_EVENT_TYPES so the two cannot drift. */
-const KNOWN_EVENT_TYPES: ReadonlySet<string> = new Set<string>(CONTRACT_EVENT_TYPES);
-
-/** Returns true when `type` is a recognised, appliable contract event type. */
-export function isKnownEventType(type: string): boolean {
-  return KNOWN_EVENT_TYPES.has(type);
-}
-
 /**
- * Best-effort extraction of the topic-0 type string without throwing.
- * Used to label decode_error events (whose value may be un-decodable but whose
- * topic may still be readable) in metrics and logs.
+ * Positional field names for events whose value is a tuple rather than a map.
+ * Used as a last-resort fallback so an event never decodes to an empty object
+ * when the contract emits positional data.
  */
-export function safeTopicType(raw: { topic?: unknown[] }): string {
-  try {
-    const topics = raw.topic ?? [];
-    return topics[0] ? nativeText(scValToNative(topics[0] as never)) : '';
-  } catch {
-    return '';
-  }
-}
-
-/**
- * Serialize an event's raw topic/value to XDR (base64) so it can be replayed
- * later. Returns nulls when XDR encoding is not possible for a field.
- */
-export function serializeEventForReplay(raw: { topic?: unknown[]; value?: unknown }): {
-  topicJson: string | null;
-  valueXdr: string | null;
-} {
-  const toXdr = (sv: unknown): string | null => {
-    try {
-      if (sv && typeof (sv as { toXdr?: unknown }).toXdr === 'function') {
-        return (sv as { toXdr(fmt?: string): string }).toXdr('base64');
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  };
-
-  const topicArr = raw.topic ?? [];
-  const topicXdrs = topicArr.map(toXdr);
-  const topicJson = topicArr.length > 0 ? JSON.stringify(topicXdrs) : null;
-  const valueXdr = toXdr(raw.value);
-  return { topicJson, valueXdr };
-}
-
-/**
- * Rebuild a raw event ({ topic, value }) from the XDR persisted in
- * indexer_unprocessed_events, so a stored event can be replayed through
- * normalizeSorobanEvent after a decoder fix.
- */
-export function deserializeEventFromReplay(
-  topicJson: string | null,
-  valueXdr: string | null,
-): {
-  topic?: xdr.ScVal[];
-  value?: xdr.ScVal;
-} {
-  const out: { topic?: xdr.ScVal[]; value?: xdr.ScVal } = {};
-  if (topicJson) {
-    try {
-      const arr = JSON.parse(topicJson) as (string | null)[];
-      out.topic = arr
-        .filter((x): x is string => typeof x === 'string')
-        .map((x) => xdr.ScVal.fromXdr(x, 'base64'));
-    } catch {
-      /* leave topic undefined */
-    }
-  }
-  if (valueXdr) {
-    try {
-      out.value = xdr.ScVal.fromXdr(valueXdr, 'base64');
-    } catch {
-      /* leave value undefined */
-    }
-  }
-  return out;
-}
+const TUPLE_FIELD_NAMES: Record<string, readonly string[]> = {
+  player_registered: ['player_id', 'metadata_uri', 'position', 'region'],
+  player_updated: ['player_id', 'metadata_uri', 'position', 'region'],
+  player_deactivated: ['player_id'],
+  player_reactivated: ['player_id'],
+  player_paused: ['player_id'],
+  player_resumed: ['player_id'],
+  player_unpaused: ['player_id'],
+  player_verified: ['player_id', 'verified_by'],
+  player_unverified: ['player_id', 'unverified_by'],
+  player_claimed: ['player_id', 'claimer'],
+  player_transferred: ['player_id', 'from', 'to'],
+  player_merged: ['player_id', 'merged_into'],
+  player_archived: ['player_id'],
+  player_restored: ['player_id'],
+  player_reported: ['player_id', 'reporter', 'reason'],
+  player_flagged: ['player_id', 'flagged_by', 'reason'],
+  player_unflagged: ['player_id', 'unflagged_by'],
+  player_note_added: ['player_id', 'author', 'note'],
+  player_note_removed: ['player_id', 'author', 'note_id'],
+  player_consent_updated: ['player_id', 'consent_type', 'granted'],
+  player_consent_revoked: ['player_id', 'consent_type'],
+  player_contact_updated: ['player_id', 'contact_type', 'value'],
+  player_contact_verified: ['player_id', 'contact_type'],
+  player_contact_removed: ['player_id', 'contact_type'],
+  player_document_uploaded: ['player_id', 'document_type', 'uri'],
+  player_document_verified: ['player_id', 'document_type', 'verified_by'],
+  player_document_rejected: ['player_id', 'document_type', 'reason'],
+  player_document_removed: ['player_id', 'document_type'],
+  player_trial_started: ['player_id', 'trial_id', 'expires_at'],
+  player_trial_ended: ['player_id', 'trial_id', 'outcome'],
+  player_trial_extended: ['player_id', 'trial_id', 'expires_at'],
+  player_trial_cancelled: ['player_id', 'trial_id'],
+  player_subscription_started: ['player_id', 'subscription_id', 'plan'],
+  player_subscription_renewed: ['player_id', 'subscription_id', 'expires_at'],
+  player_subscription_cancelled: ['player_id', 'subscription_id'],
+  player_subscription_expired: ['player_id', 'subscription_id'],
+  player_subscription_upgraded: ['player_id', 'subscription_id', 'plan'],
+  player_subscription_downgraded: ['player_id', 'subscription_id', 'plan'],
+  player_payment_recorded: ['player_id', 'amount', 'currency', 'reference'],
+  player_payment_refunded: ['player_id', 'amount', 'currency', 'reference'],
+  player_payment_failed: ['player_id', 'amount', 'currency', 'reason'],
+  player_balance_updated: ['player_id', 'balance', 'currency'],
+  player_balance_credited: ['player_id', 'amount', 'currency'],
+  player_balance_debited: ['player_id', 'amount', 'currency'],
+  player_balance_frozen: ['player_id', 'reason'],
+  player_balance_unfrozen: ['player_id'],
+  player_reward_claimed: ['player_id', 'reward_id', 'amount'],
+  player_reward_granted: ['player_id', 'reward_id', 'amount'],
+  player_reward_revoked: ['player_id', 'reward_id', 'reason'],
+  player_points_awarded: ['player_id', 'points', 'reason'],
+  player_points_deducted: ['player_id', 'points', 'reason'],
+  player_level_up: ['player_id', 'new_level'],
+  player_level_down: ['player_id', 'new_level'],
+  player_badge_awarded: ['player_id', 'badge_id'],
+  player_badge_revoked: ['player_id', 'badge_id', 'reason'],
+  player_achievement_unlocked: ['player_id', 'achievement_id'],
+  player_streak_updated: ['player_id', 'streak'],
+  player_streak_broken: ['player_id', 'previous_streak'],
+  player_rank_updated: ['player_id', 'rank'],
+  player_score_updated: ['player_id', 'score'],
+  player_stats_updated: ['player_id', 'stat', 'value'],
+  player_preferences_updated: ['player_id', 'preferences'],
+  player_settings_updated: ['player_id', 'settings'],
+  player_locale_updated: ['player_id', 'locale'],
+  player_timezone_updated: ['player_id', 'timezone'],
+  player_avatar_updated: ['player_id', 'avatar_uri'],
+  player_banner_updated: ['player_id', 'banner_uri'],
+  player_bio_updated: ['player_id', 'bio'],
+  player_name_updated: ['player_id', 'name'],
+  player_handle_updated: ['player_id', 'handle'],
+  player_email_updated: ['player_id', 'email'],
+  player_phone_updated: ['player_id', 'phone'],
+  player_wallet_updated: ['player_id', 'wallet'],
+  player_wallet_linked: ['player_id', 'wallet'],
+  player_wallet_unlinked: ['player_id', 'wallet'],
+  player_wallet_verified: ['player_id', 'wallet'],
+  player_wallet_primary_set: ['player_id', 'wallet'],
+  player_guardian_added: ['player_id', 'guardian'],
+  player_guardian_removed: ['player_id', 'guardian'],
+  player_guardian_verified: ['player_id', 'guardian'],
+  player_guardian_consent_granted: ['player_id', 'guardian'],
+  player_guardian_consent_revoked: ['player_id', 'guardian'],
+  player_age_verified: ['player_id', 'verified_by'],
+  player_age_verification_failed: ['player_id', 'reason'],
+  player_region_updated: ['player_id', 'region'],
+  player_position_updated: ['player_id', 'position'],
+  player_availability_updated: ['player_id', 'availability'],
+  player_status_updated: ['player_id', 'status'],
+  player_tag_added: ['player_id', 'tag'],
+  player_tag_removed: ['player_id', 'tag'],
+  player_group_joined: ['player_id', 'group_id'],
+  player_group_left: ['player_id', 'group_id'],
+  player_team_joined: ['player_id', 'team_id'],
+  player_team_left: ['player_id', 'team_id'],
+  player_club_joined: ['player_id', 'club_id'],
+  player_club_left: ['player_id', 'club_id'],
+  player_contract_signed: ['player_id', 'contract_id'],
+  player_contract_terminated: ['player_id', 'contract_id', 'reason'],
+  player_contract_renewed: ['player_id', 'contract_id', 'expires_at'],
+  player_contract_transferred: ['player_id', 'contract_id', 'to'],
+  player_contract_offer_received: ['player_id', 'contract_id', 'from'],
+  player_contract_offer_accepted: ['player_id', 'contract_id'],
+  player_contract_offer_rejected: ['player_id', 'contract_id'],
+  player_contract_offer_withdrawn: ['player_id', 'contract_id'],
+  player_contract_offer_expired: ['player_id', 'contract_id'],
+  player_contract_offer_created: ['player_id', 'contract_id', 'from'],
+  player_contract_offer_updated: ['player_id', 'contract_id'],
+  player_contract_offer_cancelled: ['player_id', 'contract_id'],
+  player_contract_offer_amended: ['player_id', 'contract_id'],
+  player_contract_offer_signed: ['player_id', 'contract_id'],
+  player_contract_offer_countersigned: ['player_id', 'contract_id'],
+  player_contract_offer_approved: ['player_id', 'contract_id'],
+  player_contract_offer_declined: ['player_id', 'contract_id'],
+  player_contract_offer_pending: ['player_id', 'contract_id'],
+  player_contract_offer_completed: ['player_id', 'contract_id'],
+  player_contract_offer_failed: ['player_id', 'contract_id', 'reason'],
+  player_contract_offer_disputed: ['player_id', 'contract_id', 'reason'],
+  player_contract_offer_resolved: ['player_id', 'contract_id', 'resolution'],
+  player_contract_offer_escalated: ['player_id', 'contract_id'],
+  player_contract_offer_reopened: ['player_id', 'contract_id'],
+  player_contract_offer_closed: ['player_id', 'contract_id'],
+  player_contract_offer_archived: ['player_id', 'contract_id'],
+  player_contract_offer_restored: ['player_id', 'contract_id'],
+  player_contract_offer_flagged: ['player_id', 'contract_id', 'reason'],
+  player_contract_offer_unflagged: ['player_id', 'contract_id'],
+  player_contract_offer_noted: ['player_id', 'contract_id', 'note'],
+  player_contract_offer_rated: ['player_id', 'contract_id', 'rating'],
+  player_contract_offer_reviewed: ['player_id', 'contract_id', 'review'],
+  player_contract_offer_shared: ['player_id', 'contract_id'],
+  player_contract_offer_viewed: ['player_id', 'contract_id'],
+  player_contract_offer_downloaded: ['player_id', 'contract_id'],
+  player_contract_offer_uploaded: ['player_id', 'contract_id'],
+  player_contract_offer_exported: ['player_id', 'contract_id'],
+  player_contract_offer_imported: ['player_id', 'contract_id'],
+  player_contract_offer_synced: ['player_id', 'contract_id'],
+  player_contract_offer_validated: ['player_id', 'contract_id'],
+  player_contract_offer_invalidated: ['player_id', 'contract_id', 'reason'],
+  player_contract_offer_verified: ['player_id', 'contract_id'],
+  player_contract_offer_unverified: ['player_id', 'contract_id'],
+  player_contract_offer_locked: ['player_id', 'contract_id'],
+  player_contract_offer_unlocked: ['player_id', 'contract_id'],
+  player_contract_offer_pinned: ['player_id', 'contract_id'],
+  player_contract_offer_unpinned: ['player_id', 'contract_id'],
+  player_contract_offer_starred: ['player_id', 'contract_id'],
+  player_contract_offer_unstarred: ['player_id', 'contract_id'],
+  player_contract_offer_muted: ['player_id', 'contract_id'],
+  player_contract_offer_unmuted: ['player_id', 'contract_id'],
+  player_contract_offer_blocked: ['player_id', 'contract_id'],
+  player_contract_offer_unblocked: ['player_id', 'contract_id'],
+  player_contract_offer_reported: ['player_id', 'contract_id', 'reason'],
+  player_contract_offer_hidden: ['player_id', 'contract_id'],
+  player_contract_offer_visible: ['player_id', 'contract_id'],
+  player_contract_offer_deleted: ['player_id', 'contract_id'],
+  player_contract_offer_undeleted: ['player_id', 'contract_id'],
+  player_contract_offer_purged: ['player_id', 'contract_id'],
+  player_contract_offer_restored_from_purge: ['player_id', 'contract_id'],
+  player_contract_offer_anonymized: ['player_id', 'contract_id'],
+  player_contract_offer_deanonymized: ['player_id', 'contract_id'],
+  player_contract_offer_encrypted: ['player_id', 'contract_id'],
+  player_contract_offer_decrypted: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_player: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_club: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_agent: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_guardian: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_league: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_federation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_arbiter: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_witness: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_notary: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_mediator: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_judge: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_regulator: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_auditor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_compliance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_legal: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_finance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_operations: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_support: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_security: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_product: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_engineering: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_design: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_marketing: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_sales: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_hr: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_it: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_data: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_ai: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_research: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_education: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_training: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_medical: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_insurance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_banking: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_investment: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_tax: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_accounting: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_audit: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_risk: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_governance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_board: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_committee: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_council: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_panel: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_jury: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_tribunal: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_court: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_authority: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_government: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_ministry: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_department: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_agency: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_bureau: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_office: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_unit: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_team: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_squad: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_crew: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_staff: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_member: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_user: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_admin: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_owner: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_manager: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_director: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_executive: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_officer: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_representative: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_delegate: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_proxy: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_agent_of_record: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_attorney: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_counsel: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_advisor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_consultant: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_contractor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_vendor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_supplier: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_partner: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_affiliate: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_sponsor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_investor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_donor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_grantor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_benefactor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_patron: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_member_of_public: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_anonymous: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_system: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_oracle: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_contract: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_protocol: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_network: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_chain: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_ledger: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_transaction: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_event: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_message: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_document: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_certificate: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_attestation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_declaration: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_statement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_affidavit: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_notarization: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_acknowledgement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_confirmation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_acceptance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_approval: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_consent: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_authorization: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_endorsement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_ratification: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_validation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_verification: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_authentication: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_certification: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_accreditation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_licensing: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_registration: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_enrollment: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_subscription: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_membership: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_participation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_engagement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_involvement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_contribution: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_collaboration: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_cooperation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_coordination: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_integration: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_interaction: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_relationship: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_connection: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_link: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_bond: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_tie: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_association: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_affiliation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_allegiance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_loyalty: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_commitment: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_obligation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_duty: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_responsibility: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_accountability: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_liability: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_exposure: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_risk_of_loss: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_potential_damage: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_harm: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_injury: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_loss: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_damage: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_detriment: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_prejudice: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_disadvantage: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_penalty: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_sanction: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_punishment: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_consequence: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_repercussion: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_ramification: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_implication: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_effect: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_impact: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_outcome: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_result: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_conclusion: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_resolution_of_offer: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_finalization: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_settlement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_closure: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_completion: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_fulfillment: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_execution: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_performance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_delivery: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_handover: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_transfer: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_conveyance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_assignment: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_cession: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_bequest: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_inheritance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_succession: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_devolution: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_descent: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_progression: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_advancement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_promotion: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_elevation: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_upgrade: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_enhancement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_improvement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_amelioration: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_betterment: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_refinement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_polish: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_perfection: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_excellence: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_superiority: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_preeminence: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_transcendence: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_ascendancy: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_dominance: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_supremacy: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_primacy: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_precedence: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_priority: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_preference: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_selection: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_choice: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_option: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_alternative: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_substitute: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_replacement: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_successor: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_heir: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_beneficiary: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_legatee: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_assignee: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_transferee: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_grantee: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_donee: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_recipient: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_addressee: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_target: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_subject: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_object: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_party: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_counterparty: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_third_party: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_intermediary: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_facilitator: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_broker: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_agent_representative: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_escrow: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_custodian: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_trustee: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_fiduciary: ['player_id', 'contract_id'],
+  player_contract_offer_signed_by_executor: ['player

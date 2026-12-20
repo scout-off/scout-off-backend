@@ -77,6 +77,98 @@ This document provides a reference for all application tables, their purposes, a
 
 ---
 
+## Timestamp units
+
+Timestamps are stored in **three different units** across the schema. Units are made explicit in code via branded types in `src/utils/time.ts`:
+
+- `UnixSeconds` — integer seconds since the Unix epoch (e.g. `Math.floor(Date.now() / 1000)`).
+- `UnixMillis` — integer milliseconds since the Unix epoch (e.g. `Date.now()`).
+- `IsoTimestamp` — ISO-8601 UTC string (e.g. `new Date().toISOString()`).
+
+Branded types are compile-time only (they erase to `number` / `string` at runtime), so mixing units without an explicit conversion fails `npm run typecheck`.
+
+### Column reference
+
+| Table                          | Column                     | Stored unit   | Branded type in code |
+| ------------------------------ | -------------------------- | ------------- | -------------------- |
+| **events**                     | `created_at`               | milliseconds  | `UnixMillis`         |
+| **players**                    | `created_at`               | seconds       | `UnixSeconds`        |
+| **players**                    | `updated_at`               | seconds       | `UnixSeconds`        |
+| **player_profile_history**     | `created_at`               | seconds       | `UnixSeconds`        |
+| **tx_correlations**            | `created_at`               | seconds       | `UnixSeconds`        |
+| **indexer_state**              | `updated_at`               | seconds       | `UnixSeconds`        |
+| **trial_offer_events**         | `created_at`               | milliseconds  | `UnixMillis`         |
+| **validators**                 | `created_at`               | seconds       | `UnixSeconds`        |
+| **validators**                 | `revoked_at`               | seconds       | `UnixSeconds`        |
+| **contact_unlocks**            | `created_at`               | seconds       | `UnixSeconds`        |
+| **subscriptions**              | `created_at`               | seconds       | `UnixSeconds`        |
+| **subscriptions**              | `expires_at`               | seconds       | `UnixSeconds`        |
+| **trial_offers**               | `created_at`               | seconds       | `UnixSeconds`        |
+| **trial_offers**               | `responded_at`             | seconds       | `UnixSeconds`        |
+| **scout_bookmarks**            | `created_at`               | seconds       | `UnixSeconds`        |
+| **scout_bookmark_folders**     | `created_at`               | seconds       | `UnixSeconds`        |
+| **scout_saved_searches**       | `created_at`               | seconds       | `UnixSeconds`        |
+| **scout_player_notes**         | `created_at`               | seconds       | `UnixSeconds`        |
+| **scout_player_notes_v2**      | `created_at`               | seconds       | `UnixSeconds`        |
+| **api_keys**                   | `created_at`               | seconds       | `UnixSeconds`        |
+| **api_keys**                   | `last_used_at`             | seconds       | `UnixSeconds`        |
+| **revoked_tokens**             | `expires_at`               | seconds       | `UnixSeconds`        |
+| **wallet_blocklist**           | `created_at`               | seconds       | `UnixSeconds`        |
+| **pending_pins**               | `created_at`               | seconds       | `UnixSeconds`        |
+| **pending_pins**               | `expires_at`               | seconds       | `UnixSeconds`        |
+| **audit_log**                  | `created_at`               | ISO string    | `IsoTimestamp`       |
+| **pending_admin_actions**      | `created_at`               | seconds       | `UnixSeconds`        |
+| **pending_admin_actions**      | `expires_at`               | seconds       | `UnixSeconds`        |
+| **admin_action_signatures**    | `signed_at`                | seconds       | `UnixSeconds`        |
+| **pending_milestones**         | `created_at`               | seconds       | `UnixSeconds`        |
+| **validator_stats**            | `updated_at`               | seconds       | `UnixSeconds`        |
+| **feature_flags**              | `updated_at`               | seconds       | `UnixSeconds`        |
+| **idempotency_keys**           | `created_at`               | seconds       | `UnixSeconds`        |
+| **idempotency_keys**           | `expires_at`               | seconds       | `UnixSeconds`        |
+| **profile_views**              | `viewed_at`                | seconds       | `UnixSeconds`        |
+| **saved_search_notifications** | `created_at`               | seconds       | `UnixSeconds`        |
+| **webhook_subscriptions**      | `created_at`               | seconds       | `UnixSeconds`        |
+| **webhook_dead_letters**       | `created_at`               | ISO string    | `IsoTimestamp`       |
+| **webhook_dead_letters**       | `next_attempt_at`          | seconds       | `UnixSeconds`        |
+| **fee_withdrawals**            | `created_at`               | seconds       | `UnixSeconds`        |
+
+> **Note:** `events.created_at` and `trial_offer_events.created_at` are the only millisecond columns; they mirror ledger close times (`getTime()` / `Date.now()`). `audit_log.created_at` and `webhook_dead_letters.created_at` are the only ISO-string columns. Everything else is seconds.
+
+### Using the helpers
+
+Never compute a timestamp inline. Import from `src/utils/time.ts`:
+
+```ts
+import {
+  nowSeconds,
+  nowMillis,
+  secondsToMillis,
+  millisToSeconds,
+  type UnixSeconds,
+  type UnixMillis,
+} from '../utils/time';
+
+const createdAt: UnixSeconds = nowSeconds();          // seconds
+const ledgerTime: UnixMillis = nowMillis();           // milliseconds
+const windowStart: UnixMillis = secondsToMillis(since); // explicit conversion
+```
+
+- Repository `*Row` interfaces annotate every timestamp field with its branded type, and query helpers (`createdAfter`, `startDate`, `endDate`, …) declare the unit they expect.
+- Passing a `UnixSeconds` where a `UnixMillis` is expected (or vice versa) is a type error — convert with `secondsToMillis()` / `millisToSeconds()` at the boundary.
+- When comparing a millisecond column (e.g. `events.created_at`) against a seconds-based window, convert once, explicitly, and keep the converted value in a named variable.
+- `src/retentionPolicy.ts` declares a `clock` per retention target; a test inserts a row through the real repository for each target and asserts the stored unit matches the declared clock.
+
+### Changing a column's unit
+
+If a column must move to a different unit, do it as a **two-phase migration pair** so that rolling deploys and in-flight writers never mix units:
+
+1. **Phase 1 (expand):** add a new column (or shadow column) in the target unit, backfill it from the old column, and have writers write **both** columns while readers still use the old one. Ship the code change that reads the new column behind a flag.
+2. **Phase 2 (contract):** after the backfill is verified and all writers are on the new column, switch readers to the new column, drop the old column, and remove the dual-write code.
+
+Never `ALTER` a timestamp column in place with a data conversion in a single migration — a partially applied deploy would leave rows in two different units in the same column.
+
+---
+
 ## Data Population Patterns
 
 ### 1. **Indexer-Driven** (On-Chain Mirror)

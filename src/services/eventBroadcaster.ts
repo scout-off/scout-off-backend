@@ -3,13 +3,39 @@ import { ContractEventType } from '../types';
 import { logger } from '../utils/logger';
 import { getRedisSubscriberClient, publishSseEvent, subscribeSseEvents } from './redis';
 import config from '../config';
+import { EVENT_SCHEMA_VERSION } from '../schemas/eventSchemas';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-/** A single broadcast-ready event payload sent over SSE. */
+/**
+ * A single broadcast-ready event payload sent over SSE.
+ *
+ * `schemaVersion` identifies the published JSON Schema (see
+ * `schemas/events/<eventType>.v1.json`) that the `payload` conforms to. It is
+ * always present on events emitted by the broadcaster so SSE consumers can
+ * validate and version-detect payloads the same way webhook receivers do.
+ */
 export interface BroadcastEvent {
   type: ContractEventType;
   payload: Record<string, unknown>;
+  /** Version of the published event payload schema. Defaults to the current version. */
+  schemaVersion?: string;
+}
+
+/** A broadcast event after normalisation: `schemaVersion` is guaranteed present. */
+export interface VersionedBroadcastEvent extends BroadcastEvent {
+  schemaVersion: string;
+}
+
+/**
+ * Attach the current schema version to an event when it is not already set.
+ * Idempotent: an explicit `schemaVersion` on the incoming event is preserved.
+ */
+export function withSchemaVersion(event: BroadcastEvent): VersionedBroadcastEvent {
+  return {
+    ...event,
+    schemaVersion: event.schemaVersion ?? EVENT_SCHEMA_VERSION,
+  };
 }
 
 /**
@@ -272,7 +298,12 @@ export class EventBroadcaster extends EventEmitter {
 
     // Subscribe to SSE events from other instances
     this._redisUnsubscribe = subscribeSseEvents((data: unknown) => {
-      const msg = data as { type: string; payload: Record<string, unknown>; origin: string };
+      const msg = data as {
+        type: string;
+        payload: Record<string, unknown>;
+        origin: string;
+        schemaVersion?: string;
+      };
       metrics.received++;
 
       // Skip events from our own origin (avoid echo)
@@ -282,10 +313,11 @@ export class EventBroadcaster extends EventEmitter {
 
       // Local broadcast to subscribers
       metrics.localBroadcasts++;
-      this.emit(EventBroadcaster.CHANNEL, {
+      this.emit(EventBroadcaster.CHANNEL, withSchemaVersion({
         type: msg.type as ContractEventType,
         payload: msg.payload,
-      });
+        schemaVersion: msg.schemaVersion,
+      }));
     });
 
     logger.info('[eventBroadcaster] Redis pub/sub enabled; subscribed to sse:events channel');
@@ -353,17 +385,20 @@ export class EventBroadcaster extends EventEmitter {
    * delivery when both a controller and the indexer emit the same logical event.
    */
   broadcast(event: BroadcastEvent): void {
+    const versioned = withSchemaVersion(event);
+
     logger.debug(
-      `[eventBroadcaster] broadcast type=${event.type} subscribers=${this._subscribers.size}`,
+      `[eventBroadcaster] broadcast type=${versioned.type} schemaVersion=${versioned.schemaVersion} subscribers=${this._subscribers.size}`,
     );
 
     const origin = INSTANCE_ID;
 
     // Publish to Redis if available
     const redisPublished = publishSseEvent({
-      type: event.type,
-      payload: event.payload,
+      type: versioned.type,
+      payload: versioned.payload,
       origin,
+      schemaVersion: versioned.schemaVersion,
     });
 
     if (redisPublished) {
@@ -374,7 +409,7 @@ export class EventBroadcaster extends EventEmitter {
     }
 
     // Local broadcast to in-process subscribers
-    this.emit(EventBroadcaster.CHANNEL, event);
+    this.emit(EventBroadcaster.CHANNEL, versioned);
   }
 
   /**
@@ -388,6 +423,5 @@ export class EventBroadcaster extends EventEmitter {
   }
 }
 
-/** Convenience accessor for the singleton. */
 /** Convenience accessor for the singleton. */
 export const broadcaster = EventBroadcaster.getInstance();

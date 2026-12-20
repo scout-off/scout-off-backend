@@ -9,6 +9,7 @@
 import { getDriver, timedQueryAsync } from '../query';
 import type { DbTxHandle } from '../driver';
 import config from '../../config';
+import { nowMillis, type UnixMillis } from '../../utils/time';
 
 // ─── Idempotency key helpers ──────────────────────────────────────────────────
 
@@ -16,8 +17,10 @@ export interface IdempotencyRecord {
   key: string;
   status_code: number;
   response: string; // raw JSON string
-  created_at: number;
-  expires_at: number;
+  /** Row creation time — Unix milliseconds. */
+  created_at: UnixMillis;
+  /** Expiry time — Unix milliseconds. */
+  expires_at: UnixMillis;
   /** 'pending' while the originating request is in-flight; 'complete' once saved. */
   status: 'pending' | 'complete';
   /**
@@ -29,7 +32,7 @@ export interface IdempotencyRecord {
    * Lease expiry (Unix ms). While status='pending' and locked_until > now,
    * concurrent callers cannot re-claim this key. NULL means no lease (legacy).
    */
-  locked_until?: number | null;
+  locked_until?: UnixMillis | null;
 }
 
 /**
@@ -52,7 +55,7 @@ const IDEMPOTENCY_LEASE_MS = config.idempotencyLeaseMs; // Lease expiry (ms)
  */
 export async function getIdempotencyRecord(key: string): Promise<IdempotencyRecord | null> {
   const sql = 'SELECT * FROM idempotency_keys WHERE key = ? AND expires_at > ?';
-  const now = Date.now();
+  const now = nowMillis();
   return timedQueryAsync(
     sql,
     async () => (await getDriver().get<IdempotencyRecord>(sql, [key, now])) ?? null,
@@ -79,9 +82,9 @@ export async function claimIdempotencyKey(
   key: string,
   requestFingerprint?: string | null,
 ): Promise<boolean> {
-  const now = Date.now();
-  const lockedUntil = now + IDEMPOTENCY_LEASE_MS;
-  const expiresAt = now + IDEMPOTENCY_TTL_MS;
+  const now = nowMillis();
+  const lockedUntil = (now + IDEMPOTENCY_LEASE_MS) as UnixMillis;
+  const expiresAt = (now + IDEMPOTENCY_TTL_MS) as UnixMillis;
 
   // First try to re-claim an expired pending record. If that succeeds, we own
   // the key. If not, fall back to a normal INSERT OR IGNORE.
@@ -198,7 +201,8 @@ export async function saveIdempotencyRecord(
   statusCode: number,
   body: unknown,
 ): Promise<void> {
-  const now = Date.now();
+  const now = nowMillis();
+  const expiresAt = (now + IDEMPOTENCY_TTL_MS) as UnixMillis;
   const sql = `
     INSERT INTO idempotency_keys (key, status_code, response, created_at, expires_at, status, locked_until)
     VALUES (?, ?, ?, ?, ?, 'complete', ?)
@@ -210,7 +214,7 @@ export async function saveIdempotencyRecord(
       statusCode,
       JSON.stringify(body),
       now,
-      now + IDEMPOTENCY_TTL_MS,
+      expiresAt,
       null,
     ]),
   );
@@ -221,7 +225,7 @@ export async function saveIdempotencyRecord(
  * scheduler calls this with its transaction and sweep cutoff.
  */
 export async function purgeExpiredIdempotencyKeys(
-  before = Date.now(),
+  before: UnixMillis = nowMillis(),
   limit = config.retention.batchSize,
   tx?: DbTxHandle,
 ): Promise<number> {

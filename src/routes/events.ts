@@ -20,8 +20,136 @@ import {
 import * as tokenBlocklistModule from '../services/tokenBlocklist';
 import config from '../config';
 import { EventEmitter } from 'events';
+import fs from 'fs';
+import path from 'path';
 
 const router = Router();
+
+// ─── Event JSON Schemas ───────────────────────────────────────────────────────
+
+/**
+ * Directory holding the published JSON Schema (2020-12) documents for every
+ * externally delivered event payload plus the delivery envelope.
+ */
+const EVENT_SCHEMAS_DIR = path.resolve(__dirname, '..', '..', 'schemas', 'events');
+
+/** Cache-Control header for immutable, versioned schema documents. */
+const SCHEMA_CACHE_CONTROL = 'public, max-age=3600';
+
+/** Schema name accepted for the delivery envelope. */
+const ENVELOPE_SCHEMA_NAME = 'envelope';
+
+/** Only allow simple, safe schema names (no path traversal). */
+const SCHEMA_NAME_PATTERN = /^[a-z0-9_]+$/;
+
+interface LoadedSchema {
+  name: string;
+  version: string;
+  schema: Record<string, unknown>;
+}
+
+/**
+ * Load a single schema document from `schemas/events`.
+ *
+ * Accepts either a bare name (`milestone_approved`, `envelope`) or a versioned
+ * name (`milestone_approved.v1`). Returns `null` when the name is invalid or
+ * the file does not exist.
+ */
+function loadEventSchema(rawName: string): LoadedSchema | null {
+  const name = rawName.trim();
+  if (!SCHEMA_NAME_PATTERN.test(name.replace(/\./g, '_'))) return null;
+
+  // Resolve the file name: explicit version suffix or default to v1.
+  const fileName = /\.v\d+$/.test(name) ? `${name}.json` : `${name}.v1.json`;
+  const versionMatch = /\.(v\d+)\.json$/.exec(fileName);
+  const version = versionMatch ? versionMatch[1] : 'v1';
+
+  const filePath = path.join(EVENT_SCHEMAS_DIR, fileName);
+  // Defence in depth: ensure the resolved path stays inside the schema dir.
+  if (!filePath.startsWith(EVENT_SCHEMAS_DIR + path.sep)) return null;
+
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+
+  try {
+    const schema = JSON.parse(raw) as Record<string, unknown>;
+    return { name: name.replace(/\.v\d+$/, ''), version, schema };
+  } catch {
+    return null;
+  }
+}
+
+/** List every published schema document (envelope + all event payloads). */
+function listEventSchemas(): LoadedSchema[] {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(EVENT_SCHEMAS_DIR);
+  } catch {
+    return [];
+  }
+
+  const schemas: LoadedSchema[] = [];
+  for (const entry of entries.sort()) {
+    if (!entry.endsWith('.json')) continue;
+    const base = entry.slice(0, -'.json'.length);
+    const loaded = loadEventSchema(base);
+    if (loaded) schemas.push(loaded);
+  }
+  return schemas;
+}
+
+/**
+ * GET /api/events/schemas
+ *
+ * Returns an index of every published event JSON Schema (2020-12) document,
+ * including the delivery envelope, keyed by schema name and version.
+ *
+ * @response 200 { success: true, schemas: Array<{ name, version, $id, url }> }
+ */
+router.get('/schemas', (_req: Request, res: Response) => {
+  const schemas = listEventSchemas().map(({ name, version, schema }) => ({
+    name,
+    version,
+    $id: schema.$id,
+    url: `/api/events/schemas/${name}.${version}`,
+  }));
+
+  res.setHeader('Cache-Control', SCHEMA_CACHE_CONTROL);
+  res.json({ success: true, schemas });
+});
+
+/**
+ * GET /api/events/schemas/:name
+ *
+ * Serves a single published JSON Schema document. `:name` may be a bare event
+ * type (`milestone_approved`), the envelope (`envelope`), or an explicitly
+ * versioned name (`milestone_approved.v1`). Unknown names return 404.
+ *
+ * @response 200 application/schema+json — the JSON Schema document
+ * @response 404 { success: false, error: string, code: 'NOT_FOUND' }
+ */
+router.get('/schemas/:name', (req: Request, res: Response) => {
+  const loaded = loadEventSchema(req.params.name);
+  if (!loaded) {
+    res.status(404).json({
+      success: false,
+      error: `Unknown event schema: ${req.params.name}`,
+      code: 'NOT_FOUND',
+    });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'application/schema+json; charset=utf-8');
+  res.setHeader('Cache-Control', SCHEMA_CACHE_CONTROL);
+  res.json(loaded.schema);
+});
+
+/** Exported for tests and documentation tooling. */
+export { ENVELOPE_SCHEMA_NAME, listEventSchemas, loadEventSchema };
 
 /** Seconds a client should wait before retrying when the SSE connection limit is hit. */
 const SSE_CAPACITY_RETRY_AFTER_SECONDS = 30;

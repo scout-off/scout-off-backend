@@ -9,6 +9,7 @@
 import { getDriver, timedQueryAsync } from '../query';
 import { getPlayerById } from './players';
 import type { PlayerRow } from './players';
+import type { UnixSeconds } from '../../utils/time';
 
 // ─── Scout bookmarks helpers (#487) ──────────────────────────────────────────
 
@@ -18,14 +19,16 @@ export interface ScoutBookmarkRow {
   player_id: string;
   folder_id: number | null;
   note: string | null;
-  created_at: number;
+  /** Unix timestamp in **seconds**. */
+  created_at: UnixSeconds;
 }
 
 export interface ScoutBookmarkFolderRow {
   id: number;
   scout_wallet: string;
   name: string;
-  created_at: number;
+  /** Unix timestamp in **seconds**. */
+  created_at: UnixSeconds;
 }
 
 /**
@@ -37,7 +40,8 @@ export async function insertBookmark(p: {
   player_id: string;
   folder_id?: number | null;
   note?: string | null;
-  created_at: number;
+  /** Unix timestamp in **seconds** (use `nowSeconds()`). */
+  created_at: UnixSeconds;
 }): Promise<boolean> {
   const sql = `
     INSERT INTO scout_bookmarks (scout_wallet, player_id, folder_id, note, created_at)
@@ -104,7 +108,8 @@ export async function getBookmarksByScout(
 export async function insertBookmarkFolder(p: {
   scout_wallet: string;
   name: string;
-  created_at: number;
+  /** Unix timestamp in **seconds** (use `nowSeconds()`). */
+  created_at: UnixSeconds;
 }): Promise<number> {
   const sql = `
     INSERT INTO scout_bookmark_folders (scout_wallet, name, created_at)
@@ -236,7 +241,8 @@ export async function countBookmarksInFolder(folderId: number): Promise<number> 
  * Combines bookmark metadata with the bookmarked player's full profile.
  */
 export interface BookmarkedPlayerRow extends PlayerRow {
-  bookmarked_at: number;
+  /** Unix timestamp in **seconds** (alias of `scout_bookmarks.created_at`). */
+  bookmarked_at: UnixSeconds;
   bookmark_folder_id: number | null;
   bookmark_note: string | null;
 }
