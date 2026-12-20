@@ -290,6 +290,9 @@ spec:
                   name: {{ .Values.secretName }}
                   key: PLAYER_TOKEN_CONTRACT_ID
                   optional: true
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           # ── Liveness probe ────────────────────────────────────────────────────
           # Restarts the container if this fails failureThreshold times in a row.
           # /health/liveness is a lightweight check with no external dependencies.

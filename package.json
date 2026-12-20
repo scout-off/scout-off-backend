@@ -62,6 +62,8 @@
     "validate:openapi": "node scripts/validate-openapi.js",
     "lint:openapi": "node scripts/lint-openapi.js",
     "docs:check": "node scripts/check-route-docs.js",
+    "generate:helm-schema": "node scripts/generate-helm-values-schema.js",
+    "validate:helm-schema": "node scripts/generate-helm-values-schema.js --check",
     "check:sql-injection": "node scripts/check-sql-injection.js",
     "loadtest": "ts-node --project tsconfig.scripts.json scripts/loadtest.ts",
     "bench:metrics": "ts-node --project tsconfig.scripts.json scripts/benchmark-metrics.ts",

@@ -240,7 +240,49 @@ if grep -q 'alert: ScoutOffNotReady' <<<"${monitoring_out}"; then
 fi
 pass "monitoring resources and alerts render correctly when enabled"
 
-# ─── 9. Validate CRD schemas with kubeconform (when available) ─────────────────
+# ─── 9. JSON Schema validation (positive & negative checks, #2081) ───────────
+#
+# helm/scout-off-backend/values.schema.json is automatically enforced by
+# `helm lint` and `helm template`. Verify the schema stays in sync with
+# src/config/env-constants.json + values.yaml, accepts the `extraEnv` escape
+# hatch, and rejects wrong types, unknown keys, invalid enums, and out-of-range
+# numbers at render/install time.
+
+if command -v node >/dev/null 2>&1; then
+  node "${REPO_ROOT}/scripts/generate-helm-values-schema.js" --check \
+    || fail "values.schema.json is out of sync with env-constants.json / values.yaml"
+  pass "values.schema.json is in sync with env-constants.json and values.yaml"
+fi
+
+extra_env_out=$(render \
+  --set 'extraEnv[0].name=CUSTOM_FEATURE_FLAG' \
+  --set 'extraEnv[0].value=enabled')
+grep -q 'name: CUSTOM_FEATURE_FLAG' <<<"${extra_env_out}" \
+  || fail "extraEnv escape hatch was not rendered into Deployment container env"
+pass "extraEnv escape hatch validates and renders"
+
+assert_render_fails() {
+  local description="$1"
+  shift
+  if render "$@" >/dev/null 2>&1; then
+    fail "expected helm template to reject invalid values (${description}), but it succeeded"
+  fi
+  pass "helm template rejects invalid values: ${description}"
+}
+
+assert_render_fails "non-integer replicaCount=abc" --set replicaCount=abc
+assert_render_fails "string replicaCount=\"2\"" --set-string replicaCount=2
+assert_render_fails "negative replicaCount=-1" --set replicaCount=-1
+assert_render_fails "string hpa.enabled=\"false\"" --set-string hpa.enabled=false
+assert_render_fails "unknown top-level key typo (replicaCont)" --set replicaCont=2
+assert_render_fails "unknown env key typo (env.DB_DRIVR)" --set env.DB_DRIVR=postgres
+assert_render_fails "invalid env.DB_DRIVER enum" --set env.DB_DRIVER=mysql
+assert_render_fails "invalid env.NETWORK enum" --set env.NETWORK=devnet
+assert_render_fails "invalid image.pullPolicy enum" --set image.pullPolicy=Sometimes
+assert_render_fails "out-of-range service.port=70000" --set service.port=70000
+assert_render_fails "out-of-range hpa.targetCPUUtilizationPercentage=150" --set hpa.targetCPUUtilizationPercentage=150
+
+# ─── 10. Validate CRD schemas with kubeconform (when available) ────────────────
 #
 # The Prometheus Operator CRDs are not part of the default Kubernetes schema
 # bundle, so the datree CRDs-catalog is used as an additional schema source.

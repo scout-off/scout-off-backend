@@ -767,3 +767,12 @@ affinity: {}
 # -----------------------------------------------------------------------------
 extraVolumes: []
 extraVolumeMounts: []
+
+# -----------------------------------------------------------------------------
+# Extra environment variables (escape hatch)
+# Use `env` above for known application configuration keys validated by
+# values.schema.json. Use `extraEnv` for custom or experimental variables
+# following the standard Kubernetes EnvVar schema ({ name, value } or
+# { name, valueFrom }).
+# -----------------------------------------------------------------------------
+extraEnv: []
