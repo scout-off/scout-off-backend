@@ -9,13 +9,53 @@ export interface ActiveSubscription {
 }
 
 /**
+ * Canonical subscription projection for a scout wallet.
+ *
+ * Reads the `subscriptions` table (populated both by the HTTP purchase path and
+ * by the indexer when it applies `scout_subscribed` events) and falls back to
+ * the decoded `scout_subscribed` event projection when no row exists yet.
+ *
+ * This is the single source of truth for subscription state; consumers must
+ * not read `payload.subscription_expiry` from raw events directly.
+ */
+export async function getSubscriptionProjection(
+  scoutWallet: string,
+): Promise<ActiveSubscription> {
+  const row = await getSubscriptionRow(scoutWallet);
+  if (row) {
+    const expiresAt = row.expires_at != null ? Number(row.expires_at) : null;
+    const tier = (row.tier as SubscriptionTier | undefined) ?? 'basic';
+    const now = Math.floor(Date.now() / 1000);
+    const active = expiresAt !== null && expiresAt > now;
+    return { active, tier: active ? tier : null, expiresAt };
+  }
+
+  // Fallback — decoded scout_subscribed event projection. The indexer stores
+  // the canonical Unix `subscription_expiry` alongside the raw ledger values.
+  const subs = queryEvents('scout_subscribed', {
+    payloadFilter: { scout: scoutWallet },
+  });
+  const latest = subs.at(-1);
+  if (!latest) {
+    return { active: false, tier: null, expiresAt: null };
+  }
+
+  const expiresAt = latest.payload.subscription_expiry as number;
+  const now = Math.floor(Date.now() / 1000);
+  const active = expiresAt > now;
+  const tier = ((latest.payload.tier as string | undefined) ?? 'basic') as SubscriptionTier;
+
+  return { active, tier: active ? tier : null, expiresAt };
+}
+
+/**
  * Resolves the current subscription state for a scout wallet using a two-step
  * fallback strategy:
  *
  * 1. Query the on-chain stub (`isSubscribed`). If the chain reports an active
  *    subscription, return it immediately.
- * 2. Fall back to indexed `scout_subscribed` events and check the most recent
- *    one against the current wall-clock time.
+ * 2. Fall back to the canonical subscription projection (see
+ *    `getSubscriptionProjection`).
  *
  * Returns `{ active: false, tier: null, expiresAt: null }` when neither source
  * indicates an active subscription.
@@ -33,21 +73,8 @@ export async function getActiveSubscription(scoutWallet: string): Promise<Active
     };
   }
 
-  // Step 2 — indexed events fallback
-  const subs = queryEvents('scout_subscribed', {
-    payloadFilter: { scout: scoutWallet },
-  });
-  const latest = subs.at(-1);
-  if (!latest) {
-    return { active: false, tier: null, expiresAt: null };
-  }
-
-  const expiresAt = latest.payload.subscription_expiry as number;
-  const now = Math.floor(Date.now() / 1000);
-  const active = expiresAt > now;
-  const tier = ((latest.payload.tier as string | undefined) ?? 'basic') as SubscriptionTier;
-
-  return { active, tier: active ? tier : null, expiresAt };
+  // Step 2 — canonical projection fallback
+  return getSubscriptionProjection(scoutWallet);
 }
 
 /** Default grace period in hours after subscription expiry before access is revoked. */

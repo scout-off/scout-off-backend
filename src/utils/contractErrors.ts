@@ -37,6 +37,8 @@ export interface ContractErrorMapping {
   status: number;
   /** Short, client-safe message. Never contains internal/XDR detail. */
   message: string;
+  /** Optional `Retry-After` header value (seconds) the API should send. */
+  retryAfterSeconds?: number;
 }
 
 export const CONTRACT_ERRORS: Readonly<Record<number, ContractErrorMapping>> = {
@@ -69,7 +71,12 @@ export const CONTRACT_ERRORS: Readonly<Record<number, ContractErrorMapping>> = {
     status: 403,
     message: 'Caller is not authorized for this contract action',
   },
-  10: { errorCode: ErrorCode.CONTRACT_PAUSED, status: 503, message: 'Contract is paused' },
+  10: {
+    errorCode: ErrorCode.CONTRACT_PAUSED,
+    status: 503,
+    message: 'Contract is paused',
+    retryAfterSeconds: 30,
+  },
   11: {
     errorCode: ErrorCode.INTERNAL_SERVER_ERROR,
     status: 500,
@@ -138,6 +145,57 @@ export function mapContractError(code: number): ContractErrorMapping {
       message: `Unknown contract error (code ${code})`,
     }
   );
+}
+
+/**
+ * Error thrown by the write-path guard when the cached contract state says the
+ * target contract is paused (#2032). Carries the HTTP status and `Retry-After`
+ * so the API layer can fail fast without submitting an RPC transaction.
+ */
+export class ContractPausedError extends Error {
+  readonly errorCode = ErrorCode.CONTRACT_PAUSED;
+  readonly status = 503;
+  readonly retryAfterSeconds: number;
+  readonly contractId: string;
+
+  constructor(contractId: string, retryAfterSeconds = 30) {
+    super(`Contract ${contractId} is paused`);
+    this.name = 'ContractPausedError';
+    this.contractId = contractId;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+
+  /** Headers the API should attach to the 503 response. */
+  toHeaders(): Record<string, string> {
+    return { 'Retry-After': String(this.retryAfterSeconds) };
+  }
+}
+
+/** Minimal shape of the cached contract state the guard needs. */
+export interface ContractPauseState {
+  paused: boolean;
+}
+
+/**
+ * Looks up the cached paused state for a contract. Implementations should read
+ * from the `contract_state` table (no RPC) so the guard stays cheap.
+ */
+export type ContractPauseLookup = (contractId: string) => Promise<ContractPauseState | null>;
+
+/**
+ * Write-path guard (#2032): throws `ContractPausedError` when the cached state
+ * for `contractId` is paused, so the caller fails fast with 503 + Retry-After
+ * and never reaches simulation/submission. Unknown contracts are treated as
+ * not paused (the write proceeds and the chain remains the source of truth).
+ */
+export async function assertContractNotPaused(
+  contractId: string,
+  lookup: ContractPauseLookup,
+): Promise<void> {
+  const state = await lookup(contractId);
+  if (state?.paused) {
+    throw new ContractPausedError(contractId, CONTRACT_ERRORS[10]?.retryAfterSeconds ?? 30);
+  }
 }
 
 /**

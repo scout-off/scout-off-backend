@@ -694,11 +694,112 @@ metrics:
         enabled: false
         for: 10m
         severity: warning
+    # -------------------------------------------------------------------------
+    # SLO recording rules and multi-window, multi-burn-rate alerts (#2031).
+    #
+    # See docs/slo.md for the SLO definitions, rationale and owners. The
+    # recording rules produce `slo:<slo>:requests:ratio_rate<window>` series
+    # from the HTTP request metrics; the burn-rate alerts compare those ratios
+    # against the error budget implied by each SLO target.
+    #
+    # These alerts supersede the threshold-based `high5xxRate` and
+    # `indexerLag` alerts above when enabled; the threshold alerts are kept
+    # for backwards compatibility and can be disabled individually.
+    # -------------------------------------------------------------------------
+    slo:
+      # Master switch for the SLO recording rules and burn-rate alerts.
+      enabled: false
+      # Extra labels applied to every SLO recording rule and alert.
+      additionalLabels: {}
+      # Base link used in each SLO alert's runbook_url annotation.
+      runbookUrl: https://github.com/scout-off/scout-off-backend/blob/main/docs/slo.md
+      # SLO definitions. Each entry renders recording rules for good/total
+      # events plus burn-rate alerts at the windows below.
+      slos:
+        # Availability of the public player read API (GET /api/players*).
+        playersApiAvailability:
+          enabled: true
+          # SLO target as a fraction (0.999 = 99.9%).
+          target: 0.999
+          # Route template label value (never a raw path).
+          route: "/api/players"
+          # Latency objective in seconds (0.3 = 300 ms) for the p95 SLO.
+          latencyThresholdSeconds: 0.3
+          severity: critical
+        # SEP-10 auth token exchange availability.
+        authTokenExchange:
+          enabled: true
+          target: 0.999
+          route: "/api/auth"
+          severity: critical
+        # Indexer freshness: fraction of time ledger lag stays below the
+        # configured threshold.
+        indexerFreshness:
+          enabled: true
+          target: 0.99
+          # Max acceptable indexer_ledger_lag (ledgers) for a "good" sample.
+          maxLagLedgers: 100
+          severity: warning
+        # Webhook delivery success rate.
+        webhookDelivery:
+          enabled: true
+          target: 0.99
+          severity: warning
+      # Multi-window, multi-burn-rate alert windows. Each entry pairs a long
+      # window (used for the burn-rate ratio) with a short window (used to
+      # confirm the burn is still ongoing) and the burn-rate multiplier that
+      # maps to the error budget consumed.
+      burnRateWindows:
+        # 14.4x burn over 1h (short window 5m) exhausts a 30-day budget in ~2 days.
+        fast:
+          enabled: true
+          longWindow: 1h
+          shortWindow: 5m
+          burnRate: 14.4
+          severity: critical
+        # 6x burn over 6h (short window 30m) exhausts a 30-day budget in ~5 days.
+        medium:
+          enabled: true
+          longWindow: 6h
+          shortWindow: 30m
+          burnRate: 6
+          severity: warning
+        # 1x burn over 3d (short window 6h) exhausts a 30-day budget in ~30 days.
+        slow:
+          enabled: false
+          longWindow: 3d
+          shortWindow: 6h
+          burnRate: 1
+          severity: warning
     # Additional PrometheusRule rules appended to the group, e.g.
     # - alert: ScoutOffCustom
     #   expr: up{job="scout-off-backend"} == 0
     #   for: 5m
     extraRules: []
+
+  # ---------------------------------------------------------------------------
+  # Grafana dashboard (optional)
+  #
+  # Renders a ConfigMap containing the Grafana dashboard JSON from
+  # dashboards/*.json. The ConfigMap carries the `grafana_dashboard: "1"` label
+  # so the Grafana sidecar (kube-prometheus-stack) picks it up automatically.
+  # Disabled by default so a default render is unchanged.
+  # ---------------------------------------------------------------------------
+  grafanaDashboard:
+    enabled: false
+    # Labels applied to the dashboard ConfigMap. The Grafana sidecar selects
+    # ConfigMaps by the `grafana_dashboard` label; override the value if your
+    # sidecar uses a different selector.
+    labels:
+      grafana_dashboard: "1"
+    # Annotations applied to the dashboard ConfigMap.
+    annotations: {}
+    # Key under which the dashboard JSON is stored in the ConfigMap.
+    key: scout-off-backend.json
+    # Grafana folder the dashboard is placed in (sidecar annotation).
+    folder: Scout Off
+    # Additional labels merged into the ConfigMap (e.g. `release: prometheus`).
+    additionalLabels: {}
 
 # -----------------------------------------------------------------------------
 podAnnotations: {}

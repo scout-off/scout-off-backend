@@ -26,6 +26,7 @@ export interface GetEventsOptions {
   payloadFilter?: EventPayloadFilter;
   payloadAnyOf?: EventPayloadFilter[];
   payloadIn?: Record<string, Array<string | number | boolean | null>>;
+  /** Lower bound (inclusive) on `events.created_at`, which is stored in Unix milliseconds. */
   createdAfter?: number;
 }
 

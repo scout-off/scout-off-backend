@@ -7,17 +7,17 @@ This document lists all Prometheus metrics exported by the ScoutOff backend at t
 ### `http_requests_total`
 
 - **Type**: Counter
-- **Labels**: `route` (Express route pattern, e.g., `GET /api/players`)
+- **Labels**: `route` (Express route pattern, e.g., `GET /api/players`), `status` (HTTP status code)
 - **Description**: Total number of HTTP requests per route
-- **Notes**: Unmatched routes (404s, bot scans) are aggregated under `unmatched_route` to prevent unbounded cardinality growth
+- **Notes**: `route` is always a **route template**, never a raw path (e.g., `GET /api/players/:id`, not `GET /api/players/42`), so the label set stays bounded. Unmatched routes (404s, bot scans) are aggregated under `unmatched_route` to prevent unbounded cardinality growth. SLO recording rules (see `docs/slo.md`) aggregate on this label, so route templates must remain stable across releases.
 
 ### `http_request_duration_seconds`
 
 - **Type**: Histogram
-- **Labels**: None
+- **Labels**: `route` (Express route template, e.g., `GET /api/players`; `unmatched_route` for unmatched requests)
 - **Buckets**: 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 (seconds)
 - **Description**: HTTP request latency in seconds
-- **Notes**: Standard Prometheus metric for HTTP latency. Replaces the deprecated `http_request_duration_ms`.
+- **Notes**: Standard Prometheus metric for HTTP latency. Replaces the deprecated `http_request_duration_ms`. The `route` label uses the same stable route template as `http_requests_total` and is used by the SLO latency recording rules (e.g., `slo:http_request_duration_seconds:route_bucket`).
 
 ### `http_request_duration_ms` (DEPRECATED)
 
@@ -155,6 +155,15 @@ This document lists all Prometheus metrics exported by the ScoutOff backend at t
 - **Type**: Counter
 - **Labels**: None
 - **Description**: Total number of requests that received a reputation penalty (delay or rate restriction)
+
+## Contract State Metrics
+
+### `scout_off_contract_paused`
+
+- **Type**: Gauge
+- **Labels**: `contract` (contract name, e.g., `subscription`, `player_registry`)
+- **Description**: `1` when the contract is currently paused, `0` when active
+- **Notes**: Derived from on-chain `pause` events (and seeded by simulation on startup), so pauses performed by other operators, multisigs, or backend instances are reflected. While `1`, write endpoints targeting the contract fail fast with `503` and error code `CONTRACT_PAUSED`; reads continue to work. See `docs/contract-errors.md` and `docs/events.md`.
 
 ## Tier Divergence Metrics
 

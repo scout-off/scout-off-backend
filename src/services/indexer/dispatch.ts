@@ -21,6 +21,7 @@ import { broadcaster } from '../eventBroadcaster';
 import { withRestoredCorrelation } from '../txCorrelation';
 import { logger } from '../../utils/logger';
 import type { NormalizedIndexerEvent } from '../eventOrdering';
+import { getSubscriptionProjection } from '../subscriptionProjection';
 
 /** An indexed event queued for webhook delivery. */
 export interface WebhookEvent {
@@ -53,6 +54,8 @@ export interface WebhookEvent {
  *   - scout_subscribed       (after insertSubscription)
  *   - contact_unlocked       (after insertContactUnlock)
  *   - trial_offer_logged     (after insertTrialOffer)
+ *   - contract_paused        (pause event with paused = true)
+ *   - contract_unpaused      (pause event with paused = false)
  *   - fees_withdrawn         (via admin webhook, not indexer)
  */
 export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
@@ -62,6 +65,7 @@ export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
     (raw.value ? (scValToNative(raw.value) as Record<string, unknown>) : {}) ?? {},
   );
   const txHash = event.txHash;
+  const contractId = event.contractId ?? (raw.contractId as string | undefined) ?? null;
 
   // Determine if this event was newly inserted (dedupe by tx_hash)
   // For now, we broadcast all events from the indexer after successful indexing.
@@ -109,18 +113,39 @@ export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
         },
       });
       break;
-    case 'scout_subscribed':
+    case 'scout_subscribed': {
+      // Canonical expiry comes from the subscription projection (ledger-based
+      // expiry converted to Unix seconds at apply time), never from the raw
+      // event payload.
+      const projection = getSubscriptionProjection(
+        String(payload.scout ?? ''),
+        contractId,
+      );
       broadcaster.broadcast({
         type: 'scout_subscribed',
         payload: {
           scout: payload.scout,
           tier: payload.tier,
-          expires_at: payload.subscription_expiry,
+          expires_at: projection?.subscription_expiry ?? null,
           tx_hash: txHash,
           timestamp: new Date().toISOString(),
         },
       });
       break;
+    }
+    case 'pause': {
+      const paused = Boolean(payload.paused);
+      broadcaster.broadcast({
+        type: paused ? 'contract_paused' : 'contract_unpaused',
+        payload: {
+          contract_id: contractId,
+          paused,
+          tx_hash: txHash,
+          timestamp: new Date().toISOString(),
+        },
+      });
+      break;
+    }
     case 'contact_unlocked':
       broadcaster.broadcast({
         type: 'contact_unlocked',
@@ -164,7 +189,14 @@ export async function dispatchIndexerWebhooks(
         txHash,
         'indexer.webhookDispatch',
         async () => {
-          await dispatchEventWebhook(type, payload);
+          const eventType = type === 'pause' ? pauseEventType(payload) : type;
+          const eventPayload =
+            eventType === 'scout_subscribed'
+              ? withCanonicalSubscriptionExpiry(payload)
+              : eventType === 'contract_paused' || eventType === 'contract_unpaused'
+                ? withPausePayload(payload)
+                : payload;
+          await dispatchEventWebhook(eventType, eventPayload);
         },
         span,
         { 'stellar.ledger': ledger, 'scoutoff.event_type': type },
@@ -175,4 +207,33 @@ export async function dispatchIndexerWebhooks(
       }),
     ),
   );
+}
+
+/** Map a raw `pause` event to its public webhook event type. */
+function pauseEventType(payload: unknown): 'contract_paused' | 'contract_unpaused' {
+  const paused = Boolean((payload as Record<string, unknown> | null)?.paused);
+  return paused ? 'contract_paused' : 'contract_unpaused';
+}
+
+/** Replace any raw expiry with the canonical projection value for webhooks. */
+function withCanonicalSubscriptionExpiry(payload: unknown): Record<string, unknown> {
+  const base = (payload as Record<string, unknown> | null) ?? {};
+  const scout = base.scout != null ? String(base.scout) : '';
+  const contractId =
+    base.contract_id != null ? String(base.contract_id) : null;
+  const projection = getSubscriptionProjection(scout, contractId);
+  const { subscription_expiry: _rawExpiry, ...rest } = base;
+  return {
+    ...rest,
+    expires_at: projection?.subscription_expiry ?? null,
+  };
+}
+
+/** Normalize the pause webhook payload to the public contract_paused/unpaused shape. */
+function withPausePayload(payload: unknown): Record<string, unknown> {
+  const base = (payload as Record<string, unknown> | null) ?? {};
+  return {
+    contract_id: base.contract_id ?? null,
+    paused: Boolean(base.paused),
+  };
 }

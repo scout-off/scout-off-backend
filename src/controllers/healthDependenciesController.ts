@@ -6,6 +6,7 @@ import { server } from '../services/stellar';
 import { logger } from '../utils/logger';
 import { httpGet, httpHead, HttpClientError } from '../utils/httpClient';
 import { probeSorobanRpcCheck } from '../services/sorobanRpcCheck';
+import { getContractPausedStates } from '../services/contractState';
 
 export interface DependencyHealth {
   endpoint: string;
@@ -13,6 +14,13 @@ export interface DependencyHealth {
   status: 'ok' | 'error' | 'disabled';
   latencyMs: number | null;
   error?: string;
+}
+
+export interface ContractPausedState {
+  contractId: string;
+  paused: boolean;
+  changedLedger: number | null;
+  changedAt: string | null;
 }
 
 export interface HealthDependenciesResponse {
@@ -26,6 +34,10 @@ export interface HealthDependenciesResponse {
     sorobanRpc: DependencyHealth & {
       checks?: { passphrase: string; protocolVersion: string; ledgerLiveness: string };
     };
+  };
+  contracts: {
+    paused: ContractPausedState[];
+    anyPaused: boolean;
   };
 }
 
@@ -296,6 +308,21 @@ export async function getHealthDependencies(_req: Request, res: Response): Promi
       sorobanRpc,
     };
 
+    let pausedContracts: ContractPausedState[] = [];
+    try {
+      const states = await getContractPausedStates();
+      pausedContracts = states
+        .filter((state) => state.paused)
+        .map((state) => ({
+          contractId: state.contractId,
+          paused: state.paused,
+          changedLedger: state.changedLedger ?? null,
+          changedAt: state.changedAt ?? null,
+        }));
+    } catch (err) {
+      logger.warn('[health] Failed to read contract paused state:', err);
+    }
+
     const hasError = Object.values(dependencies).some((dep) => dep.status === 'error');
     const overallStatus = hasError ? 'degraded' : 'ok';
 
@@ -303,6 +330,10 @@ export async function getHealthDependencies(_req: Request, res: Response): Promi
     res.json({
       status: overallStatus,
       dependencies,
+      contracts: {
+        paused: pausedContracts,
+        anyPaused: pausedContracts.length > 0,
+      },
     });
   } catch (err) {
     logger.error('[health] Failed to collect dependencies health:', err);

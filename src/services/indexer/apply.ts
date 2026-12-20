@@ -52,6 +52,8 @@ import {
   serializeEventForReplay,
   deserializeEventFromReplay,
 } from './decode';
+import { upsertContractState } from '../contractState';
+import { upsertSubscriptionFromEvent } from '../subscriptions';
 import { fetchIndexerEvents } from './fetch';
 import { broadcastIndexedEvent, dispatchIndexerWebhooks, type WebhookEvent } from './dispatch';
 import { setIndexerLedgerLag, markIndexerSuccess, incrementIndexerPollFailures } from './state';
@@ -424,8 +426,50 @@ export async function indexEvents(): Promise<void> {
                 cache.invalidatePlayerCache(playerId);
               }
               webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
+            } else if (type === 'pause') {
+              // #2032: track paused state per contract from chain events so the
+              // backend knows about pauses performed outside the admin endpoint.
+              const paused = Boolean(payload.paused);
+              await upsertContractState({
+                contract_id: event.contractId,
+                paused,
+                changed_ledger: event.ledger,
+                changed_at: createdAt,
+              });
+              webhookEvents.push({
+                type: paused ? 'contract_paused' : 'contract_unpaused',
+                payload: { contract_id: event.contractId, paused },
+                txHash: event.txHash,
+                ledger: event.ledger,
+              });
+            } else if (type === 'scout_subscribed') {
+              // #2033: convert the ledger-sequence expiry into a Unix timestamp
+              // once, here, and persist the projection so event-derived and
+              // API-derived subscriptions converge.
+              const ledgerCloseTime = raw.ledgerClosedAt
+                ? Math.floor(new Date(raw.ledgerClosedAt).getTime() / 1000)
+                : Math.floor(createdAt / 1000);
+              const expiryLedger = Number(payload.expiry_ledger);
+              const subscriptionExpiry = Number.isFinite(expiryLedger)
+                ? ledgerCloseTime +
+                  (expiryLedger - event.ledger) * config.indexer.averageLedgerSeconds
+                : undefined;
+              if (subscriptionExpiry !== undefined) {
+                payload.subscription_expiry = subscriptionExpiry;
+              }
+              await upsertSubscriptionFromEvent({
+                scout: payload.scout as string | undefined,
+                tier: payload.tier as string | undefined,
+                duration_ledgers: Number(payload.duration_ledgers) || undefined,
+                expiry_ledger: Number.isFinite(expiryLedger) ? expiryLedger : undefined,
+                subscription_expiry: subscriptionExpiry,
+                ledger: event.ledger,
+                tx_hash: event.txHash,
+              });
+              webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
             }
           },
+=======
           span,
           { 'stellar.ledger': event.ledger, 'scoutoff.event_type': type },
         );
@@ -645,6 +689,29 @@ export async function replayUnprocessedEvent(
       await updatePlayerProgress(playerId, tierForApprovedMilestones(approvedMilestoneCount));
       getCache().invalidatePlayerCache(playerId);
     }
+  } else if (type === 'pause') {
+    await upsertContractState({
+      contract_id: row.contract_id ?? '',
+      paused: Boolean(payload.paused),
+      changed_ledger: row.ledger ?? 0,
+      changed_at: createdAt,
+    });
+  } else if (type === 'scout_subscribed') {
+    const expiryLedger = Number(payload.expiry_ledger);
+    const subscriptionExpiry = Number.isFinite(expiryLedger)
+      ? Math.floor(createdAt / 1000) +
+        (expiryLedger - (row.ledger ?? 0)) * config.indexer.averageLedgerSeconds
+      : undefined;
+    if (subscriptionExpiry !== undefined) payload.subscription_expiry = subscriptionExpiry;
+    await upsertSubscriptionFromEvent({
+      scout: payload.scout as string | undefined,
+      tier: payload.tier as string | undefined,
+      duration_ledgers: Number(payload.duration_ledgers) || undefined,
+      expiry_ledger: Number.isFinite(expiryLedger) ? expiryLedger : undefined,
+      subscription_expiry: subscriptionExpiry,
+      ledger: row.ledger ?? 0,
+      tx_hash: row.tx_hash,
+    });
   }
 
   // Only clear the unprocessed row once the event has been applied.

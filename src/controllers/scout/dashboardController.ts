@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
 import {
-  queryEvents,
   getLatestSubscription,
   getContactUnlocksByScout,
   getBookmarksByScout,
@@ -8,6 +7,7 @@ import {
 } from '../../db';
 import { isSubscribed } from '../../services/stellar';
 import { checkWalletOwnership } from '../../middleware/requireOwner';
+import { getSubscriptionProjection } from '../../utils/subscription';
 import config from '../../config';
 
 // ─── GET /api/scouts/:wallet/dashboard (#1141) ────────────────────────────────
@@ -84,17 +84,16 @@ export async function getScoutDashboard(
           gracePeriodActive,
         };
       } else {
-        // Fall back to indexed events
-        const subs = queryEvents('scout_subscribed', { payloadFilter: { scout: wallet } });
-        const latest = subs.at(-1);
-        if (latest) {
-          const expiresAt = latest.payload.subscription_expiry as number;
+        // Fall back to the canonical subscription projection (event-derived state)
+        const projection = await getSubscriptionProjection(wallet);
+        if (projection) {
+          const expiresAt = projection.subscriptionExpiry;
           const active = expiresAt > now;
           const gracePeriodActive = !active && expiresAt > now - graceSeconds;
           const remainingDays = active ? Math.ceil((expiresAt - now) / 86400) : 0;
           subscriptionData = {
             active: active || gracePeriodActive,
-            tier: (latest.payload.tier as string) ?? 'basic',
+            tier: projection.tier ?? 'basic',
             expiresAt,
             remainingDays,
             gracePeriodActive,

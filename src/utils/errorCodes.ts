@@ -155,8 +155,11 @@ export const ErrorCode = {
   INVALID_RECIPIENT: 'INVALID_RECIPIENT',
 
   /**
-   * HTTP 503 — The subscription contract is paused (emergency maintenance).
-   * Client should: Retry after a delay; operations will resume when unpaused.
+   * HTTP 503 — The target contract is paused (emergency maintenance), as tracked
+   * from on-chain `pause` events (#2032). Write paths fail fast without RPC
+   * submission; reads continue to work.
+   * Client should: Wait for the duration in the `Retry-After` response header
+   * before retrying; operations resume once the contract is unpaused.
    */
   CONTRACT_PAUSED: 'CONTRACT_PAUSED',
 

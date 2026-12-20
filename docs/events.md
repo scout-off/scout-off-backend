@@ -127,12 +127,37 @@ Filterable `eventType` values (validated against this exact list):
 - `contact_unlocked`
 - `trial_offer_logged`
 - `fees_withdrawn`
+- `contract_paused`
+- `contract_unpaused`
 
 > **Note:** the stream can also carry `player_deactivated`, `player_reactivated`,
 > `trial_offer_accepted`, and `trial_offer_rejected` frames (they pass the
 > relevance filter), but those types are **not** currently accepted as
 > `eventType` filter values — requesting one returns `400` with the list of
 > valid types in `validEventTypes`.
+
+### Contract pause / unpause events
+
+When a contract emits its on-chain `pause` event (`emit_paused(env, paused)`),
+the indexer decodes the boolean and broadcasts a platform event:
+
+| Event type          | When                                              | Payload                                                                                     |
+| ------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `contract_paused`   | `pause(true)` observed on-chain (or via admin)    | `{ "contract_id": "<contract id>", "paused": true, "ledger": <n>, "source": "chain" \| "admin" }` |
+| `contract_unpaused` | `pause(false)` observed on-chain (or via admin)   | `{ "contract_id": "<contract id>", "paused": false, "ledger": <n>, "source": "chain" \| "admin" }` |
+
+These events are **broadcast to every authenticated stream** (they are not
+wallet-scoped, since a paused contract affects all clients) and are also
+delivered to registered webhooks. They are emitted both when the pause is
+detected from chain events and when the admin pause/unpause endpoint updates
+the cached state optimistically; the on-chain event confirms the change.
+
+While a contract is paused, write endpoints targeting it fail fast with
+`503` and `code: CONTRACT_PAUSED` (see
+[docs/contract-errors.md](contract-errors.md#contract_paused-503)); reads keep
+working. Clients can use these events to disable write UI and show a banner
+until the matching `contract_unpaused` arrives.
+=======
 
 ### Invalid `eventType`
 
@@ -151,7 +176,9 @@ with `400` **before** the stream opens:
     "scout_subscribed",
     "contact_unlocked",
     "trial_offer_logged",
-    "fees_withdrawn"
+    "fees_withdrawn",
+    "contract_paused",
+    "contract_unpaused"
   ]
 }
 ```
@@ -224,6 +251,9 @@ query parameters**. The rules (from `isEventRelevantToWallet` in
 | `fees_withdrawn`       | `payload.recipient` or `payload.wallet` matches (admin)                             |
 | `player_deactivated`   | `payload.player_id`, `payload.wallet`, or `payload.scout_wallet` matches            |
 | `player_reactivated`   | `payload.player_id` or `payload.wallet` matches                                     |
+| `contract_paused`      | Always delivered (contract-wide state change, not wallet-scoped)                    |
+| `contract_unpaused`    | Always delivered (contract-wide state change, not wallet-scoped)                    |
+=======
 
 In practice most clients only need `milestone_approved`, `scout_subscribed`, and
 `contact_unlocked`, but all event types are handled so the stream is
