@@ -40,11 +40,13 @@ export type ReputationTier = 'normal' | 'degraded' | 'restricted' | 'blocked';
 export const ipReputationCounters = {
   blocked: 0,
   penalised: 0,
+  restrictedRejected: 0,
 };
 
 export function resetIpReputationCounters(): void {
   ipReputationCounters.blocked = 0;
   ipReputationCounters.penalised = 0;
+  ipReputationCounters.restrictedRejected = 0;
 }
 
 // ─── In-memory store (primary backing; can be swapped to Redis via wrapper) ───

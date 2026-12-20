@@ -99,6 +99,7 @@ Histograms expose the usual `_bucket{le=…}`, `_sum` and `_count` series.
 | `evidence_download_rejected_total`        | counter | `reason` (`budget_exceeded`, `unsupported_content`) | Rejected milestone-evidence downloads                                              |
 | `ip_reputation_blocked_total`             | counter | —                                                   | Requests blocked by IP reputation scoring                                          |
 | `ip_reputation_penalised_total`           | counter | —                                                   | Requests that got a reputation penalty (delay or rate restriction)                 |
+| `ip_reputation_restricted_rejected_total` | counter | —                                                   | Requests rejected with 429 due to IP reputation restricted-tier rate limiting      |
 | `sse_connections_active`                  | gauge   | —                                                   | Open SSE connections on this process                                               |
 | `scout_off_auth_failures_total`           | counter | `reason`                                            | Authentication failures by reason                                                  |
 | `scout_off_rate_limit_rejected_total`     | counter | `limiter`                                           | Requests rejected with 429, by limiter namespace                                   |

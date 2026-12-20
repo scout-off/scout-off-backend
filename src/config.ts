@@ -941,6 +941,12 @@ const config = {
       process.env.IP_REPUTATION_ENABLED !== undefined
         ? process.env.IP_REPUTATION_ENABLED !== 'false'
         : process.env.NODE_ENV !== 'test',
+    restrictedRateLimit: parseNumericEnv(
+      'RESTRICTED_RATE_LIMIT',
+      process.env.RESTRICTED_RATE_LIMIT,
+      5,
+      { min: 1, integer: true },
+    ),
   },
   authRateLimit: {
     windowMs: parseNumericEnv(

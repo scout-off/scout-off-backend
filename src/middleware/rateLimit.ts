@@ -19,6 +19,11 @@ function createStore(): RateLimitStore {
 
 const defaultStore: RateLimitStore = createStore();
 
+/** Returns the shared rate-limit store (Redis when configured, in-memory otherwise). */
+export function getDefaultRateLimitStore(): RateLimitStore {
+  return defaultStore;
+}
+
 export interface RateLimitOptions {
   windowMs?: number; // time window in ms (default: config.rateLimit.windowMs)
   max?: number; // max requests per window per IP (default: config.rateLimit.max)
