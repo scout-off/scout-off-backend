@@ -221,13 +221,62 @@ query parameters**. The rules (from `isEventRelevantToWallet` in
 | `trial_offer_rejected` | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
 | `player_registered`    | `payload.wallet` or `payload.player_id` matches                                     |
 | `milestone_submitted`  | `payload.player_id` matches (player) or `payload.validator` matches (validator)     |
-| `fees_withdrawn`       | `payload.recipient` or `payload.wallet` matches (admin)                             |
+| `fees_withdrawn`       | `payload.admin` or `payload.wallet` matches (admin)                                 |
 | `player_deactivated`   | `payload.player_id`, `payload.wallet`, or `payload.scout_wallet` matches            |
 | `player_reactivated`   | `payload.player_id` or `payload.wallet` matches                                     |
 
 In practice most clients only need `milestone_approved`, `scout_subscribed`, and
 `contact_unlocked`, but all event types are handled so the stream is
 self-documenting and future-proof.
+
+### `fees_withdrawn` payload
+
+`withdraw_fees` in `contracts/subscription/src/lib.rs` publishes the
+`fees_withdrawn` event with a two-element tuple as its data: `(admin, amount)`.
+The indexer decodes that tuple into a map-shaped payload before it is stored,
+broadcast over SSE, or delivered to webhooks:
+
+```json
+{
+  "admin": "GADMIN...",
+  "amount": "1000000"
+}
+```
+
+| Field    | Type   | Description                                                                 |
+| -------- | ------ | --------------------------------------------------------------------------- |
+| `admin`  | string | Stellar address of the admin that invoked `withdraw_fees` (tuple element 0) |
+| `amount` | string | Withdrawn fee amount as a decimal string (tuple element 1, i128)            |
+
+`amount` is stringified because i128 values exceed the safe integer range of
+JSON numbers; parse it with a big-integer library (or `BigInt`) on the client.
+
+#### Reconciliation with `fee_withdrawals`
+
+When the indexer applies a `fees_withdrawn` event it reconciles it against the
+`fee_withdrawals` table (`src/db/repositories/feeWithdrawals.ts`):
+
+- If a **pending** row exists for the event's transaction hash (created by the
+  admin withdrawal endpoint), that row is marked **confirmed**.
+- If **no row exists** — i.e. the withdrawal was performed directly on-chain,
+  outside this backend — a new row is inserted and flagged **`external`**.
+
+This keeps the on-chain record and the backend withdrawal ledger in sync, and
+ensures externally initiated withdrawals are still visible to operators.
+
+#### Replaying existing events after deploy
+
+Events indexed before this decoder case existed were stored with an empty
+payload (`{}`), so their `admin` and `amount` are missing and no reconciliation
+occurred. After deploying, re-apply the existing `fees_withdrawn` events:
+
+1. Re-run the indexer over the affected ledger range (or trigger the reindex
+   job for the `fees_withdrawn` event type) so the stored payloads are
+   re-decoded.
+2. Confirm that previously pending `fee_withdrawals` rows are now `confirmed`
+   and that any on-chain-only withdrawals appear as `external` rows.
+3. Re-broadcast or re-deliver the replayed events if downstream consumers
+   (webhooks, SSE clients) need the corrected payloads.
 
 ### How filters interact with relevance
 

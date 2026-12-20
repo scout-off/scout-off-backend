@@ -16,6 +16,7 @@
 
 import { Pool, types, type PoolConfig } from 'pg';
 import { DbDriver, DbTxHandle } from './driver';
+import { DbConstraintError, type DbConstraintKind } from './constraint-error';
 
 // `pg` returns BIGINT (OID 20) columns as JS strings by default — it doesn't
 // trust a JS `number` to losslessly hold an arbitrary 64-bit value. Every
@@ -192,7 +193,9 @@ export class PostgresDriver implements DbDriver {
   }
 
   async all<T>(sql: string, params?: unknown[]): Promise<T[]> {
-    const result = await this.pool.query(translatePlaceholders(sql), params);
+    const result = await this.pool.query(translatePlaceholders(sql), params).catch((err) => {
+      throw translateConstraintError(err);
+    });
     return (result.rows || []) as T[];
   }
 
@@ -209,14 +212,18 @@ export class PostgresDriver implements DbDriver {
   }
 
   async run(sql: string, params?: unknown[]): Promise<{ changes: number; lastId: number }> {
-    const result = await this.pool.query(translatePlaceholders(sql), params);
+    const result = await this.pool.query(translatePlaceholders(sql), params).catch((err) => {
+      throw translateConstraintError(err);
+    });
     return extractRunResult(result);
   }
 
   async exec(sql: string): Promise<void> {
     // Multi-statement SQL (migrations) — not parameterised, no placeholder
     // translation needed or wanted (DDL never contains `?` placeholders).
-    await this.pool.query(sql);
+    await this.pool.query(sql).catch((err) => {
+      throw translateConstraintError(err);
+    });
   }
 
   /**
@@ -238,26 +245,36 @@ export class PostgresDriver implements DbDriver {
     const client = await this.pool.connect();
     const tx: DbTxHandle = {
       all: async <R>(sql: string, params?: unknown[]) => {
-        const result = await client.query(translatePlaceholders(sql), params);
+        const result = await client.query(translatePlaceholders(sql), params).catch((err) => {
+          throw translateConstraintError(err);
+        });
         return (result.rows || []) as R[];
       },
       get: async <R>(sql: string, params?: unknown[]) => {
-        const result = await client.query(translatePlaceholders(sql), params);
+        const result = await client.query(translatePlaceholders(sql), params).catch((err) => {
+          throw translateConstraintError(err);
+        });
         return (result.rows[0] as R | undefined) ?? undefined;
       },
       value: async <R>(sql: string, params?: unknown[]) => {
-        const result = await client.query(translatePlaceholders(sql), params);
+        const result = await client.query(translatePlaceholders(sql), params).catch((err) => {
+          throw translateConstraintError(err);
+        });
         const row = result.rows[0] as Record<string, unknown> | undefined;
         if (!row) return undefined;
         const values = Object.values(row);
         return values.length > 0 ? (values[0] as R) : undefined;
       },
       run: async (sql: string, params?: unknown[]) => {
-        const result = await client.query(translatePlaceholders(sql), params);
+        const result = await client.query(translatePlaceholders(sql), params).catch((err) => {
+          throw translateConstraintError(err);
+        });
         return extractRunResult(result);
       },
       exec: async (sql: string) => {
-        await client.query(sql);
+        await client.query(sql).catch((err) => {
+          throw translateConstraintError(err);
+        });
       },
       lockForWrite: async (key: string) => {
         // pg_advisory_xact_lock takes a bigint key; hashtext() maps an
@@ -300,6 +317,31 @@ export class PostgresDriver implements DbDriver {
       console.error('[db] Error closing PostgreSQL connection pool:', err);
     }
   }
+}
+
+const PG_CONSTRAINT_KINDS: Record<string, DbConstraintKind> = {
+  '23505': 'unique',
+  '23503': 'foreign_key',
+  '23502': 'not_null',
+};
+
+/**
+ * Translate a Postgres driver error into the driver-neutral DbConstraintError
+ * when it represents a unique, foreign-key, or not-null violation (SQLSTATE
+ * 23505 / 23503 / 23502). Every other error is returned unchanged so callers
+ * (and the error handler) still see the original driver error.
+ */
+export function translateConstraintError(err: unknown): unknown {
+  if (!err || typeof err !== 'object') return err;
+  const pgErr = err as { code?: unknown; constraint?: unknown; table?: unknown };
+  if (typeof pgErr.code !== 'string') return err;
+  const kind = PG_CONSTRAINT_KINDS[pgErr.code];
+  if (!kind) return err;
+  return new DbConstraintError(kind, {
+    constraint: typeof pgErr.constraint === 'string' ? pgErr.constraint : undefined,
+    table: typeof pgErr.table === 'string' ? pgErr.table : undefined,
+    cause: err,
+  });
 }
 
 /**

@@ -133,6 +133,9 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     payload.milestone_id = nativeText(tuple[0]);
     payload.new_level = tuple[1];
     if (topics[1]) payload.validator = nativeText(scValToNative(topics[1] as never));
+  } else if (type === 'fees_withdrawn' && tuple.length >= 2) {
+    payload.admin = nativeText(tuple[0]);
+    payload.amount = jsonSafe(tuple[1]);
   }
 
   const playerTopicIndex =

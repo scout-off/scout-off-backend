@@ -26,6 +26,21 @@ import {
 import { logger } from '../utils/logger';
 import { clampPageSize } from '../utils/pagination';
 import { MAX_SAVED_SEARCHES_PER_SCOUT } from '../utils/scoutResourceLimits';
+import { DbConstraintError } from '../db/constraintError';
+
+const SAVED_SEARCH_NAME_CONFLICT_MESSAGE = 'A saved search with this name already exists';
+
+/**
+ * Returns true when the error is a unique-constraint violation on the
+ * saved-search name index (scout_wallet, lower(name)).
+ */
+function isSavedSearchNameConflict(err: unknown): boolean {
+  if (!(err instanceof DbConstraintError) || err.kind !== 'unique') {
+    return false;
+  }
+  const constraint = (err.constraint ?? '').toLowerCase();
+  return constraint === '' || constraint.includes('name') || constraint.includes('saved_search');
+}
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -112,12 +127,25 @@ export async function createSavedSearch(
   const now = Math.floor(Date.now() / 1000);
   const filtersJson = JSON.stringify(filters);
 
-  const id = await insertSavedSearch({
-    scout_wallet: wallet,
-    name,
-    filters: filtersJson,
-    created_at: now,
-  });
+  let id: number;
+  try {
+    id = await insertSavedSearch({
+      scout_wallet: wallet,
+      name,
+      filters: filtersJson,
+      created_at: now,
+    });
+  } catch (err) {
+    if (isSavedSearchNameConflict(err)) {
+      res.status(409).json({
+        success: false,
+        code: 'CONFLICT',
+        error: SAVED_SEARCH_NAME_CONFLICT_MESSAGE,
+      });
+      return;
+    }
+    throw err;
+  }
 
   logger.info({ scout: wallet, id, name, action: 'saved_search_created' });
 
@@ -244,7 +272,20 @@ export async function updateSavedSearchHandler(
     updates.filters = JSON.stringify(filters);
   }
 
-  const updated = await updateSavedSearch(id, wallet, updates);
+  let updated: boolean;
+  try {
+    updated = await updateSavedSearch(id, wallet, updates);
+  } catch (err) {
+    if (isSavedSearchNameConflict(err)) {
+      res.status(409).json({
+        success: false,
+        code: 'CONFLICT',
+        error: SAVED_SEARCH_NAME_CONFLICT_MESSAGE,
+      });
+      return;
+    }
+    throw err;
+  }
   if (!updated) {
     res.status(404).json({ success: false, error: 'Saved search not found' });
     return;

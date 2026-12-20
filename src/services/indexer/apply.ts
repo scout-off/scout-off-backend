@@ -55,6 +55,11 @@ import {
 import { fetchIndexerEvents } from './fetch';
 import { broadcastIndexedEvent, dispatchIndexerWebhooks, type WebhookEvent } from './dispatch';
 import { setIndexerLedgerLag, markIndexerSuccess, incrementIndexerPollFailures } from './state';
+import {
+  findFeeWithdrawalByTxHash,
+  confirmFeeWithdrawal,
+  insertExternalFeeWithdrawal,
+} from '../../db/repositories/feeWithdrawals';
 
 const tracer = trace.getTracer('scout-off-backend');
 
@@ -110,6 +115,45 @@ async function recordUnappliedEvent(params: {
     logger.error(
       { err, tx_hash: event.txHash, event_index: event.eventIndex },
       '[indexer] failed to persist unprocessed event',
+    );
+  }
+}
+
+/**
+ * Reconcile a decoded `fees_withdrawn` chain event with the backend
+ * `fee_withdrawals` table (#2057).
+ *
+ * - If a pending row exists for the transaction hash, mark it confirmed.
+ * - Otherwise the withdrawal was performed outside this backend: insert a row
+ *   flagged `external` so the on-chain record is still tracked.
+ */
+async function reconcileFeeWithdrawal(params: {
+  txHash: string;
+  ledger: number;
+  admin?: string;
+  amount?: string;
+}): Promise<void> {
+  const { txHash, ledger, admin, amount } = params;
+  try {
+    const existing = await findFeeWithdrawalByTxHash(txHash);
+    if (existing) {
+      if (existing.status !== 'confirmed') {
+        await confirmFeeWithdrawal(existing.id, ledger);
+      }
+      return;
+    }
+    await insertExternalFeeWithdrawal({
+      tx_hash: txHash,
+      admin: admin ?? null,
+      amount: amount ?? null,
+      ledger,
+    });
+  } catch (err) {
+    // Reconciliation failure must not abort the batch; the raw event row is
+    // already persisted and the withdrawal can be reconciled on replay.
+    logger.warn(
+      { err, tx_hash: txHash, ledger },
+      '[indexer] failed to reconcile fees_withdrawn event with fee_withdrawals',
     );
   }
 }
@@ -424,6 +468,14 @@ export async function indexEvents(): Promise<void> {
                 cache.invalidatePlayerCache(playerId);
               }
               webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
+            } else if (type === 'fees_withdrawn') {
+              await reconcileFeeWithdrawal({
+                txHash: event.txHash,
+                ledger: event.ledger,
+                admin: payload.admin as string | undefined,
+                amount: payload.amount as string | undefined,
+              });
+              webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
             }
           },
           span,
@@ -645,6 +697,13 @@ export async function replayUnprocessedEvent(
       await updatePlayerProgress(playerId, tierForApprovedMilestones(approvedMilestoneCount));
       getCache().invalidatePlayerCache(playerId);
     }
+  } else if (type === 'fees_withdrawn') {
+    await reconcileFeeWithdrawal({
+      txHash: row.tx_hash,
+      ledger: row.ledger ?? 0,
+      admin: payload.admin as string | undefined,
+      amount: payload.amount as string | undefined,
+    });
   }
 
   // Only clear the unprocessed row once the event has been applied.
