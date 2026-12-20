@@ -214,3 +214,84 @@ export function walletRateLimit(options: RateLimitOptions = {}) {
     }
   };
 }
+
+/**
+ * Resolve the authenticated subject for account-keyed limiters.
+ * Prefers the API key identity when the request was authenticated with one
+ * (`apikey:<id>`), otherwise falls back to the wallet account
+ * (`wallet:<account>`). Returns undefined when neither is present.
+ */
+function resolveAccountSubject(req: Request): string | undefined {
+  const apiKeyId = (req as Request & { apiKeyId?: string }).apiKeyId;
+  if (apiKeyId) {
+    return `apikey:${apiKeyId}`;
+  }
+  if (req.account) {
+    return `wallet:${req.account}`;
+  }
+  return undefined;
+}
+
+/**
+ * Dedicated per-account limiter for expensive scout read endpoints
+ * (recommendations, saved-search run, dashboard).
+ *
+ * Keyed by the authenticated subject (`wallet:<account>` or `apikey:<id>`)
+ * rather than the client IP, so a single wallet cannot drive sustained heavy
+ * load and two wallets behind the same IP get independent budgets.
+ *
+ * Emits `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` and
+ * `Retry-After` headers, and returns `429 RATE_LIMITED` when exceeded.
+ * Inherits the same fail-open policy as `rateLimit` — see above.
+ */
+export function scoutExpensiveRateLimit(options: RateLimitOptions = {}) {
+  const windowMs = options.windowMs ?? config.scoutExpensiveRateLimit.windowMs;
+  const max = options.max ?? config.scoutExpensiveRateLimit.max;
+  const store = options.store ?? defaultStore;
+  const namespace = options.name ?? 'scout-expensive';
+
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    if (!config.rateLimit.enabled) {
+      next();
+      return;
+    }
+
+    const subject = options.keyGenerator?.(req) ?? resolveAccountSubject(req);
+    if (!subject) {
+      // Unauthenticated — the global per-IP limiter still applies.
+      next();
+      return;
+    }
+
+    try {
+      const { count, resetAt } = await store.increment(`${namespace}:${subject}`, windowMs);
+      const now = Date.now();
+      const retryAfterSec = Math.ceil(Math.max(0, resetAt - now) / 1000);
+      const remaining = Math.max(0, max - count);
+
+      res.set('RateLimit-Limit', String(max));
+      res.set('RateLimit-Remaining', String(remaining));
+      res.set('RateLimit-Reset', String(Math.max(0, Math.ceil((resetAt - now) / 1000))));
+
+      if (count > max) {
+        res.set('Retry-After', String(retryAfterSec || 1));
+        incRateLimitRejected(namespace);
+        res.status(429).json({
+          success: false,
+          error: 'Too many requests, please try again later',
+          code: ErrorCode.RATE_LIMITED,
+        });
+        return;
+      }
+      next();
+    } catch (err) {
+      // Redis (or other store) error: fail open.
+      incRateLimitStoreError();
+      logger.warn('[rate-limit] store error (scout expensive limiter), failing open', {
+        subject,
+        err,
+      });
+      next();
+    }
+  };
+}

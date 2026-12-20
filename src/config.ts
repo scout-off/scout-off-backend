@@ -992,6 +992,26 @@ const config = {
       { min: 1, integer: true },
     ),
   },
+  // Per-wallet rate limit for the expensive scout read endpoints (#2067):
+  // recommendations (scores up to 10,000 players on cache miss), saved-search
+  // run (two player queries), and the dashboard (several unbounded queries plus
+  // a Soroban simulation). Keyed by authenticated account (`wallet:<account>`)
+  // so one wallet cannot drive sustained heavy load, and cycling pageSize /
+  // cursor values cannot defeat the recommendations cache.
+  scoutExpensiveRateLimit: {
+    windowMs: parseNumericEnv(
+      'SCOUT_EXPENSIVE_RATE_WINDOW_MS',
+      process.env.SCOUT_EXPENSIVE_RATE_WINDOW_MS,
+      60000,
+      { min: 1, integer: true },
+    ),
+    max: parseNumericEnv(
+      'SCOUT_EXPENSIVE_RATE_MAX',
+      process.env.SCOUT_EXPENSIVE_RATE_MAX,
+      process.env.NODE_ENV === 'test' ? 1000 : 30,
+      { min: 1, integer: true },
+    ),
+  },
   // Per-player milestone submission rate limit (#1137): guards against a
   // validator (or compromised key) flooding a single player's milestone history.
   // Default: 10 submissions per player per hour.

@@ -99,6 +99,20 @@ const webhookTestRateLimit = walletRateLimit({
 });
 
 /**
+ * Dedicated per-wallet budget for the expensive scout read endpoints (#2067):
+ * recommendations (scores up to 10k players on cache miss), saved-search run
+ * (two player queries) and the dashboard (several unbounded queries plus a
+ * Soroban simulation). Keyed by authenticated account (`wallet:<account>` or
+ * `apikey:<id>`), so one wallet cannot exhaust another's budget from the same
+ * IP. Runs after authentication so the account is available.
+ */
+const expensiveScoutReadRateLimit = walletRateLimit({
+  name: 'scout-expensive-read',
+  windowMs: config.scoutExpensiveRateLimit.windowMs,
+  max: config.scoutExpensiveRateLimit.max,
+});
+
+/**
  * GET /api/scouts/:wallet/subscription
  *
  * Returns the active subscription status for a scout wallet.
@@ -428,6 +442,7 @@ router
     requireRole('scout'),
     requireApiKeyScope('read:recommendations'),
     requireWalletOwner(),
+    expensiveScoutReadRateLimit,
     getScoutRecommendations,
   )
   .all(methodNotAllowed(['GET', 'HEAD']));
@@ -926,6 +941,7 @@ router
     requireApiKeyScope('read:saved_searches'),
     requireFeatureFlag(FeatureFlags.SAVED_SEARCHES),
     requireWalletOwner(),
+    expensiveScoutReadRateLimit,
     runSavedSearch,
   )
   .all(methodNotAllowed(['GET', 'HEAD']));
@@ -1139,6 +1155,7 @@ router
     requireRole('scout', 'admin'),
     requireApiKeyScope('read:dashboard'),
     requireWalletOwner(),
+    expensiveScoutReadRateLimit,
     getScoutDashboard,
   )
   .all(methodNotAllowed(['GET', 'HEAD']));

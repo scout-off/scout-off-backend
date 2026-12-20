@@ -35,3 +35,6 @@ export { listTrialOffers, createTrialOffer, trialOfferSchema } from './scout/tri
 export { getScoutDashboard } from './scout/dashboardController';
 
 export { paymentErrorStatus } from './scout/helpers';
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>
