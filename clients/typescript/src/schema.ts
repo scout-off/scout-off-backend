@@ -230,7 +230,7 @@ export interface paths {
          *     memory usage stays constant regardless of table size.
          *     Useful for data analysis, reporting, and external system integration.
          *
-         *     Query params (same semantics as GET /api/admin/events): startDate, endDate (ISO 8601), eventType
+         *     Query params (same semantics as GET /api/admin/events): startDate, endDate (ISO 8601), eventType, fromLedger, toLedger
          *
          *     Timeout: 120 s (overrides the 30 s default — large exports can take up to 60 s).
          */

@@ -102,6 +102,36 @@ Each individual attempt is bounded by `WEBHOOK_TIMEOUT_MS` (default: 10s) — a
 subscriber that accepts the connection but never responds is aborted and the
 attempt treated as a failure, rather than hanging indefinitely (#691).
 
+### Retryable vs. permanent failures
+
+Responses are classified before deciding whether to retry:
+
+| Outcome                                                             | Class     | Behaviour                                                                 |
+| ------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------- |
+| Network error, timeout (`WEBHOOK_TIMEOUT_MS`)                       | transient | Retried with backoff                                                      |
+| `408` Request Timeout, `425` Too Early, `429` Too Many Requests     | transient | Retried with backoff (`Retry-After` honored)                              |
+| Any `5xx`                                                           | transient | Retried with backoff                                                      |
+| Any other `4xx` (`400`, `401`, `403`, `404`, `422`, …)              | permanent | **Not retried** — one attempt only                                        |
+| `410` Gone                                                          | permanent | **Not retried** — one attempt only, and the subscription is auto-suspended |
+
+Permanent failures are recorded in `webhook_deliveries` with the response
+status code and response class, and dead-lettered with a `permanent` flag so
+the dead-letter retry job (`src/services/webhookDeadLetterJob.ts`) does not
+keep re-queuing them. Metrics distinguish permanent from transient failures.
+
+The retryable status set can be overridden via configuration; the default is
+the set listed above.
+
+### `410 Gone` — receiver gone
+
+A `410 Gone` response is the conventional "stop sending" signal. On receiving
+one, the backend makes a single attempt, then auto-suspends the subscription
+using the existing suspension mechanism (`src/services/webhookHealth.ts`) with
+reason `receiver_gone`, and writes a `webhook_subscription_suspended` audit
+event. Suspended subscriptions receive no further deliveries until they are
+reactivated (see [Endpoint health, circuit breaking and suspension](#endpoint-health-circuit-breaking-and-suspension)).
+=======
+
 ## Events
 
 Every dispatched delivery wraps the event-specific payload in the same
