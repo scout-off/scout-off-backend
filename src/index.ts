@@ -15,6 +15,10 @@ import {
   closeCacheInvalidationSubscriber,
 } from './services/cache';
 import {
+  initWebhookSubscriptionCacheInvalidationSubscriber,
+  closeWebhookSubscriptionCacheInvalidationSubscriber,
+} from './services/webhookSubscriptionCache';
+import {
   initSecurityEventSubscriber,
   closeSecurityEventSubscriber,
 } from './services/securityEventPubSub';
@@ -68,6 +72,11 @@ async function start() {
   // Listen for cross-instance player-list cache invalidations on the Redis
   // pub/sub channel `invalidate:players` (no-op when REDIS_URL is unset).
   await initCacheInvalidationSubscriber();
+
+  // Listen for cross-instance webhook subscription cache invalidations on the
+  // Redis pub/sub channel `invalidate:webhook_subscriptions` (no-op when
+  // REDIS_URL is unset).
+  await initWebhookSubscriptionCacheInvalidationSubscriber();
 
   // Listen for cross-instance security events (wallet blocks, token revocations)
   // on Redis pub/sub channels (no-op when REDIS_URL is unset).
@@ -287,6 +296,7 @@ async function startServer() {
       drainSse: drainAllSessions,
       closeRedis: async () => {
         await closeCacheInvalidationSubscriber();
+        await closeWebhookSubscriptionCacheInvalidationSubscriber();
         await closeSecurityEventSubscriber();
         await closeRedisClients();
         logger.info('Redis connections closed');

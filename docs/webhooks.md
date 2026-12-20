@@ -102,6 +102,41 @@ Each individual attempt is bounded by `WEBHOOK_TIMEOUT_MS` (default: 10s) — a
 subscriber that accepts the connection but never responds is aborted and the
 attempt treated as a failure, rather than hanging indefinitely (#691).
 
+## Subscription Caching & Secret Handling
+
+Outbound fan-out (`dispatchEventWebhook` and `enqueueIndexerWebhookEvents`)
+serves active (non-suspended) subscriptions from an in-process cache
+(`src/services/webhookSubscriptionCache.ts`) rather than scanning
+`webhook_subscriptions` on every indexed event:
+
+- **TTL (`WEBHOOK_SUBSCRIPTION_CACHE_TTL_MS`)**: Defaults to `30000` ms (30s).
+  During event bursts or reindex/replay, `N` events within the TTL window cause
+  at most one database read. Set to `0` to bypass caching.
+- **Immediate same-instance invalidation**: Repository mutations
+  (`createWebhookSubscription`, `updateWebhookSubscription`,
+  `deleteWebhookSubscription`, secret rotation/clearing, endpoint suspension,
+  and reactivation) immediately clear the local snapshot so the next dispatch
+  reflects the change. Non-suspending health updates (failure streak increments
+  and recovery from `degraded` to `active`) update the cached record in-place
+  so health decisions remain accurate without triggering extra database scans.
+- **Cross-instance Redis pub/sub invalidation**: On multi-instance deployments
+  with `REDIS_URL` configured, every invalidation publishes a traced message on
+  the `invalidate:webhook_subscriptions` Redis pub/sub channel (mirroring
+  `invalidate:players` in `src/services/cache.ts`). Sibling instances subscribe
+  at startup and clear their local snapshot immediately; if Redis is
+  unavailable, instances gracefully fall back to the short TTL.
+- **Lazy secret decryption (no plaintext cached)**: The cache populates via
+  `listActiveWebhookSubscriptionsEncrypted()`, keeping `secret` and
+  `previous_secret` in their AES-256-GCM encrypted-at-rest format (`v1:`/`v2:`)
+  for the entire lifetime of the cache entry. Plaintext secrets are decrypted
+  lazily via `decryptWebhookSubscriptionSecrets()` inside the per-delivery
+  circuit-breaker execution scope right before computing the HMAC signature and
+  are never written back into the cached subscription objects.
+- **Event-type indexing**: Each cached snapshot pre-indexes active
+  subscriptions into `wildcard` (`event_types === null`) and `byEventType`
+  buckets (`getActiveWebhookSubscriptionsForEvent`) so per-event fan-out
+  filtering (#1309) can be enabled with O(1) lookups.
+
 ## Events
 
 Every dispatched delivery wraps the event-specific payload in the same

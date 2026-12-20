@@ -1,11 +1,6 @@
 import fetch from 'node-fetch';
 import crypto from 'crypto';
-import {
-  listWebhookSubscriptions,
-  insertWebhookDeadLetter,
-  insertWebhookDelivery,
-  WebhookSubscription,
-} from '../db';
+import { insertWebhookDeadLetter, insertWebhookDelivery, WebhookSubscription } from '../db';
 import { logger } from '../utils/logger';
 import {
   recordWebhookDelivery,
@@ -20,10 +15,13 @@ import { CircuitBreakerOpenError } from '../utils/circuitBreaker';
 import {
   CIRCUIT_OPEN_REASON,
   getWebhookBreaker,
-  isSuspended,
   recordDeliveryFailure,
   recordDeliverySuccess,
 } from './webhookHealth';
+import {
+  decryptWebhookSubscriptionSecrets,
+  getActiveWebhookSubscriptions,
+} from './webhookSubscriptionCache';
 
 /**
  * Generate a unique, stable delivery identifier for a webhook event.
@@ -277,8 +275,9 @@ function getRetryOptions(): Required<
  * delivery failure so a slow/broken subscriber can't break the caller.
  */
 export async function dispatchEventWebhook(eventType: string, payload: unknown): Promise<void> {
-  // Suspended subscriptions receive no deliveries (#1512).
-  const subscriptions = listWebhookSubscriptions().filter((s) => !isSuspended(s));
+  // Active (non-suspended) subscriptions are served from the in-process cache
+  // (#2079) with encrypted secrets decrypted lazily during delivery signing.
+  const subscriptions = getActiveWebhookSubscriptions();
   if (subscriptions.length === 0) return;
 
   // Generate a stable delivery ID once for this logical event.
@@ -356,15 +355,23 @@ async function deliverToSubscription(
   const startedAt = Date.now();
   const RETRY_OPTIONS = getRetryOptions();
   try {
-    await getWebhookBreaker(subscription.id).execute(() =>
-      postWebhookWithRetry(subscription.url, body, {
+    await getWebhookBreaker(subscription.id).execute(() => {
+      // Decrypt secrets lazily only when an HTTP delivery is actually attempted,
+      // keeping plaintext out of the cached subscription object (#2079).
+      const { secret, previousSecret } = decryptWebhookSubscriptionSecrets(subscription);
+      const signingSubscription: WebhookSubscription = {
+        ...subscription,
+        secret,
+        previous_secret: previousSecret,
+      };
+      return postWebhookWithRetry(subscription.url, body, {
         ...RETRY_OPTIONS,
-        secret: subscription.secret,
-        subscription,
+        secret,
+        subscription: signingSubscription,
         eventType,
         deliveryId,
-      }),
-    );
+      });
+    });
     recordDeliverySuccess(subscription);
     recordWebhookDelivery('success');
     recordDeliveryHistory(subscription, eventType, deliveryId, {

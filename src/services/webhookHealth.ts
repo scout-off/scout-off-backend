@@ -8,7 +8,6 @@ import {
   reactivateWebhookSubscription,
   recordWebhookSubscriptionFailure,
   recordWebhookSubscriptionSuccess,
-  listWebhookSubscriptions,
 } from '../db';
 import config from '../config';
 import { CircuitBreaker } from '../utils/circuitBreaker';
@@ -16,6 +15,10 @@ import { logger } from '../utils/logger';
 import { logAuditEvent } from './audit';
 import { setWebhookSubscriptionStatusCounts } from '../middleware/metrics';
 import { postWebhookWithRetry } from './webhooks';
+import {
+  decryptWebhookSubscriptionSecrets,
+  getActiveWebhookSubscriptions,
+} from './webhookSubscriptionCache';
 
 /** Reason recorded on dead letters created while a subscription's circuit is open. */
 export const CIRCUIT_OPEN_REASON = 'circuit_open';
@@ -103,7 +106,7 @@ export async function recordDeliveryFailure(subscription: WebhookSubscription): 
 /** Best-effort `webhook.suspended` notice to another healthy subscription of the same scout. */
 async function notifySuspension(suspended: WebhookSubscription): Promise<void> {
   if (!suspended.scout_wallet) return;
-  const healthy = listWebhookSubscriptions().find(
+  const healthy = getActiveWebhookSubscriptions().find(
     (s) =>
       s.id !== suspended.id &&
       s.scout_wallet === suspended.scout_wallet &&
@@ -112,6 +115,12 @@ async function notifySuspension(suspended: WebhookSubscription): Promise<void> {
   );
   if (!healthy) return;
   try {
+    const { secret, previousSecret } = decryptWebhookSubscriptionSecrets(healthy);
+    const signingSubscription: WebhookSubscription = {
+      ...healthy,
+      secret,
+      previous_secret: previousSecret,
+    };
     await postWebhookWithRetry(
       healthy.url,
       {
@@ -123,7 +132,12 @@ async function notifySuspension(suspended: WebhookSubscription): Promise<void> {
           suspendedAt: suspended.suspended_at,
         },
       },
-      { retries: 1, secret: healthy.secret, subscription: healthy, eventType: 'webhook.suspended' },
+      {
+        retries: 1,
+        secret,
+        subscription: signingSubscription,
+        eventType: 'webhook.suspended',
+      },
     );
   } catch (err) {
     logger.warn(

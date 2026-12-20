@@ -8,11 +8,11 @@
  * outbox is tracked separately in #1101.
  */
 import config from '../config';
-import { listWebhookSubscriptions, insertWebhookDeadLetter } from '../db';
+import { insertWebhookDeadLetter } from '../db';
 import type { WebhookSubscription } from '../db';
 import { withRestoredCorrelation } from './txCorrelation';
 import { dispatchWebhookToSubscription, generateDeliveryId } from './webhooks';
-import { isSuspended } from './webhookHealth';
+import { getActiveWebhookSubscriptions } from './webhookSubscriptionCache';
 import { logger } from '../utils/logger';
 import { getCorrelationId } from '../utils/requestContext';
 import {
@@ -204,7 +204,7 @@ export async function enqueueIndexerWebhookEvents(
   events: readonly IndexerWebhookEvent[],
 ): Promise<void> {
   if (!events.length) return;
-  const subscriptions = listWebhookSubscriptions().filter((sub) => !isSuspended(sub));
+  const subscriptions = getActiveWebhookSubscriptions();
   for (const event of events) {
     const deliveryId = generateDeliveryId();
     for (const subscription of subscriptions) {

@@ -45,6 +45,38 @@ export interface WebhookSubscription {
 
 export type WebhookSubscriptionStatus = 'active' | 'degraded' | 'suspended';
 
+export type WebhookSubscriptionMutationEvent =
+  | {
+      kind: 'created' | 'updated' | 'deleted' | 'secret_rotated' | 'secret_cleared' | 'reactivated';
+      id: number;
+    }
+  | { kind: 'suspended'; id: number; row: WebhookSubscription }
+  | { kind: 'health_updated'; id: number; row: WebhookSubscription }
+  | { kind: 'health_recovered'; id: number; lastSuccessAt: number };
+
+type WebhookSubscriptionMutationListener = (event: WebhookSubscriptionMutationEvent) => void;
+
+const mutationListeners = new Set<WebhookSubscriptionMutationListener>();
+
+/**
+ * Subscribe to repository-level webhook subscription mutations so the
+ * in-process subscription cache stays coherent without circular imports.
+ */
+export function registerWebhookSubscriptionMutationListener(
+  listener: WebhookSubscriptionMutationListener,
+): () => void {
+  mutationListeners.add(listener);
+  return () => {
+    mutationListeners.delete(listener);
+  };
+}
+
+function notifyWebhookSubscriptionMutation(event: WebhookSubscriptionMutationEvent): void {
+  for (const listener of mutationListeners) {
+    listener(event);
+  }
+}
+
 export function createWebhookSubscription(
   url: string,
   secret?: string,
@@ -84,7 +116,7 @@ export function createWebhookSubscription(
           encryptedPreviousSecret ?? null,
           previousSecretExpiresAt ?? null,
         );
-      return {
+      const created: WebhookSubscription = {
         id: Number(info.lastInsertRowid),
         url,
         secret: finalSecret,
@@ -94,9 +126,26 @@ export function createWebhookSubscription(
         previous_secret_expires_at: previousSecretExpiresAt ?? null,
         created_at: new Date().toISOString(),
       };
+      return created;
     });
-    return insert();
+    const result = insert();
+    notifyWebhookSubscriptionMutation({ kind: 'created', id: result.id });
+    return result;
   });
+}
+
+/**
+ * List all active (non-suspended) webhook subscriptions with secrets kept
+ * encrypted as stored at rest (#2079).
+ *
+ * Callers that sign outbound deliveries must decrypt secrets lazily right
+ * before computing the HMAC so plaintext secrets are never retained in the
+ * subscription cache.
+ */
+export function listActiveWebhookSubscriptionsEncrypted(): WebhookSubscription[] {
+  const sql =
+    "SELECT * FROM webhook_subscriptions WHERE status IS NULL OR status != 'suspended' ORDER BY id ASC";
+  return timedQuery(sql, () => getDb().prepare(sql).all() as WebhookSubscription[]);
 }
 
 export function listWebhookSubscriptions(): WebhookSubscription[] {
@@ -142,7 +191,11 @@ export function deleteWebhookSubscription(id: number, scoutWallet: string): bool
   const sql = 'DELETE FROM webhook_subscriptions WHERE id = ? AND scout_wallet = ?';
   return timedQuery(sql, () => {
     const info = getDb().prepare(sql).run(id, scoutWallet);
-    return info.changes > 0;
+    if (info.changes > 0) {
+      notifyWebhookSubscriptionMutation({ kind: 'deleted', id });
+      return true;
+    }
+    return false;
   });
 }
 
@@ -182,7 +235,12 @@ export function updateWebhookSubscriptionPreviousSecret(
   const sql = `UPDATE webhook_subscriptions
     SET previous_secret = ?, previous_secret_expires_at = ?
     WHERE id = ?`;
-  timedQuery(sql, () => getDb().prepare(sql).run(previousSecret, previousSecretExpiresAt, id));
+  timedQuery(sql, () => {
+    const info = getDb().prepare(sql).run(previousSecret, previousSecretExpiresAt, id);
+    if (info.changes > 0) {
+      notifyWebhookSubscriptionMutation({ kind: 'secret_rotated', id });
+    }
+  });
 }
 
 /**
@@ -192,7 +250,12 @@ export function clearWebhookSubscriptionPreviousSecret(id: number): void {
   const sql = `UPDATE webhook_subscriptions
     SET previous_secret = NULL, previous_secret_expires_at = NULL
     WHERE id = ?`;
-  timedQuery(sql, () => getDb().prepare(sql).run(id));
+  timedQuery(sql, () => {
+    const info = getDb().prepare(sql).run(id);
+    if (info.changes > 0) {
+      notifyWebhookSubscriptionMutation({ kind: 'secret_cleared', id });
+    }
+  });
 }
 
 /**
@@ -263,7 +326,14 @@ export function updateWebhookSubscription(
         .get(id) as WebhookSubscription;
       return { row, plaintextSecret };
     });
-    return tx();
+    const result = tx();
+    if (result) {
+      notifyWebhookSubscriptionMutation({
+        kind: changes.rotateSecret ? 'secret_rotated' : 'updated',
+        id,
+      });
+    }
+    return result;
   });
 }
 
@@ -275,7 +345,12 @@ export function recordWebhookSubscriptionSuccess(id: number, now = Date.now()): 
     SET consecutive_failures = 0, failing_since = NULL, last_success_at = ?,
         status = CASE WHEN status = 'suspended' THEN status ELSE 'active' END
     WHERE id = ?`;
-  timedQuery(sql, () => getDb().prepare(sql).run(now, id));
+  timedQuery(sql, () => {
+    const info = getDb().prepare(sql).run(now, id);
+    if (info.changes > 0) {
+      notifyWebhookSubscriptionMutation({ kind: 'health_recovered', id, lastSuccessAt: now });
+    }
+  });
 }
 
 /**
@@ -325,7 +400,15 @@ export function recordWebhookSubscriptionFailure(
       }
       return { row, justSuspended: false };
     });
-    return tx();
+    const result = tx();
+    if (result) {
+      if (result.justSuspended) {
+        notifyWebhookSubscriptionMutation({ kind: 'suspended', id, row: result.row });
+      } else {
+        notifyWebhookSubscriptionMutation({ kind: 'health_updated', id, row: result.row });
+      }
+    }
+    return result;
   });
 }
 
@@ -335,7 +418,13 @@ export function reactivateWebhookSubscription(id: number, now = Date.now()): boo
     SET status = 'active', consecutive_failures = 0, failing_since = NULL,
         suspended_at = NULL, suspended_reason = NULL, last_success_at = ?
     WHERE id = ?`;
-  return timedQuery(sql, () => getDb().prepare(sql).run(now, id).changes > 0);
+  return timedQuery(sql, () => {
+    const updated = getDb().prepare(sql).run(now, id).changes > 0;
+    if (updated) {
+      notifyWebhookSubscriptionMutation({ kind: 'reactivated', id });
+    }
+    return updated;
+  });
 }
 
 export function countWebhookSubscriptionsByStatus(): Record<WebhookSubscriptionStatus, number> {

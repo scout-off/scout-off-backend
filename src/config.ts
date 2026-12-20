@@ -864,6 +864,18 @@ const config = {
       1000,
       { min: 1, max: 1000000, integer: true },
     ),
+    /**
+     * In-process active webhook subscription cache TTL in ms (#2079).
+     * Active subscriptions are cached with encrypted secrets and invalidated
+     * immediately on mutations (plus Redis pub/sub fan-out across instances).
+     * Set to 0 to disable caching and read from the database on every dispatch.
+     */
+    subscriptionCacheTtlMs: parseNumericEnv(
+      'WEBHOOK_SUBSCRIPTION_CACHE_TTL_MS',
+      process.env.WEBHOOK_SUBSCRIPTION_CACHE_TTL_MS,
+      30000,
+      { min: 0, max: 3600000, integer: true },
+    ),
   },
   /**
    * Dead-letter queue alerting (#1131).
