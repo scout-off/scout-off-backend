@@ -558,7 +558,53 @@ pg_dump -h postgres-host -U scout_user scout_off | gzip > backup-$(date +%Y%m%d)
 
 **Q: What about read replicas?**
 
-A: PostgreSQL streaming replication is outside the scope of this guide. Refer to PostgreSQL documentation for setting up standby replicas.
+A: The backend supports opt-in PostgreSQL streaming read replicas via `DATABASE_READ_URLS` and `DATABASE_REPLICA_MAX_LAG_SECONDS` (`src/db/read-replica.ts`). You can test streaming replication, lag detection, primary failover, and read-your-writes locally using the opt-in `replica` Docker Compose profile below.
+
+## Local Streaming Read Replica (Docker Compose)
+
+`docker-compose.yml` defines an opt-in `replica` profile (`profiles: ["replica"]`) that runs a PostgreSQL 16 physical streaming primary (`postgres-primary`), a hot-standby replica (`postgres-replica`, bootstrapped via `pg_basebackup -R`), and a Postgres-wired backend (`backend-replica`). The default `docker compose up` profile is completely unchanged.
+
+### 1. Start the primary, replica, and backend
+
+```bash
+docker compose --profile replica up -d
+```
+
+Services started by the `replica` profile:
+
+| Service | Host Port | Role |
+| --- | --- | --- |
+| `postgres-primary` | `5433` (`POSTGRES_PRIMARY_PORT`) | PostgreSQL 16 primary (`wal_level=replica`, replication slot `replica_slot_1`) |
+| `postgres-replica` | `5434` (`POSTGRES_REPLICA_PORT`) | Streaming standby initialized via `pg_basebackup` with `primary_conninfo` (`hot_standby=on`) |
+| `backend-replica` | `4001` (`REPLICA_BACKEND_PORT`) | Backend with `DB_DRIVER=postgres`, `DATABASE_URL` → `postgres-primary`, `DATABASE_READ_URLS` → `postgres-replica` |
+
+`backend-replica` waits for both `postgres-primary` (`pg_isready`) and `postgres-replica` (`pg_isready` + `pg_is_in_recovery() = true`) health checks before starting.
+
+### 2. Simulate replication lag and verify failover
+
+Use the helper script `scripts/simulate-replica-lag.sh` to pause/resume WAL replay on the replica and inspect primary/replica lag and backend health:
+
+```bash
+# Check healthy streaming replication
+bash scripts/simulate-replica-lag.sh status
+
+# Pause WAL replay on postgres-replica (`SELECT pg_wal_replay_pause();`) and switch WAL on primary
+bash scripts/simulate-replica-lag.sh pause
+
+# Wait > DATABASE_REPLICA_MAX_LAG_SECONDS (default 5s) and verify lag / health endpoint
+bash scripts/simulate-replica-lag.sh status
+
+# Resume WAL replay (`SELECT pg_wal_replay_resume();`) so the replica catches back up
+bash scripts/simulate-replica-lag.sh resume
+```
+
+While WAL replay is paused past `DATABASE_REPLICA_MAX_LAG_SECONDS`, the backend's replica health probe (`src/db/read-replica.ts`) marks the replica unhealthy and automatically routes subsequent reads back to `postgres-primary`.
+
+### 3. Tear down
+
+```bash
+docker compose --profile replica down -v
+```
 
 **Q: How do I monitor PostgreSQL?**
 

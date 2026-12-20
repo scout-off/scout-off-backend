@@ -111,7 +111,15 @@ npm test -- tests/services/cacheStore.contract.ts
 
 # After everything
 npm run typecheck && npm test && npm run build
+
+# Local PostgreSQL primary + streaming read replica testing (#2076)
+docker compose --profile replica up -d
+bash scripts/simulate-replica-lag.sh pause
+bash scripts/simulate-replica-lag.sh status
+bash scripts/simulate-replica-lag.sh resume
 ```
+
+See [docs/postgres-migration.md](docs/postgres-migration.md#local-streaming-read-replica-docker-compose) for ports, health checks, and teardown details.
 
 ## Contracts
 

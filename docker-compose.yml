@@ -219,8 +219,147 @@ services:
       timeout: 5s
       retries: 5
 
+  # ── Opt-in PostgreSQL streaming read-replica profile (#2076) ──────────────
+  #
+  # Default `docker compose up` is completely unaffected by these services.
+  # Start the primary + streaming standby + Postgres-wired backend locally:
+  #
+  #   docker compose --profile replica up -d
+  #
+  # Simulate replication lag to test failover and read-your-writes:
+  #
+  #   bash scripts/simulate-replica-lag.sh pause
+  #   bash scripts/simulate-replica-lag.sh status
+  #   bash scripts/simulate-replica-lag.sh resume
+  #
+  # See docs/postgres-migration.md#local-streaming-read-replica-docker-compose.
+  postgres-primary:
+    image: postgres:16.4-alpine
+    container_name: scout-off-postgres-primary
+    profiles:
+      - replica
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: scout_user
+      POSTGRES_PASSWORD: scout_password
+      POSTGRES_DB: scout_off
+      POSTGRES_REPLICATION_USER: replicator
+      POSTGRES_REPLICATION_PASSWORD: replicator_password
+      POSTGRES_REPLICATION_SLOT: replica_slot_1
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - hot_standby=on
+      - -c
+      - hot_standby_feedback=on
+      - -c
+      - wal_log_hints=on
+    ports:
+      - '${POSTGRES_PRIMARY_PORT:-5433}:5432'
+    volumes:
+      - postgres_primary_data:/var/lib/postgresql/data
+      - ./docker/postgres-replica/primary-init.sh:/docker-entrypoint-initdb.d/01-init-replication.sh:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U scout_user -d scout_off']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  postgres-replica:
+    image: postgres:16.4-alpine
+    container_name: scout-off-postgres-replica
+    profiles:
+      - replica
+    restart: unless-stopped
+    environment:
+      POSTGRES_PRIMARY_HOST: postgres-primary
+      POSTGRES_PRIMARY_PORT: '5432'
+      POSTGRES_USER: scout_user
+      POSTGRES_PASSWORD: scout_password
+      POSTGRES_DB: scout_off
+      POSTGRES_REPLICATION_USER: replicator
+      POSTGRES_REPLICATION_PASSWORD: replicator_password
+      POSTGRES_REPLICATION_SLOT: replica_slot_1
+      PGDATA: /var/lib/postgresql/data
+    entrypoint: ['/bin/sh', '/usr/local/bin/replica-entrypoint.sh']
+    ports:
+      - '${POSTGRES_REPLICA_PORT:-5434}:5432'
+    volumes:
+      - postgres_replica_data:/var/lib/postgresql/data
+      - ./docker/postgres-replica/replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh:ro
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -U scout_user -d scout_off
+          && psql -U scout_user -d scout_off -tAc "SELECT pg_is_in_recovery()" | grep -qx t
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  backend-replica:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+        VERSION: ${VERSION:-1.0.0}
+        BUILD_DATE: ${BUILD_DATE:-}
+    image: scout-off-backend:local
+    container_name: scout-off-backend-replica
+    profiles:
+      - replica
+    restart: unless-stopped
+    ports:
+      - '${REPLICA_BACKEND_PORT:-4001}:4000'
+    environment:
+      NODE_ENV: development
+      PORT: '4000'
+      JWT_SECRET: 'change-me-to-a-long-random-secret-at-least-32-chars'
+      ADMIN_WALLET: ''
+      NETWORK: standalone
+      NETWORK_PASSPHRASE: 'Standalone Network ; February 2017'
+      HORIZON_URL: 'http://stellar:8000'
+      SOROBAN_RPC_URL: 'http://stellar:8000/soroban/rpc'
+      CONTRACT_ID: 'PLACEHOLDER_REPLACE_WITH_REAL_CONTRACT_ID'
+      DB_DRIVER: postgres
+      DATABASE_URL: 'postgresql://scout_user:scout_password@postgres-primary:5432/scout_off'
+      DATABASE_READ_URLS: 'postgresql://scout_user:scout_password@postgres-replica:5432/scout_off'
+      DATABASE_REPLICA_MAX_LAG_SECONDS: '5'
+      DATABASE_READ_AFTER_SECONDS: '10'
+      STELLAR_HEALTH_CHECK: 'false'
+      LOG_LEVEL: info
+      REDIS_URL: 'redis://redis:6379'
+      TRUSTED_PROXY_COUNT: '0'
+    healthcheck:
+      test: ['CMD', 'wget', '--spider', '-q', 'http://localhost:4000/health/liveness']
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+      postgres-replica:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
 volumes:
   # Named volume — survives `docker compose down` (data is only lost on `down -v`)
   scout_db:
   # PostgreSQL data volume
   postgres_data:
+  # Streaming primary + replica volumes (replica profile)
+  postgres_primary_data:
+  postgres_replica_data:
