@@ -24,6 +24,7 @@ import {
   importValidatorsBodySchema,
   bulkValidatorImport,
   updatePlatformFeeController,
+  getPlatformFeeConfigController,
   getWebhookDeliveriesEndpoint,
   getWebhookDeliverySummaryEndpoint,
 } from '../controllers/adminController';
@@ -1026,6 +1027,15 @@ router
   .all(methodNotAllowed(['GET', 'HEAD']));
 
 /**
+ * GET /api/admin/fees/config
+ *
+ * Returns the chain-derived current platform fee configuration (from indexed
+ * `platform_fee_updated` events) and recent fee change log (#2065, #1314).
+ *
+ * @query contractId {string} - Optional contract address filter
+ * @response 200 { success: true, data: { current, history } }
+ * @auth Bearer (admin role required)
+ *
  * POST /api/admin/fees/config
  *
  * Propose and execute an update_platform_fee multi-sig action.
@@ -1039,8 +1049,9 @@ router
  */
 router
   .route('/fees/config')
+  .get(requireRole('admin'), getPlatformFeeConfigController)
   .post(requireRole('admin'), validateBody(updatePlatformFeeSchema), updatePlatformFeeController)
-  .all(methodNotAllowed(['POST']));
+  .all(methodNotAllowed(['GET', 'POST', 'HEAD']));
 
 /**
  * GET /api/admin/retention/dry-run

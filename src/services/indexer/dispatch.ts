@@ -15,7 +15,7 @@
 
 import { scValToNative } from '@stellar/stellar-sdk';
 import type { Span } from '@opentelemetry/api';
-import { normalizePayload } from './decode';
+import { normalizePayload, normalizeSorobanEvent } from './decode';
 import { dispatchEventWebhook } from '../webhooks';
 import { broadcaster } from '../eventBroadcaster';
 import { withRestoredCorrelation } from '../txCorrelation';
@@ -57,10 +57,15 @@ export interface WebhookEvent {
  */
 export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
   const raw = event.raw as any;
-  const type = raw.topic?.[0] ? (scValToNative(raw.topic[0]) as string) : '';
-  const payload = normalizePayload(
-    (raw.value ? (scValToNative(raw.value) as Record<string, unknown>) : {}) ?? {},
-  );
+  const rawType = raw.topic?.[0] ? (scValToNative(raw.topic[0]) as string) : '';
+  const isFeeEvent = rawType === 'fee_upd' || rawType === 'platform_fee_updated';
+  const normalized = isFeeEvent ? normalizeSorobanEvent(raw) : null;
+  const type = normalized ? normalized.type : rawType;
+  const payload = normalized
+    ? normalized.payload
+    : normalizePayload(
+        (raw.value ? (scValToNative(raw.value) as Record<string, unknown>) : {}) ?? {},
+      );
   const txHash = event.txHash;
 
   // Determine if this event was newly inserted (dedupe by tx_hash)
@@ -139,6 +144,18 @@ export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
           scout: payload.scout,
           player_id: payload.player_id,
           details_uri: payload.details_uri,
+          tx_hash: txHash,
+          timestamp: new Date().toISOString(),
+        },
+      });
+      break;
+    case 'platform_fee_updated':
+      broadcaster.broadcast({
+        type: 'platform_fee_updated',
+        payload: {
+          contract_id: event.contractId,
+          new_bps: payload.new_bps,
+          ledger: event.ledger,
           tx_hash: txHash,
           timestamp: new Date().toISOString(),
         },

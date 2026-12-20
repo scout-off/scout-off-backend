@@ -127,6 +127,7 @@ Filterable `eventType` values (validated against this exact list):
 - `contact_unlocked`
 - `trial_offer_logged`
 - `fees_withdrawn`
+- `platform_fee_updated` (emitted when an on-chain `fee_upd` / `platform_fee_updated` event updates the chain-derived platform fee config read via `GET /api/admin/fees/config`; see #1314 and #2065)
 
 > **Note:** the stream can also carry `player_deactivated`, `player_reactivated`,
 > `trial_offer_accepted`, and `trial_offer_rejected` frames (they pass the

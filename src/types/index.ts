@@ -238,6 +238,7 @@ export const CONTRACT_EVENT_TYPES = [
   'trial_offer_rejected',
   'trial_offer_cancelled',
   'fees_withdrawn',
+  'platform_fee_updated',
   'player_deactivated',
   'player_reactivated',
 ] as const;

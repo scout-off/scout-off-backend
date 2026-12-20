@@ -117,8 +117,14 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     payload.scout = nativeText(scValToNative(topics[1] as never));
     payload.player_id = nativeText(scValToNative(topics[2] as never));
     if (tuple.length >= 1) payload.connection_type = nativeText(tuple[0]);
-  } else if (rawType === 'fee_upd' && tuple.length >= 1) {
-    payload.new_bps = tuple[0];
+  } else if ((rawType === 'fee_upd' || type === 'platform_fee_updated') && tuple.length >= 1) {
+    payload.new_bps = Number(tuple[0]);
+  } else if (type === 'platform_fee_updated' && typeof nativeValue === 'number') {
+    payload.new_bps = nativeValue;
+    delete payload.data;
+  } else if (type === 'platform_fee_updated' && typeof nativeValue === 'bigint') {
+    payload.new_bps = Number(nativeValue);
+    delete payload.data;
   } else if (rawType === 'tok_iss' && tuple.length >= 1) {
     payload.total_supply = tuple[0];
   } else if (rawType === 'tok_buy' && tuple.length >= 2) {

@@ -35,6 +35,8 @@ import {
   insertUnprocessedEvent,
   getUnprocessedEventById,
   deleteUnprocessedEvent,
+  insertAdminFeeConfigLog,
+  upsertPlatformFeeConfig,
 } from '../../db';
 import { logger } from '../../utils/logger';
 import { recordIndexerEvent, IndexerEventOutcome } from '../../middleware/metrics';
@@ -61,6 +63,39 @@ const tracer = trace.getTracer('scout-off-backend');
 // Lazy import cache service to avoid circular dependency
 function getCache() {
   return require('../cache');
+}
+
+/**
+ * Applies a decoded `platform_fee_updated` (`fee_upd`) event (#2065, #1314):
+ * - Upserts the per-contract current platform fee state (`platform_fee_config`).
+ * - Appends an audit row to `admin_fee_config_log` with `source = 'chain'`,
+ *   ledger number, and contract ID (idempotent on `tx_hash`).
+ */
+async function applyPlatformFeeUpdated(params: {
+  contractId: string;
+  newFeeBps: number;
+  ledger: number | null;
+  txHash: string;
+  updatedAt: number;
+}): Promise<void> {
+  const { contractId, newFeeBps, ledger, txHash, updatedAt } = params;
+  await upsertPlatformFeeConfig({
+    contractId,
+    feeBps: newFeeBps,
+    source: 'chain',
+    txHash,
+    ledger,
+    updatedAt,
+  });
+  await insertAdminFeeConfigLog({
+    txHash,
+    newFeeBps,
+    adminWallet: 'chain',
+    source: 'chain',
+    ledger,
+    contractId,
+    createdAt: updatedAt,
+  });
 }
 
 /**
@@ -424,6 +459,23 @@ export async function indexEvents(): Promise<void> {
                 cache.invalidatePlayerCache(playerId);
               }
               webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
+            } else if (type === 'platform_fee_updated') {
+              const rawBps = payload.new_bps;
+              const newFeeBps = typeof rawBps === 'number' ? rawBps : Number(rawBps);
+              if (Number.isInteger(newFeeBps) && newFeeBps >= 0 && newFeeBps <= 10000) {
+                await applyPlatformFeeUpdated({
+                  contractId: event.contractId,
+                  newFeeBps,
+                  ledger: event.ledger,
+                  txHash: event.txHash,
+                  updatedAt: createdAt,
+                });
+              } else {
+                logger.warn(
+                  `[indexer] skipping malformed platform_fee_updated event tx=${event.txHash} new_bps=${String(rawBps)}`,
+                );
+              }
+              webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
             }
           },
           span,
@@ -644,6 +696,18 @@ export async function replayUnprocessedEvent(
       });
       await updatePlayerProgress(playerId, tierForApprovedMilestones(approvedMilestoneCount));
       getCache().invalidatePlayerCache(playerId);
+    }
+  } else if (type === 'platform_fee_updated') {
+    const rawBps = payload.new_bps;
+    const newFeeBps = typeof rawBps === 'number' ? rawBps : Number(rawBps);
+    if (Number.isInteger(newFeeBps) && newFeeBps >= 0 && newFeeBps <= 10000) {
+      await applyPlatformFeeUpdated({
+        contractId: row.contract_id || config.contractId || '',
+        newFeeBps,
+        ledger: row.ledger ?? null,
+        txHash: row.tx_hash,
+        updatedAt: createdAt,
+      });
     }
   }
 

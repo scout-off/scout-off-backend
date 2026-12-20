@@ -7,6 +7,7 @@ import {
   executeAdminAction,
 } from '../services/adminMultiSig';
 import config from '../config';
+import { getPlatformFeeConfig, listAdminFeeConfigLog } from '../db';
 import { logger } from '../utils/logger';
 import { ErrorCode } from '../utils/errorCodes';
 import { requireAccount } from '../utils/requireAccount';
@@ -15,6 +16,47 @@ export const updatePlatformFeeSchema = z.object({
   actionId: z.string().min(1),
   newFeeBps: z.number().int().min(0).max(10000),
 });
+
+/**
+ * GET /api/admin/fees/config
+ *
+ * Returns the chain-derived current platform fee configuration (updated via
+ * indexed `platform_fee_updated` contract events) along with recent fee
+ * configuration change history (#2065, #1314).
+ */
+export async function getPlatformFeeConfigController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const contractId =
+      typeof req.query.contractId === 'string' && req.query.contractId.trim()
+        ? req.query.contractId.trim()
+        : undefined;
+    const current = await getPlatformFeeConfig(contractId);
+    const history = await listAdminFeeConfigLog(20, 0);
+
+    res.status(200).json({
+      success: true,
+      data: {
+        current: current
+          ? {
+              contractId: current.contract_id,
+              feeBps: current.fee_bps,
+              source: current.source,
+              txHash: current.tx_hash,
+              ledger: current.ledger,
+              updatedAt: current.updated_at,
+            }
+          : null,
+        history,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
 
 /**
  * POST /api/admin/fees/config

@@ -81,7 +81,7 @@ export const { insertContactUnlock, getContactUnlocksByScout, getContactUnlocksB
 export const { listContractRoleMembers } = contractRoles;
 export const { queryEvents, getEvents, rollbackEventsFromLedger, getEventsCount, encodeEventsCursor, decodeEventsCursor, getEventsPageKeyset, countEventsFiltered, getEventsIterable, getEventsPage, insertUnprocessedEvent, listUnprocessedEvents, getUnprocessedEventById, deleteUnprocessedEvent } = events;
 export const { getAllFeatureFlags, getFeatureFlag, upsertFeatureFlag } = featureFlags;
-export const { insertFeeWithdrawal, getFeeWithdrawalByIdempotencyKey, listFeeWithdrawals, insertAdminFeeConfigLog, listAdminFeeConfigLog } = feeWithdrawals;
+export const { insertFeeWithdrawal, getFeeWithdrawalByIdempotencyKey, listFeeWithdrawals, insertAdminFeeConfigLog, listAdminFeeConfigLog, upsertPlatformFeeConfig, getPlatformFeeConfig } = feeWithdrawals;
 export const { releaseIdempotencyKey, getIdempotencyRecord, claimIdempotencyKey, updateIdempotencyRecord, saveIdempotencyRecord, purgeExpiredIdempotencyKeys } = idempotency;
 export const { fetchLastIndexedLedger, getLastLedger, persistLastIndexedLedger, setLastLedger } = indexerState;
 export const { upsertScoutNote, getScoutNote, getScoutNotes, insertScoutPlayerNote, getScoutPlayerNotes, updateScoutPlayerNote, deleteScoutPlayerNote } = notes;
