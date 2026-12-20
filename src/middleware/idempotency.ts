@@ -5,6 +5,7 @@ import {
   updateIdempotencyRecord,
   releaseIdempotencyKey,
 } from '../db';
+import { ErrorCode } from '../utils/errorCodes';
 import { inFlightLock } from '../utils/inflightLock';
 import { logger } from '../utils/logger';
 
@@ -15,15 +16,30 @@ import { logger } from '../utils/logger';
 const IN_PROGRESS_WAIT_MS = 5_000;
 const MAX_IDEMPOTENCY_KEY_BYTES = 255;
 /**
+ * Suggested delay (seconds) advertised in `Retry-After` when a fail-closed
+ * idempotency store error forces a 503 response.
+ */
+export const IDEMPOTENCY_RETRY_AFTER_SECONDS = 5;
+/**
  * Set to `true` on responses served from the idempotency store instead of a
  * fresh handler run (Stripe convention). First executions do not carry it.
  */
 export const REPLAYED_HEADER = 'Idempotent-Replayed';
 
+export type IdempotencyFailureMode = 'open' | 'closed';
+
 /**
  * Options for the idempotency middleware.
  */
 export interface IdempotencyOptions {
+  /**
+   * Controls behaviour when the idempotency backing store throws an error:
+   * - `'closed'` — respond `503 SERVICE_UNAVAILABLE` with `Retry-After` so
+   *   money-moving / on-chain routes never execute without duplicate protection.
+   * - `'open'` — log the failure and continue executing the route (default for
+   *   non-critical routes).
+   */
+  failureMode?: IdempotencyFailureMode;
   /**
    * Computes a fingerprint of the logical request (e.g. the wallet + playerId
    * path params for the contact-unlock endpoint). When set, replaying the
@@ -32,6 +48,16 @@ export interface IdempotencyOptions {
    * Return null to opt a particular request out of fingerprint checks.
    */
   requestFingerprint?: (req: Request) => string | null;
+}
+
+function sendIdempotencyUnavailable(res: Response): void {
+  res.set('Retry-After', String(IDEMPOTENCY_RETRY_AFTER_SECONDS));
+  res.status(503).json({
+    success: false,
+    error:
+      'Idempotency storage is temporarily unavailable; please retry this request with the same Idempotency-Key',
+    code: ErrorCode.SERVICE_UNAVAILABLE,
+  });
 }
 
 /**
@@ -109,11 +135,14 @@ async function handleIdempotency(
     containsControlCharacters(trimmedKey)
   ) {
     res.status(400).json({
+      success: false,
       error: 'Idempotency-Key must be at most 255 bytes and contain no control characters',
+      code: ErrorCode.VALIDATION_ERROR,
     });
     return;
   }
 
+  const failureMode: IdempotencyFailureMode = options?.failureMode ?? 'open';
   const requestFingerprint = options?.requestFingerprint ? options.requestFingerprint(req) : null;
 
   // ── Step 1: check for an existing record ─────────────────────────────────
@@ -121,8 +150,14 @@ async function handleIdempotency(
   try {
     existingRecord = await getIdempotencyRecord(trimmedKey);
   } catch (err) {
-    // DB read failure is non-fatal; fall through and process normally.
-    logger.warn(`[idempotency] cache_lookup_error key=${trimmedKey} err=${(err as Error).message}`);
+    logger.warn(
+      `[idempotency] cache_lookup_error mode=${failureMode} key=${trimmedKey} err=${(err as Error).message}`,
+    );
+    if (failureMode === 'closed') {
+      sendIdempotencyUnavailable(res);
+      return;
+    }
+    // DB read failure is non-fatal in open mode; fall through and process normally.
     next();
     return;
   }
@@ -147,7 +182,7 @@ async function handleIdempotency(
 
     // ── Case 3: pending (in-flight duplicate) ─────────────────────────────
     logger.info(`[idempotency] pending_duplicate key=${trimmedKey}`);
-    waitForCompletion(trimmedKey, res, requestFingerprint);
+    waitForCompletion(trimmedKey, res, requestFingerprint, failureMode);
     return;
   }
 
@@ -156,8 +191,14 @@ async function handleIdempotency(
   try {
     claimed = await claimIdempotencyKey(trimmedKey, requestFingerprint);
   } catch (err) {
-    // DB claim failure is non-fatal; process normally without idempotency.
-    logger.warn(`[idempotency] claim_error key=${trimmedKey} err=${(err as Error).message}`);
+    logger.warn(
+      `[idempotency] claim_error mode=${failureMode} key=${trimmedKey} err=${(err as Error).message}`,
+    );
+    if (failureMode === 'closed') {
+      sendIdempotencyUnavailable(res);
+      return;
+    }
+    // DB claim failure is non-fatal in open mode; process normally without idempotency.
     next();
     return;
   }
@@ -171,10 +212,14 @@ async function handleIdempotency(
     try {
       existingRecord = await getIdempotencyRecord(trimmedKey);
     } catch (err) {
-      // DB read failure is non-fatal; process normally without idempotency.
       logger.warn(
-        `[idempotency] cache_lookup_error_after_claim key=${trimmedKey} err=${(err as Error).message}`,
+        `[idempotency] cache_lookup_error_after_claim mode=${failureMode} key=${trimmedKey} err=${(err as Error).message}`,
       );
+      if (failureMode === 'closed') {
+        sendIdempotencyUnavailable(res);
+        return;
+      }
+      // DB read failure is non-fatal in open mode; process normally without idempotency.
       next();
       return;
     }
@@ -192,7 +237,7 @@ async function handleIdempotency(
 
     // The winner is still pending → treat as pending duplicate.
     logger.info(`[idempotency] lost_claim_race key=${trimmedKey}`);
-    waitForCompletion(trimmedKey, res, requestFingerprint);
+    waitForCompletion(trimmedKey, res, requestFingerprint, failureMode);
     return;
   }
 
@@ -215,8 +260,10 @@ async function handleIdempotency(
 
   // Register the promise under this key so concurrent losers can await it.
   // inFlightLock.withLock() is designed for async coalescing; we prime it by
-  // running a no-op fn that returns our pre-created promise.
-  void inFlightLock.withLock(trimmedKey, () => inFlightPromise);
+  // running a no-op fn that returns our pre-created promise. Attach a no-op
+  // rejection handler so rejecting inFlightPromise never triggers an
+  // unhandledRejection when no concurrent waiter is attached.
+  inFlightLock.withLock(trimmedKey, () => inFlightPromise).catch(() => {});
 
   // Intercept res.json to persist the response and resolve the in-flight promise.
   const originalJson = res.json.bind(res);
@@ -224,23 +271,52 @@ async function handleIdempotency(
 
   res.json = function (body: unknown): Response {
     jsonCalled = true;
-    // Persist the response before sending; ignore errors (best-effort). This
-    // stays fire-and-forget rather than awaited: res.json must return
-    // synchronously to preserve Express's response contract. Wrapped in
-    // Promise.resolve() so this can never throw synchronously or reject
-    // unhandled even if updateIdempotencyRecord doesn't return a genuine
-    // Promise (e.g. an incomplete test mock).
-    Promise.resolve(updateIdempotencyRecord(trimmedKey, res.statusCode, body))
-      .then(() =>
-        logger.info(`[idempotency] cache_stored key=${trimmedKey} status=${res.statusCode}`),
-      )
+    const statusCode = res.statusCode;
+
+    if (failureMode === 'closed') {
+      // In closed mode, confirm persistence before delivering a success
+      // response. If the idempotency store fails, return 503 with Retry-After
+      // so the client retries safely with the same Idempotency-Key.
+      Promise.resolve()
+        .then(() => updateIdempotencyRecord(trimmedKey, statusCode, body))
+        .then(() => {
+          logger.info(`[idempotency] cache_stored key=${trimmedKey} status=${statusCode}`);
+          resolveInFlight({ statusCode, body });
+          if (!res.headersSent) {
+            originalJson(body);
+          }
+        })
+        .catch((err: unknown) => {
+          logger.warn(
+            `[idempotency] cache_store_error mode=closed key=${trimmedKey} err=${(err as Error).message}`,
+          );
+          rejectInFlight(err);
+          if (!res.headersSent) {
+            res.set('Retry-After', String(IDEMPOTENCY_RETRY_AFTER_SECONDS));
+            res.status(503);
+            originalJson({
+              success: false,
+              error:
+                'Idempotency storage is temporarily unavailable; please retry this request with the same Idempotency-Key',
+              code: ErrorCode.SERVICE_UNAVAILABLE,
+            });
+          }
+        });
+      return res;
+    }
+
+    // Open mode: persist best-effort fire-and-forget so res.json returns
+    // synchronously without blocking non-critical routes.
+    Promise.resolve()
+      .then(() => updateIdempotencyRecord(trimmedKey, statusCode, body))
+      .then(() => logger.info(`[idempotency] cache_stored key=${trimmedKey} status=${statusCode}`))
       .catch((err: unknown) =>
         logger.warn(
-          `[idempotency] cache_store_error key=${trimmedKey} err=${(err as Error).message}`,
+          `[idempotency] cache_store_error mode=open key=${trimmedKey} err=${(err as Error).message}`,
         ),
       );
     // Resolve the in-flight promise so concurrent waiters unblock.
-    resolveInFlight({ statusCode: res.statusCode, body });
+    resolveInFlight({ statusCode, body });
     return originalJson(body);
   };
 
@@ -302,7 +378,12 @@ function fingerprintConflicts(
  * Wait for the in-flight owner to finish, then serve the cached response.
  * Falls back to a 409 if the owner doesn't complete within IN_PROGRESS_WAIT_MS.
  */
-function waitForCompletion(key: string, res: Response, requestFingerprint: string | null): void {
+function waitForCompletion(
+  key: string,
+  res: Response,
+  requestFingerprint: string | null,
+  failureMode: IdempotencyFailureMode,
+): void {
   const timeout = new Promise<never>((_, reject) =>
     setTimeout(() => reject(new Error('in-progress timeout')), IN_PROGRESS_WAIT_MS),
   );
@@ -317,7 +398,24 @@ function waitForCompletion(key: string, res: Response, requestFingerprint: strin
   ])
     .then(async () => {
       // Owner finished — read the completed record from the DB.
-      const record = await getIdempotencyRecord(key);
+      let record;
+      try {
+        record = await getIdempotencyRecord(key);
+      } catch (err) {
+        logger.warn(
+          `[idempotency] wait_lookup_error mode=${failureMode} key=${key} err=${(err as Error).message}`,
+        );
+        if (failureMode === 'closed') {
+          sendIdempotencyUnavailable(res);
+          return;
+        }
+        res.status(409).json({
+          success: false,
+          error: 'Request already in progress for this idempotency key',
+          code: 'IN_PROGRESS',
+        });
+        return;
+      }
       if (record && record.status === 'complete') {
         if (fingerprintConflicts(requestFingerprint, record.request_fingerprint)) {
           logger.warn(`[idempotency] fingerprint_conflict_after_wait key=${key}`);
@@ -343,6 +441,10 @@ function waitForCompletion(key: string, res: Response, requestFingerprint: strin
     })
     .catch((err: Error) => {
       logger.warn(`[idempotency] wait_timeout key=${key} err=${err.message}`);
+      if (failureMode === 'closed' && err.message !== 'in-progress timeout') {
+        sendIdempotencyUnavailable(res);
+        return;
+      }
       res.status(409).json({
         success: false,
         error: 'Request already in progress for this idempotency key',

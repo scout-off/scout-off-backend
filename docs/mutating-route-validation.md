@@ -55,3 +55,14 @@ Meta-test: `tests/routes/mutatingRouteValidation.test.ts`.
 | POST     | /admin/ip-allowlist                             | setIpReputationSchema                                |
 
 Paths above are relative to `/api` (and mirrored under `/api/v1` / `/api/v2`). Auth routes mount at `/auth`.
+
+## Idempotency failure modes (#2083)
+
+Mutating routes guarded by `src/middleware/idempotency.ts` configure `idempotency({ failureMode: 'open' | 'closed' })` to control behaviour when the backing idempotency store (`getIdempotencyRecord`, `claimIdempotencyKey`, or `updateIdempotencyRecord`) throws a database error:
+
+| Mode     | Routes                                                                                                                                                                                                                                            | Behaviour on DB error                                                                                                                       |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `closed` | Money-moving & on-chain state routes (`/scouts/:wallet/subscribe`, `/scouts/:wallet/contacts/:playerId/unlock`, `/scouts/:wallet/trial-offer(s)`, `/players/:playerId/tokens/buy`, `/admin/fees/withdraw`, `/validators/milestones/approve-bulk`) | Responds `503` with `{ success: false, error, code: "SERVICE_UNAVAILABLE" }` and `Retry-After: 5`; does not execute duplicate side effects. |
+| `open`   | Non-critical routes / plain `idempotency` default                                                                                                                                                                                                 | Logs the storage error and passes through so transient DB issues do not block non-financial mutations.                                      |
+
+Invalid `Idempotency-Key` values (> 255 bytes or containing control characters) always fail fast with `400` `{ success: false, error, code: "VALIDATION_ERROR" }` without touching the store.

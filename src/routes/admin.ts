@@ -226,7 +226,7 @@ router
   .route('/fees/withdraw')
   .post(
     requireRole('admin'),
-    idempotency,
+    idempotency({ failureMode: 'closed' }),
     validateBody(withdrawFeesV2Schema),
     withdrawFeesV2Controller,
   )

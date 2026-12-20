@@ -166,7 +166,7 @@ router
     requireWalletOwner({ validateAddress: false }),
     requireApiKeyScope('write:subscriptions'),
     walletRateLimit(),
-    idempotency,
+    idempotency({ failureMode: 'closed' }),
     validateBody(subscribeSchema),
     subscribe,
   )
@@ -260,6 +260,7 @@ router
     requireApiKeyScope('write:contacts'),
     walletRateLimit(),
     idempotency({
+      failureMode: 'closed',
       requestFingerprint: (req) => `${req.params.wallet}:${req.params.playerId}`,
     }),
     validateBody(unlockContactSchema),
@@ -327,7 +328,7 @@ router
     requireWalletOwner({ validateAddress: false }),
     requireApiKeyScope('write:trial_offers'),
     walletRateLimit(),
-    idempotency,
+    idempotency({ failureMode: 'closed' }),
     validateBody(trialOfferSchema),
     createTrialOffer,
   )
@@ -374,7 +375,7 @@ router
     requireWalletOwner({ validateAddress: false }),
     requireApiKeyScope('write:trial_offers'),
     walletRateLimit(),
-    idempotency,
+    idempotency({ failureMode: 'closed' }),
     validateBody(trialOfferSchema),
     createTrialOffer,
   )

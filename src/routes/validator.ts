@@ -120,6 +120,7 @@ router
     requireRole('validator'),
     validateBody(bulkApproveSchema),
     idempotency({
+      failureMode: 'closed',
       requestFingerprint: (req) => `${req.account ?? 'unknown'}:${JSON.stringify(req.body)}`,
     }),
     approveBulkMilestones,

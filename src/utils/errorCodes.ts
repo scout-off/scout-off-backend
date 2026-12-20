@@ -79,6 +79,12 @@ export const ErrorCode = {
    */
   REQUEST_TIMEOUT: 'REQUEST_TIMEOUT',
 
+  /**
+   * HTTP 503 — A required backing dependency (such as idempotency storage) is temporarily unavailable.
+   * Client should: Retry after the duration in the `Retry-After` header using the same Idempotency-Key.
+   */
+  SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE',
+
   // ── Auth ──────────────────────────────────────────────────────────────────
   /**
    * HTTP 401 — Request lacks valid authentication (missing/invalid JWT or API key).

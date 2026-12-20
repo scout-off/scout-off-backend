@@ -31,6 +31,7 @@ import {
 } from '../controllers/playerTokenController';
 
 import { validateBody, validateQuery } from '../middleware/validate';
+import { idempotency } from '../middleware/idempotency';
 import { requireRole, optionalAuth, requireApiKeyScope } from '../middleware/auth';
 import { requireOwner } from '../middleware/requireOwner';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
@@ -361,6 +362,7 @@ router
   .post(
     requireRole('scout'),
     requireApiKeyScope('write:player_tokens'),
+    idempotency({ failureMode: 'closed' }),
     validateBody(buyTokenSchema),
     buyPlayerToken,
   )

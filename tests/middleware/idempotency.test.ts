@@ -460,6 +460,11 @@ describe('idempotency middleware — key validation', () => {
       .send({});
 
     expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      success: false,
+      error: 'Idempotency-Key must be at most 255 bytes and contain no control characters',
+      code: 'VALIDATION_ERROR',
+    });
     expect(mockGet).not.toHaveBeenCalled();
     expect(mockClaim).not.toHaveBeenCalled();
   });
@@ -484,7 +489,9 @@ describe('idempotency middleware — key validation', () => {
 
     expect(response.status).toHaveBeenCalledWith(400);
     expect(response.json).toHaveBeenCalledWith({
+      success: false,
       error: 'Idempotency-Key must be at most 255 bytes and contain no control characters',
+      code: 'VALIDATION_ERROR',
     });
     expect(next).not.toHaveBeenCalled();
     expect(mockGet).not.toHaveBeenCalled();
@@ -654,5 +661,158 @@ describe('idempotency middleware — lease and persistence', () => {
     expect(res.body).toHaveProperty('success', false);
     expect(res.body).toHaveProperty('error');
     expect(res.body).toHaveProperty('code');
+  });
+});
+
+// ─── Failure modes: closed vs open (#2083) ───────────────────────────────────
+
+describe('idempotency middleware — failureMode closed vs open (#2083)', () => {
+  function buildTestApp(failureMode: 'open' | 'closed', handlerSpy: jest.Mock) {
+    const testApp = express();
+    testApp.use(express.json());
+    testApp.post('/action', idempotency({ failureMode }), (req, res) => {
+      handlerSpy(req.body);
+      res.status(201).json({ success: true, data: { executed: true } });
+    });
+    return testApp;
+  }
+
+  beforeEach(() => {
+    idempotencyStore.clear();
+    inFlightLock.clear();
+    mockGet.mockImplementation((key: string) => {
+      const record = idempotencyStore.get(key);
+      if (!record) return null;
+      if (record.expires_at <= Date.now()) return null;
+      return { key, ...record };
+    });
+    mockClaim.mockImplementation((key: string, requestFingerprint?: string | null) => {
+      if (idempotencyStore.has(key)) return false;
+      idempotencyStore.set(key, {
+        status_code: 0,
+        response: '',
+        status: 'pending',
+        expires_at: Date.now() + 24 * 60 * 60 * 1000,
+        request_fingerprint: requestFingerprint ?? null,
+      });
+      return true;
+    });
+    mockUpdate.mockImplementation((key: string, statusCode: number, body: unknown) => {
+      const record = idempotencyStore.get(key);
+      if (record) {
+        record.status_code = statusCode;
+        record.response = JSON.stringify(body);
+        record.status = 'complete';
+      }
+    });
+  });
+
+  it('closed mode returns 503 SERVICE_UNAVAILABLE + Retry-After when getIdempotencyRecord throws', async () => {
+    const handler = jest.fn();
+    mockGet.mockRejectedValueOnce(new Error('DB connection lost'));
+
+    const res = await request(buildTestApp('closed', handler))
+      .post('/action')
+      .set('Idempotency-Key', 'closed-lookup-err')
+      .send({});
+
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('5');
+    expect(res.body).toEqual({
+      success: false,
+      error: expect.stringMatching(/same Idempotency-Key/i),
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('closed mode returns 503 SERVICE_UNAVAILABLE + Retry-After when claimIdempotencyKey throws', async () => {
+    const handler = jest.fn();
+    mockClaim.mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+
+    const res = await request(buildTestApp('closed', handler))
+      .post('/action')
+      .set('Idempotency-Key', 'closed-claim-err')
+      .send({});
+
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('5');
+    expect(res.body).toMatchObject({ success: false, code: 'SERVICE_UNAVAILABLE' });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('closed mode returns 503 SERVICE_UNAVAILABLE when post-race lookup throws', async () => {
+    const handler = jest.fn();
+    mockGet.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('read replica down'));
+    mockClaim.mockResolvedValueOnce(false);
+
+    const res = await request(buildTestApp('closed', handler))
+      .post('/action')
+      .set('Idempotency-Key', 'closed-post-claim-err')
+      .send({});
+
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('5');
+    expect(res.body).toMatchObject({ success: false, code: 'SERVICE_UNAVAILABLE' });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('closed mode returns 503 SERVICE_UNAVAILABLE + Retry-After when updateIdempotencyRecord fails', async () => {
+    const handler = jest.fn();
+    mockUpdate.mockRejectedValueOnce(new Error('disk full'));
+
+    const res = await request(buildTestApp('closed', handler))
+      .post('/action')
+      .set('Idempotency-Key', 'closed-update-err')
+      .send({});
+
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('5');
+    expect(res.body).toMatchObject({ success: false, code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('open mode preserves fail-open behaviour on lookup, claim, and update DB errors', async () => {
+    const handler = jest.fn();
+
+    mockGet.mockRejectedValueOnce(new Error('lookup err'));
+    const r1 = await request(buildTestApp('open', handler))
+      .post('/action')
+      .set('Idempotency-Key', 'open-lookup-err')
+      .send({});
+    expect(r1.status).toBe(201);
+
+    mockClaim.mockRejectedValueOnce(new Error('claim err'));
+    const r2 = await request(buildTestApp('open', handler))
+      .post('/action')
+      .set('Idempotency-Key', 'open-claim-err')
+      .send({});
+    expect(r2.status).toBe(201);
+
+    mockUpdate.mockRejectedValueOnce(new Error('update err'));
+    const r3 = await request(buildTestApp('open', handler))
+      .post('/action')
+      .set('Idempotency-Key', 'open-update-err')
+      .send({});
+    expect(r3.status).toBe(201);
+
+    expect(handler).toHaveBeenCalledTimes(3);
+  });
+
+  it('payment route POST /api/scouts/:wallet/subscribe returns 503 and does not execute payment when idempotency storage fails', async () => {
+    mockGet.mockRejectedValueOnce(new Error('postgres unavailable'));
+
+    const res = await request(app)
+      .post(`/api/scouts/${WALLET}/subscribe`)
+      .set('Authorization', `Bearer ${makeToken(WALLET)}`)
+      .set('Idempotency-Key', 'payment-closed-test')
+      .send(VALID_BODY);
+
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('5');
+    expect(res.body).toMatchObject({
+      success: false,
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(mockPurchase).not.toHaveBeenCalled();
   });
 });
