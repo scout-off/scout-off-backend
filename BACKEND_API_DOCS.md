@@ -761,6 +761,34 @@ Propose and execute an `update_platform_fee` multi-sig action to update the on-c
 
 ---
 
+## Validator Stats (`GET /api/validators/:wallet/stats`)
+
+Returns aggregate statistics for a validator wallet.
+
+**Response `200`**
+
+```json
+{
+  "success": true,
+  "data": {
+    "wallet": "GVALIDATOR...",
+    "approvedTotal": 12,
+    "approvedLast30d": 3,
+    "recent": [
+      { "type": "milestone_approved", "created_at": "2024-01-15T10:30:00.000Z" }
+    ]
+  }
+}
+```
+
+| Field            | Type    | Description                                                                                                                               |
+| ---------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `approvedTotal`  | integer | All-time count of `milestone_approved` events for this validator (from `validator_stats`).                                               |
+| `approvedLast30d`| integer | Count of `milestone_approved` events whose `events.created_at` falls within the last 30 days. `created_at` is stored in **epoch milliseconds**, so the 30-day cutoff is computed in milliseconds. |
+| `recent`         | array   | Most recent activity items. Each item's `created_at` is an **ISO-8601 UTC timestamp** (converted from the stored epoch-millisecond value). |
+
+---
+
 ## Stubbed Routes
 
 The following routes currently return data sourced entirely from indexed on-chain events and have no corresponding write/mutation endpoint in the backend:

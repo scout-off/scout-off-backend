@@ -21,7 +21,9 @@
  *
  * Pagination: cursor-based (cursor = last player_id of previous page).
  * Cache: 10 minutes per scout wallet, keyed `recommendations:<wallet>`.
- * Fallback: when the scout has no history, return top-20 highest-tier players.
+ * Fallback: when the scout has no history, return the highest-tier active
+ * players ordered by progress_level DESC then created_at DESC, honouring the
+ * requested pageSize and cursor so every player can be paged through.
  */
 
 import { Request, Response, NextFunction } from 'express';
@@ -236,24 +238,37 @@ function getRecentlyApprovedPlayerIds(): Set<string> {
 /**
  * Fetches the full candidate pool for scoring.  For scouts with history we
  * pull all active players and score them in-memory; for new scouts (no history)
- * we return the top-20 highest-tier players sorted by progress_level DESC then
- * created_at DESC.
+ * we return the highest-tier active players ordered by progress_level DESC then
+ * created_at DESC, honouring the requested pageSize and cursor so the fallback
+ * can be paged through all players.
  *
  * We intentionally fetch all active players once (no N+1 loops) and do
  * preference-matching in JS to avoid a complex multi-table SQL join.  The
  * players table is small in typical deployments; at scale, the 10-min cache
  * means this path runs at most once per scout every 10 minutes.
  */
-async function fetchCandidatePool(prefs: ScoutPreferences): Promise<PlayerRow[]> {
+async function fetchCandidatePool(
+  prefs: ScoutPreferences,
+  pageSize: number,
+  cursor?: string,
+): Promise<PlayerRow[]> {
   if (!prefs.hasHistory) {
-    // Fallback: top 20 by tier (highest first), then by recency
+    // Fallback: highest-tier active players first, then by recency.
+    // Ordering is applied by the DB via an allow-listed orderBy so the limit
+    // selects the true top players rather than the oldest ones.
     const rows = await queryPlayers({
-      limit: PAGE_SIZE,
+      limit: pageSize,
       offset: 0,
+      orderBy: 'progress_level_desc_created_at_desc',
     });
-    return rows.sort(
-      (a, b) => b.progress_level - a.progress_level || (b.created_at ?? 0) - (a.created_at ?? 0),
-    );
+    // Cursor semantics match the main path: resume after the cursor player.
+    if (cursor) {
+      const cursorIndex = rows.findIndex((p) => p.player_id === cursor);
+      if (cursorIndex !== -1) {
+        return rows.slice(cursorIndex + 1);
+      }
+    }
+    return rows;
   }
 
   // Fetch all active players (no deactivated ones)
@@ -285,7 +300,11 @@ function serializePlayer(row: PlayerRow): RecommendedPlayer {
  * Builds the full sorted recommendation list for a scout.  This function is
  * called once and its result cached for CACHE_TTL_MS milliseconds.
  */
-async function buildRecommendations(wallet: string): Promise<{
+async function buildRecommendations(
+  wallet: string,
+  pageSize: number = PAGE_SIZE,
+  cursor?: string,
+): Promise<{
   ranked: ScoredPlayer[];
   prefs: ScoutPreferences;
 }> {
@@ -311,7 +330,7 @@ async function buildRecommendations(wallet: string): Promise<{
   const recentlyApproved = getRecentlyApprovedPlayerIds();
 
   // ── 4. Fetch candidate pool ───────────────────────────────────────────────
-  const candidates = await fetchCandidatePool(prefs);
+  const candidates = await fetchCandidatePool(prefs, pageSize, cursor);
 
   // ── 5. Filter, score, and sort ────────────────────────────────────────────
   const ranked: ScoredPlayer[] = candidates
@@ -405,8 +424,12 @@ export async function getScoutRecommendations(
 
     if (!cachedResult) {
       logger.debug({ wallet, action: 'recommendations_cache_miss' });
-      cachedResult = await buildRecommendations(wallet);
-      await cacheSet(cacheKey, cachedResult, CACHE_TTL_MS);
+      cachedResult = await buildRecommendations(wallet, pageSize, cursor);
+      // Only cache the full ranked list; a cursor-scoped fallback result is
+      // partial and must not poison the cache for other pages.
+      if (!cursor) {
+        await cacheSet(cacheKey, cachedResult, CACHE_TTL_MS);
+      }
     } else {
       logger.debug({ wallet, action: 'recommendations_cache_hit' });
     }

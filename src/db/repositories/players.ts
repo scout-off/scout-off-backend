@@ -28,6 +28,20 @@ export interface ScoredPlayerRow extends PlayerRow {
   search_score: number;
 }
 
+/**
+ * Allow-listed ORDER BY presets for `queryPlayers`. Callers pass one of these
+ * keys; the repository maps it to a fixed SQL fragment so no caller-supplied
+ * text ever reaches the `ORDER BY` clause.
+ */
+export type PlayerOrderBy =
+  | 'created_at_asc'
+  | 'progress_level_desc_created_at_desc';
+
+const PLAYER_ORDER_BY_SQL: Record<PlayerOrderBy, string> = {
+  created_at_asc: 'created_at ASC',
+  progress_level_desc_created_at_desc: 'progress_level DESC, created_at DESC',
+};
+
 export interface QueryPlayersOptions {
   region?: string;
   position?: string;
@@ -35,6 +49,8 @@ export interface QueryPlayersOptions {
   limit?: number;
   offset?: number;
   includeDeactivated?: boolean;
+  /** Allow-listed ordering preset. Defaults to `created_at_asc`. */
+  orderBy?: PlayerOrderBy;
 }
 
 export interface PlayerProfileHistoryRow {
@@ -669,9 +685,25 @@ export async function queryPlayers(opts: QueryPlayersOptions): Promise<PlayerRow
   const { where, params } = buildPlayerWhereClause(opts);
   const limit = opts.limit ?? 20;
   const offset = opts.offset ?? 0;
-  // sql-injection-check-ignore: `where` is built from hardcoded `col = ?` conditions; values are bound via params.
-  const sql = `SELECT * FROM players ${where} ORDER BY created_at ASC LIMIT ? OFFSET ?`;
+  // Map the allow-listed key to a fixed SQL fragment; unknown values fall back to the default.
+  const orderBySql =
+    PLAYER_ORDER_BY_SQL[opts.orderBy ?? 'created_at_asc'] ?? PLAYER_ORDER_BY_SQL.created_at_asc;
+  // sql-injection-check-ignore: `where` is built from hardcoded `col = ?` conditions; `orderBySql` is drawn from a fixed allow-list; values are bound via params.
+  const sql = `SELECT * FROM players ${where} ORDER BY ${orderBySql} LIMIT ? OFFSET ?`;
   return timedQueryAsync(sql, () => getDriver().all<PlayerRow>(sql, [...params, limit, offset]));
+}
+
+/**
+ * Returns active players ordered by tier (`progress_level DESC`) then recency
+ * (`created_at DESC`). Thin wrapper over `queryPlayers` with the allow-listed
+ * ordering preset, used as the recommendations fallback for new scouts.
+ */
+export async function queryTopPlayersByTier(limit: number, offset = 0): Promise<PlayerRow[]> {
+  return queryPlayers({
+    limit,
+    offset,
+    orderBy: 'progress_level_desc_created_at_desc',
+  });
 }
 
 export async function countPlayers(

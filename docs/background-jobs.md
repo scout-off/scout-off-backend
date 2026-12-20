@@ -19,6 +19,7 @@ one replica.
 | [SSE keep-alive](#sse-keep-alive-and-auth-sweep)    | 15 s default                   | `SSE_KEEPALIVE_INTERVAL_MS`              | Per connection, in `src/routes/events.ts`                                    | Yes (per-connection)                                                                               |
 | [SSE auth sweep](#sse-keep-alive-and-auth-sweep)    | 30 s default                   | `SSE_AUTH_SWEEP_INTERVAL_MS`             | Lazily on the first SSE connection, in `src/routes/events.ts`                | Yes (each replica sweeps its own sessions)                                                         |
 | [Webhook DLQ retry](#webhook-dlq-retry-not-started) | 5 min                          | `DEAD_LETTER_JOB_INTERVAL_MS` constant   | **Not started.** `startDeadLetterRetryJob()` exists but nothing calls it     | Yes when started (rows are claimed atomically)                                                     |
+| [Data retention](#data-retention)                   | 24 h default (+ once at boot)  | `RETENTION_ENABLED`, `RETENTION_INTERVAL_MS` | `startRetentionJob()` in `src/services/retention.ts`, called from `start()` | Yes (aggregate-then-delete is idempotent per row)                                                  |
 
 ## Shared behaviour
 
@@ -129,3 +130,33 @@ prune failed` at boot) at warn level. Expired rows are harmless until the next
   (`pending` → `in_progress`) before delivery.
 - **Signals:** `scout_off_webhook_dead_letters_*`,
   `scout_off_webhook_retry_success_total`.
+
+### Data retention
+
+- **Purpose:** aggregate and delete rows older than their retention window.
+  **Disabled by default** (`RETENTION_ENABLED=true` to enable).
+- **Function:** `runRetention()` in `src/services/retention.ts`, scheduled by
+  `startRetentionJob()` (interval `RETENTION_INTERVAL_MS`, default 24 h, plus
+  one run at boot). Operators can preview counts with
+  `GET /api/admin/retention/dry-run`.
+- **On failure:** logs the error and the next tick retries; rows are only
+  deleted after they have been aggregated.
+- **Multiple replicas:** safe; each target is processed aggregate-then-delete,
+  so a concurrent run re-aggregates the same rows and the delete is idempotent.
+- **Clocks:** the policy in `src/retentionPolicy.ts` declares a clock unit per
+  target, and the cutoff is computed in that unit (`now - days * DAY_MS` for
+  `ms`, `now - days * 86400` for `s`). The declared clock **must** match how the
+  column is written, otherwise the cutoff lands in the wrong magnitude and
+  every row (including fresh ones) is selected for deletion (#2036).
+
+| Table                 | Timestamp column | Clock unit | Default retention | Written by                                              |
+| --------------------- | ---------------- | ---------- | ----------------- | ------------------------------------------------------- |
+| `profile_views`       | `viewed_at`      | **seconds** (`s`) | 90 days    | `recordProfileView()` in `src/controllers/playerController.ts` (`Math.floor(Date.now() / 1000)`) |
+| `webhook_deliveries`  | `created_at`     | milliseconds (`ms`) | 30 days | `src/services/webhook*.ts` (`Date.now()`)               |
+| `security_event_log`  | `created_at`     | milliseconds (`ms`) | 180 days | `src/services/securityEventLog.ts` (`Date.now()`)       |
+| `data_export_jobs`    | `created_at`     | milliseconds (`ms`) | 30 days | `src/services/dataExport.ts` (`Date.now()`)             |
+
+> ⚠️ `profile_views.viewed_at` is stored in **seconds**, not milliseconds. If
+> you change the writer, update the policy clock (and migrate existing rows) in
+> the same change. Tests in `src/services/retention.test.ts` assert each
+> target's clock against its real writer.
