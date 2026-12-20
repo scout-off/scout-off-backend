@@ -24,6 +24,7 @@ import config from '../config';
 import { persistLastIndexedLedger } from '../db';
 import { logAuditEvent } from './audit';
 import { logger } from '../utils/logger';
+import { rebuildTokenProjections } from './tokenProjection';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -296,6 +297,24 @@ async function _runReindex(
 
     if (result.error) {
       throw new Error(result.error);
+    }
+
+    // Recompute the player_token projection tables from the replayed events so
+    // reorg/rollback and full reindexes leave supply/holdings/payouts consistent
+    // with the chain. Idempotent: safe to run on every completion.
+    try {
+      const rebuild = await rebuildTokenProjections({ upToLedger: toLedger });
+      logger.info(
+        `[reindex] token projections rebuilt: supply=${rebuild.supplyRows} ` +
+          `holdings=${rebuild.holdingRows} payouts=${rebuild.payoutRows}`,
+      );
+    } catch (rebuildErr: unknown) {
+      logger.error(
+        `[reindex] token projection rebuild failed: ${
+          rebuildErr instanceof Error ? rebuildErr.message : String(rebuildErr)
+        }`,
+      );
+      throw rebuildErr;
     }
 
     // Update the indexer's last_ledger so the normal poll loop resumes from

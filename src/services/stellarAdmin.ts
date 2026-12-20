@@ -5,7 +5,7 @@ import {
   PaymentError,
   createTxBuilder,
   isContractPausedError,
-  sendTransactionWithCorrelation,
+  submitAndConfirm,
   server,
 } from './stellarCore';
 import { extractContractErrorCode } from '../utils/contractErrors';
@@ -38,7 +38,7 @@ export class UpdatePlatformFeeError extends Error {
  * platform fee — the register contract's setter was removed in #1314.
  *
  * Flow: getAccount → build tx → simulateTransaction → assembleTransaction
- *   → sign → sendTransaction → poll getTransaction until final status.
+ *   → sign → submitAndConfirm (sendTransaction + poll getTransaction).
  *
  * On success returns the confirmed transaction hash and the new fee bps.
  * Throws UpdatePlatformFeeError with code:
@@ -125,40 +125,20 @@ export async function updatePlatformFee(newFeeBps: number): Promise<UpdatePlatfo
       const preparedTx = rpc.assembleTransaction(tx, simResult).build();
       preparedTx.sign(keypair);
 
-      let sendResult;
+      let confirmation;
       try {
-        sendResult = await sendTransactionWithCorrelation(preparedTx);
+        confirmation = await submitAndConfirm(preparedTx);
       } catch (err) {
         throw new UpdatePlatformFeeError(
-          `Submit request failed: ${(err as Error).message}`,
-          'NETWORK_ERROR',
-        );
-      }
-      if (sendResult.status === 'ERROR') {
-        throw new UpdatePlatformFeeError(
-          `Submit failed: ${sendResult.errorResult}`,
+          `Submit failed: ${(err as Error).message}`,
           'NETWORK_ERROR',
         );
       }
 
-      const hash = sendResult.hash;
+      const hash = confirmation.hash;
       span.setAttribute('stellar.tx_hash', hash);
 
-      let getResult;
-      try {
-        getResult = await server.getTransaction(hash);
-        while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-          await new Promise((r) => setTimeout(r, 1000));
-          getResult = await server.getTransaction(hash);
-        }
-      } catch (err) {
-        throw new UpdatePlatformFeeError(
-          `RPC call failed: ${(err as Error).message}`,
-          'NETWORK_ERROR',
-        );
-      }
-
-      if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+      if (!confirmation.success) {
         throw new UpdatePlatformFeeError(
           'set_platform_fee_bps transaction failed on-chain',
           'NETWORK_ERROR',
@@ -238,21 +218,11 @@ export async function unpauseContractOnChain(adminWallet: string): Promise<Contr
       const preparedTx = rpc.assembleTransaction(tx, simResult).build();
       preparedTx.sign(keypair);
 
-      const sendResult = await sendTransactionWithCorrelation(preparedTx);
-      if (sendResult.status === 'ERROR') {
-        throw new ContractActionError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
-      }
-
-      const hash = sendResult.hash;
+      const confirmation = await submitAndConfirm(preparedTx);
+      const hash = confirmation.hash;
       span.setAttribute('stellar.tx_hash', hash);
 
-      let getResult = await server.getTransaction(hash);
-      while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-        await new Promise((r) => setTimeout(r, 1000));
-        getResult = await server.getTransaction(hash);
-      }
-
-      if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+      if (!confirmation.success) {
         throw new ContractActionError('Transaction failed on-chain', 'NETWORK_ERROR');
       }
 
@@ -308,7 +278,7 @@ export class ValidatorActionError extends Error {
  *
  * Flow mirrors unpauseContractOnChain() / cancelSubscriptionOnChain():
  *   getAccount → build tx → simulateTransaction → assembleTransaction
- *   → sign → sendTransaction → poll getTransaction until final status.
+ *   → sign → submitAndConfirm (sendTransaction + poll getTransaction).
  *
  * On success returns the confirmed transaction hash.
  *
@@ -376,25 +346,15 @@ export async function registerValidatorOnChain(
       const preparedTx = rpc.assembleTransaction(tx, simResult).build();
       preparedTx.sign(keypair);
 
-      const sendResult = await sendTransactionWithCorrelation(preparedTx);
-      if (sendResult.status === 'ERROR') {
-        throw new ValidatorActionError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
-      }
-
-      const hash = sendResult.hash;
+      const confirmation = await submitAndConfirm(preparedTx);
+      const hash = confirmation.hash;
       span.setAttribute('stellar.tx_hash', hash);
 
-      let getResult = await server.getTransaction(hash);
-      while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-        await new Promise((r) => setTimeout(r, 1000));
-        getResult = await server.getTransaction(hash);
-      }
-
-      if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+      if (!confirmation.success) {
         // Inspect the result XDR for contract-level error codes.
-        // Cast through unknown because GetFailedTransactionResponse and
-        // GetSuccessfulTransactionResponse share no overlapping status type.
-        const resultMeta = (getResult as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
+        const resultMeta =
+          (confirmation.result as unknown as { resultMetaXdr?: string } | undefined)
+            ?.resultMetaXdr ?? '';
         const code = extractContractErrorCode(resultMeta);
         if (code === 13) {
           throw new ValidatorActionError('Validator is not registered on-chain', 'NOT_REGISTERED');
@@ -470,21 +430,11 @@ export async function pauseContractOnChain(adminWallet: string): Promise<Contrac
       const preparedTx = rpc.assembleTransaction(tx, simResult).build();
       preparedTx.sign(keypair);
 
-      const sendResult = await sendTransactionWithCorrelation(preparedTx);
-      if (sendResult.status === 'ERROR') {
-        throw new ContractActionError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
-      }
-
-      const hash = sendResult.hash;
+      const confirmation = await submitAndConfirm(preparedTx);
+      const hash = confirmation.hash;
       span.setAttribute('stellar.tx_hash', hash);
 
-      let getResult = await server.getTransaction(hash);
-      while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-        await new Promise((r) => setTimeout(r, 1000));
-        getResult = await server.getTransaction(hash);
-      }
-
-      if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+      if (!confirmation.success) {
         throw new ContractActionError('Transaction failed on-chain', 'NETWORK_ERROR');
       }
 
@@ -555,22 +505,14 @@ export async function revokeValidatorOnChain(
       const preparedTx = rpc.assembleTransaction(tx, simResult).build();
       preparedTx.sign(keypair);
 
-      const sendResult = await sendTransactionWithCorrelation(preparedTx);
-      if (sendResult.status === 'ERROR') {
-        throw new ValidatorActionError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
-      }
-
-      const hash = sendResult.hash;
+      const confirmation = await submitAndConfirm(preparedTx);
+      const hash = confirmation.hash;
       span.setAttribute('stellar.tx_hash', hash);
 
-      let getResult = await server.getTransaction(hash);
-      while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-        await new Promise((r) => setTimeout(r, 1000));
-        getResult = await server.getTransaction(hash);
-      }
-
-      if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
-        const resultMeta = (getResult as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
+      if (!confirmation.success) {
+        const resultMeta =
+          (confirmation.result as unknown as { resultMetaXdr?: string } | undefined)
+            ?.resultMetaXdr ?? '';
         if (extractContractErrorCode(resultMeta) === 14 || /already.?revoked/i.test(resultMeta)) {
           throw new ValidatorActionError(
             'Validator is already revoked on-chain',
@@ -645,20 +587,9 @@ export async function changeContractRole(
   }
   const prepared = rpc.assembleTransaction(tx, simulation).build();
   prepared.sign(keypair);
-  const sent = await sendTransactionWithCorrelation(prepared);
-  if (sent.status === 'ERROR')
-    throw new ContractActionError('Role change submission failed', 'NETWORK_ERROR');
-  // Bound confirmation polling; returning an unconfirmed hash would misrepresent success.
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const result = await server.getTransaction(sent.hash);
-    if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) return { transactionId: sent.hash };
-    if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
-      throw new ContractActionError('Role change failed on-chain', 'NETWORK_ERROR');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+  const confirmation = await submitAndConfirm(prepared);
+  if (!confirmation.success) {
+    throw new ContractActionError('Role change failed on-chain', 'NETWORK_ERROR');
   }
-  throw new ContractActionError(
-    `Role change confirmation timed out: ${sent.hash}`,
-    'NETWORK_ERROR',
-  );
+  return { transactionId: confirmation.hash };
 }

@@ -21,6 +21,7 @@ import { processEventBatches, type BatchProcessorProgress } from './eventBatchPr
 import { getIndexedContractIds } from './indexer';
 import { logAuditEvent } from './audit';
 import { logger } from '../utils/logger';
+import { rebuildTokenProjections } from './tokenProjection';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -136,6 +137,23 @@ export async function runReplay(
     onProgress,
     contractIds: getIndexedContractIds(),
   });
+
+  // Token events (token_issued / token_bought / token_fee_distributed) are
+  // applied to the projection tables inside the same idempotent apply path as
+  // the main indexer. After a targeted replay we rebuild the token projections
+  // from the event log so that any previously parked `unknown_type` token
+  // events (now recognised) are reflected in the read APIs, and so that the
+  // projections stay consistent even if a replay range overlapped already
+  // applied events.
+  if (!result.error) {
+    try {
+      await rebuildTokenProjections();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error(`[replay] token projection rebuild failed: ${message}`);
+      result.error = `Token projection rebuild failed: ${message}`;
+    }
+  }
 
   const completedAt = new Date().toISOString();
 

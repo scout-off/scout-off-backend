@@ -17,6 +17,7 @@ import {
   resetPlayerTokenRegistry,
   seedPlayerTokenSupply,
 } from '../db';
+import { getPlayerTokenProjection } from '../services/indexer/tokenProjection';
 
 /** Seed a player's token supply (used by integration tests). */
 export async function _stubSeedTokens(playerId: string, supply: number): Promise<void> {
@@ -64,6 +65,15 @@ export async function getPlayerTokenHolders(
 
   const { playerId } = req.params as { playerId: string };
   try {
+    // Prefer the on-chain projection tables populated by the indexer. When the
+    // projection has no rows for this player (e.g. before a reindex) fall back
+    // to the legacy DB-backed inventory so existing behaviour is preserved.
+    const projection = await getPlayerTokenProjection(playerId);
+    if (projection) {
+      res.json({ success: true, data: { playerId, ...projection } });
+      return;
+    }
+
     const inventory = await getPlayerTokenInventory(playerId);
     if (!inventory) {
       res

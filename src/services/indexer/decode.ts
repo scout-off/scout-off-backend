@@ -57,6 +57,7 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     player_rg: 'player_registered',
     tok_iss: 'token_issued',
     tok_buy: 'token_bought',
+    fee_dist: 'token_fee_distributed',
     fee_upd: 'platform_fee_updated',
   };
   let type = typeAliases[rawType] ?? rawType;
@@ -119,11 +120,39 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     if (tuple.length >= 1) payload.connection_type = nativeText(tuple[0]);
   } else if (rawType === 'fee_upd' && tuple.length >= 1) {
     payload.new_bps = tuple[0];
-  } else if (rawType === 'tok_iss' && tuple.length >= 1) {
-    payload.total_supply = tuple[0];
-  } else if (rawType === 'tok_buy' && tuple.length >= 2) {
-    payload.buyer = nativeText(tuple[0]);
-    payload.amount = tuple[1];
+  } else if (rawType === 'tok_iss') {
+    // player_token emits: topics = [tok_iss, player_id], data = (total_supply)
+    // (a legacy shape also carried the player id as data[0]; tolerate both).
+    if (tuple.length >= 2) {
+      payload.player_id = nativeText(tuple[0]);
+      payload.total_supply = tuple[1];
+    } else if (tuple.length >= 1) {
+      payload.total_supply = tuple[0];
+    }
+  } else if (rawType === 'tok_buy') {
+    // player_token emits: topics = [tok_buy, player_id], data = (buyer, amount)
+    // (a legacy shape also carried the player id as data[0]; tolerate both).
+    if (tuple.length >= 3) {
+      payload.player_id = nativeText(tuple[0]);
+      payload.buyer = nativeText(tuple[1]);
+      payload.amount = tuple[2];
+    } else if (tuple.length >= 2) {
+      payload.buyer = nativeText(tuple[0]);
+      payload.amount = tuple[1];
+    }
+  } else if (rawType === 'fee_dist') {
+    // player_token emits: topics = [fee_dist, player_id], data = (holder, amount)
+    // (a legacy shape also carried the player id as data[0]; tolerate both).
+    if (tuple.length >= 3) {
+      payload.player_id = nativeText(tuple[0]);
+      payload.holder = nativeText(tuple[1]);
+      payload.amount = tuple[2];
+    } else if (tuple.length >= 2) {
+      payload.holder = nativeText(tuple[0]);
+      payload.amount = tuple[1];
+    } else if (tuple.length === 1) {
+      payload.amount = tuple[0];
+    }
   } else if (type === 'milestone_submitted' && tuple.length >= 3) {
     payload.milestone_id = nativeText(tuple[0]);
     payload.milestone_type = nativeText(tuple[1]);
@@ -136,7 +165,9 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
   }
 
   const playerTopicIndex =
-    rawType.startsWith('tok_') || ['token_issued', 'token_bought'].includes(type)
+    rawType.startsWith('tok_') ||
+    rawType === 'fee_dist' ||
+    ['token_issued', 'token_bought', 'token_fee_distributed'].includes(type)
       ? 1
       : [
             'milestone_submitted',
@@ -159,6 +190,23 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
   if (onChainPlayerId) {
     payload.on_chain_player_id = onChainPlayerId;
     payload.player_id = onChainPlayerId;
+  }
+
+  // Token events: normalise numeric fields to strings so projections can store
+  // them consistently regardless of whether they arrived as bigint/number.
+  if (['token_issued', 'token_bought', 'token_fee_distributed'].includes(type)) {
+    if (payload.total_supply !== undefined && payload.total_supply !== null) {
+      payload.total_supply = nativeText(payload.total_supply);
+    }
+    if (payload.amount !== undefined && payload.amount !== null) {
+      payload.amount = nativeText(payload.amount);
+    }
+    if (payload.buyer !== undefined && payload.buyer !== null) {
+      payload.buyer = nativeText(payload.buyer);
+    }
+    if (payload.holder !== undefined && payload.holder !== null) {
+      payload.holder = nativeText(payload.holder);
+    }
   }
 
   return { type, payload };

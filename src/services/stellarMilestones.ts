@@ -14,6 +14,7 @@ import {
   isPlayerNotFoundError,
   resolveOnChainPlayerId,
   server,
+  submitAndConfirm,
 } from './stellarCore';
 
 const tracer = trace.getTracer('scout-off-backend');

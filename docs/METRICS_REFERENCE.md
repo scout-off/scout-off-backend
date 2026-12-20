@@ -92,6 +92,28 @@ This document lists all Prometheus metrics exported by the ScoutOff backend at t
 - **Buckets**: 0.01, 0.05, 0.1, 0.5, 1, 5 (seconds)
 - **Description**: Soroban RPC operation latency in seconds
 
+### `soroban_submission_outcomes_total`
+
+- **Type**: Counter
+- **Labels**: `outcome` (`PENDING`, `DUPLICATE`, `TRY_AGAIN_LATER`, `ERROR`, `SUCCESS`, `TIMEOUT`)
+- **Description**: Total number of `submitAndConfirm` submission outcomes, classified from the `sendTransaction` response (or the final confirmation result)
+- **Notes**: Emitted by `submitAndConfirm` in `src/services/stellarCore.ts`. A single logical submission may increment this counter more than once (e.g. `TRY_AGAIN_LATER` followed by `SUCCESS`).
+
+### `soroban_submission_retries_total`
+
+- **Type**: Counter
+- **Labels**: `reason` (`try_again_later`, `duplicate`, `insufficient_fee`, `fee_bump`, `bad_seq`, `pending_poll`)
+- **Description**: Total number of resubmission/retry attempts made by `submitAndConfirm`, by reason
+- **Notes**: `insufficient_fee` counts in-place fee bumps; `fee_bump` counts fee-bump transaction wraps; `pending_poll` counts confirmation polls after a `PENDING`/`DUPLICATE` response.
+
+### `soroban_submission_time_to_inclusion_seconds`
+
+- **Type**: Histogram
+- **Labels**: None
+- **Buckets**: 0.5, 1, 2, 5, 10, 20, 30, 60, 120 (seconds)
+- **Description**: Time from the first `sendTransaction` attempt until the transaction is confirmed on-chain
+- **Notes**: Only observed for successful inclusions; timed-out or failed submissions are not recorded.
+
 ## Webhook Metrics
 
 ### `webhook_delivery_total`
@@ -117,6 +139,13 @@ This document lists all Prometheus metrics exported by the ScoutOff backend at t
 - **Type**: Counter
 - **Labels**: None
 - **Description**: Successful dead-letter auto-retries
+
+### `scout_off_webhook_retry_after_clamped_total`
+
+- **Type**: Counter
+- **Labels**: None
+- **Description**: Number of webhook `Retry-After` values that exceeded the configured cap (`WEBHOOK_RETRY_AFTER_MAX_MS` / `config.webhook.retryMaxDelayMs`) and were clamped or deferred to the dead-letter queue
+- **Notes**: A sustained non-zero value indicates receivers are requesting long backoffs; deliveries with `Retry-After` above the cap are persisted with `not_before` and retried by `webhookDeadLetterJob` instead of sleeping in-process.
 
 ## SSE Metrics
 

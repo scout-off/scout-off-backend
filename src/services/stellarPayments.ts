@@ -7,9 +7,8 @@ import {
   contractErrorToPaymentError,
   createTxBuilder,
   isInsufficientFeeError,
-  sendTransactionWithCorrelation,
   server,
-  waitForTransactionConfirmation,
+  submitAndConfirm,
   requireOnChainPlayerId,
 } from './stellarCore';
 import { extractContractErrorCode } from '../utils/contractErrors';
@@ -74,30 +73,17 @@ export async function submitContactPayment(
         const preparedTx = rpc.assembleTransaction(tx, simResult).build();
         preparedTx.sign(keypair);
 
-        let sendResult;
-        try {
-          sendResult = await sendTransactionWithCorrelation(preparedTx);
-        } catch (err) {
-          throw new PaymentError(
-            `Submit request failed: ${(err as Error).message}`,
-            'NETWORK_ERROR',
-          );
-        }
-        if (sendResult.status === 'ERROR') {
-          const errMsg = String(sendResult.errorResult ?? '');
-          const mapped = contractErrorToPaymentError(errMsg);
-          if (mapped) throw mapped;
-          throw new PaymentError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
-        }
+        const confirmation = await submitAndConfirm(preparedTx, {
+          signer: keypair,
+          label: 'pay_to_contact',
+        });
 
-        const hash = sendResult.hash;
+        const hash = confirmation.hash;
         span.setAttribute('stellar.tx_hash', hash);
 
-        const getResult = await waitForTransactionConfirmation(hash);
-
-        if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+        if (confirmation.status === rpc.Api.GetTransactionStatus.FAILED) {
           const resultMeta =
-            (getResult as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
+            (confirmation as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
           const mapped = contractErrorToPaymentError(resultMeta);
           if (mapped) throw mapped;
           throw new PaymentError('pay_to_contact transaction failed on-chain', 'NETWORK_ERROR');
@@ -196,35 +182,19 @@ export async function logTrialOffer(
       const preparedTx = rpc.assembleTransaction(tx, simResult).build();
       preparedTx.sign(keypair);
 
-      let sendResult;
-      try {
-        sendResult = await sendTransactionWithCorrelation(preparedTx);
-      } catch (err) {
-        throw new PaymentError(`Submit request failed: ${(err as Error).message}`, 'NETWORK_ERROR');
-      }
-      if (sendResult.status === 'ERROR') {
-        throw new PaymentError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
-      }
+      const confirmation = await submitAndConfirm(preparedTx, {
+        signer: keypair,
+        label: 'log_trial_offer',
+      });
 
-      const hash = sendResult.hash;
+      const hash = confirmation.hash;
       span.setAttribute('stellar.tx_hash', hash);
 
-      let getResult;
-      try {
-        getResult = await server.getTransaction(hash);
-        while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-          await new Promise((r) => setTimeout(r, 1000));
-          getResult = await server.getTransaction(hash);
-        }
-      } catch (err) {
-        throw new PaymentError(`RPC call failed: ${(err as Error).message}`, 'NETWORK_ERROR');
-      }
-
-      if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+      if (confirmation.status === rpc.Api.GetTransactionStatus.FAILED) {
         throw new PaymentError('log_trial_offer transaction failed on-chain', 'NETWORK_ERROR');
       }
 
-      const success = getResult as rpc.Api.GetSuccessfulTransactionResponse;
+      const success = confirmation as rpc.Api.GetSuccessfulTransactionResponse;
       const playerTier = success.returnValue ? (scValToNative(success.returnValue) as number) : 3;
       span.setAttribute('stellar.player_tier', playerTier);
 
@@ -340,47 +310,24 @@ export async function purchaseSubscription(
         const preparedTx = rpc.assembleTransaction(tx, simResult).build();
         preparedTx.sign(keypair);
 
-        let sendResult;
-        try {
-          sendResult = await sendTransactionWithCorrelation(preparedTx);
-        } catch (err) {
-          throw new PaymentError(
-            `Submit request failed: ${(err as Error).message}`,
-            'NETWORK_ERROR',
-          );
-        }
-        if (sendResult.status === 'ERROR') {
-          const errMsg = String(sendResult.errorResult ?? '');
-          if (isInsufficientFeeError(errMsg)) {
-            throw new PaymentError('Insufficient funds for subscription', 'INSUFFICIENT_FUNDS');
-          }
-          throw new PaymentError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
-        }
+        const confirmation = await submitAndConfirm(preparedTx, {
+          signer: keypair,
+          label: 'subscribe',
+        });
 
-        const hash = sendResult.hash;
+        const hash = confirmation.hash;
         span.setAttribute('stellar.tx_hash', hash);
 
-        let getResult;
-        try {
-          getResult = await server.getTransaction(hash);
-          while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-            await new Promise((r) => setTimeout(r, 1000));
-            getResult = await server.getTransaction(hash);
-          }
-        } catch (err) {
-          throw new PaymentError(`RPC call failed: ${(err as Error).message}`, 'NETWORK_ERROR');
-        }
-
-        if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+        if (confirmation.status === rpc.Api.GetTransactionStatus.FAILED) {
           const resultMeta =
-            (getResult as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
+            (confirmation as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
           if (isInsufficientFeeError(resultMeta)) {
             throw new PaymentError('Insufficient funds for subscription', 'INSUFFICIENT_FUNDS');
           }
           throw new PaymentError('subscribe transaction failed on-chain', 'NETWORK_ERROR');
         }
 
-        const success = getResult as rpc.Api.GetSuccessfulTransactionResponse;
+        const success = confirmation as rpc.Api.GetSuccessfulTransactionResponse;
         if (!success.returnValue) {
           throw new PaymentError('subscribe transaction returned no expiry value', 'NETWORK_ERROR');
         }
@@ -503,49 +450,17 @@ export async function renewSubscription(
         const preparedTx = rpc.assembleTransaction(tx, simResult).build();
         preparedTx.sign(keypair);
 
-        let sendResult;
-        try {
-          sendResult = await sendTransactionWithCorrelation(preparedTx);
-        } catch (err) {
-          throw new PaymentError(
-            `Submit request failed: ${(err as Error).message}`,
-            'NETWORK_ERROR',
-          );
-        }
-        if (sendResult.status === 'ERROR') {
-          const errMsg = String(sendResult.errorResult ?? '');
-          if (isInsufficientFeeError(errMsg)) {
-            throw new PaymentError(
-              'Insufficient funds for subscription renewal',
-              'INSUFFICIENT_FUNDS',
-            );
-          }
-          if (isExpiredTrustlineError(errMsg)) {
-            throw new PaymentError(
-              'Payment token trustline is missing or expired',
-              'EXPIRED_TRUSTLINE',
-            );
-          }
-          throw new PaymentError(`Submit failed: ${sendResult.errorResult}`, 'CONTRACT_ERROR');
-        }
+        const confirmation = await submitAndConfirm(preparedTx, {
+          signer: keypair,
+          label: 'subscribe',
+        });
 
-        const hash = sendResult.hash;
+        const hash = confirmation.hash;
         span.setAttribute('stellar.tx_hash', hash);
 
-        let getResult;
-        try {
-          getResult = await server.getTransaction(hash);
-          while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-            await new Promise((r) => setTimeout(r, 1000));
-            getResult = await server.getTransaction(hash);
-          }
-        } catch (err) {
-          throw new PaymentError(`RPC call failed: ${(err as Error).message}`, 'NETWORK_ERROR');
-        }
-
-        if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+        if (confirmation.status === rpc.Api.GetTransactionStatus.FAILED) {
           const resultMeta =
-            (getResult as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
+            (confirmation as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
           if (isInsufficientFeeError(resultMeta)) {
             throw new PaymentError(
               'Insufficient funds for subscription renewal',
@@ -561,7 +476,7 @@ export async function renewSubscription(
           throw new PaymentError('subscribe transaction failed on-chain', 'CONTRACT_ERROR');
         }
 
-        const success = getResult as rpc.Api.GetSuccessfulTransactionResponse;
+        const success = confirmation as rpc.Api.GetSuccessfulTransactionResponse;
         // Check the *decoded* value, not just whether returnValue is present: a
         // contract function returning unit (no expiry) still yields a truthy
         // ScVal wrapping scvVoid, which scValToNative() decodes to `null` rather
@@ -682,25 +597,20 @@ export async function cancelSubscriptionOnChain(
       const preparedTx = rpc.assembleTransaction(tx, simResult).build();
       preparedTx.sign(keypair);
 
-      const sendResult = await sendTransactionWithCorrelation(preparedTx);
-      if (sendResult.status === 'ERROR') {
-        throw new PaymentError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
-      }
+      const confirmation = await submitAndConfirm(preparedTx, {
+        signer: keypair,
+        label: 'cancel_subscription',
+      });
 
-      const hash = sendResult.hash;
+      const hash = confirmation.hash;
       span.setAttribute('stellar.tx_hash', hash);
 
-      let getResult = await server.getTransaction(hash);
-      while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-        await new Promise((r) => setTimeout(r, 1000));
-        getResult = await server.getTransaction(hash);
-      }
-
-      if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+      if (confirmation.status === rpc.Api.GetTransactionStatus.FAILED) {
         // Inspect the result XDR for contract-level error codes.
         // Cast through unknown because GetFailedTransactionResponse and
         // GetSuccessfulTransactionResponse share no overlapping status type.
-        const resultMeta = (getResult as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
+        const resultMeta =
+          (confirmation as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';
         const code = extractContractErrorCode(resultMeta);
         if (code === 8 || /not.?subscribed/i.test(resultMeta)) {
           throw new SubscriptionError(

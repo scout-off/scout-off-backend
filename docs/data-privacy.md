@@ -121,13 +121,50 @@ action only. For admin-initiated deactivation (without full PII scrub), use
 
 Retention is opt-in (`RETENTION_ENABLED=false` by default). Once enabled, the
 default policies keep detailed profile views for 180 days, webhook attempts for
-30 days, security events and unclaimed dead letters for 90 days, and indexed
-events and live audit records for 365 days. Expired idempotency responses and
-completed/failed data-export jobs are removed at their existing `expires_at`
-deadline (no extra retention days). Pending exports, claimed dead letters,
-rows with null timestamps, and role events used to derive live role membership
-are preserved. `RETENTION_POLICIES` replaces the whole policy list; see the
-runbook for its JSON format and the bounded scheduler settings.
+30 days, security events and unclaimed dead letters for 90 days, and live audit
+records for 365 days. Expired idempotency responses and completed/failed
+data-export jobs are removed at their existing `expires_at` deadline (no extra
+retention days). Pending exports, claimed dead letters, and rows with null
+timestamps are preserved. `RETENTION_POLICIES` replaces the whole policy list;
+see the runbook for its JSON format and the bounded scheduler settings.
+
+### Event retention (#2026)
+
+The `events` table is the only durable copy of chain history (Soroban RPC keeps
+only a short window), so it is **not** deleted by the default policies. Event
+types are classified as either authoritative or non-authoritative:
+
+- **Authoritative** types (`player_registered`, `milestone_*`, `role_*`,
+  `scout_subscribed`, and any other type that feeds a projection, statistic or
+  rebuild path) are never deleted. If a policy targets them, they are archived
+  with `archive-with-checkpoint` — the same mechanism used for `audit_log`:
+  compressed NDJSON written to durable storage first, then an HMAC-SHA256
+  checkpoint binding the archive digest, row range and boundary hash, and only
+  then the rows are removed. Archived events can be re-imported by the
+  `scripts/import-event-archive.ts` script and verified against the checkpoint.
+- **Non-authoritative** (purely informational) types may be deleted outright
+  once they are older than the policy window.
+
+Derived state is persisted rather than computed from `events` at query time:
+`contract_role_memberships` is now a table maintained by the indexer (with a
+rebuild path from archived and live events), so role grants older than the
+retention window survive retention. Admin/validator statistics and
+recommendations read the persisted projections.
+
+Startup config validation rejects any `RETENTION_POLICIES` entry that would
+delete authoritative event types, with an explicit error naming the offending
+types. Operators who accept the loss of rebuildability can override this by
+setting `RETENTION_ALLOW_EVENT_DELETE=true`; doing so is recorded in the audit
+log. `GET /api/admin/retention/dry-run` reports, per policy, how many rows would
+be deleted versus archived and lists the authoritative event types affected, so
+the impact can be reviewed before enabling retention.
+
+Archived event history and its checkpoints have no automatic deletion policy:
+retain them together with the signing key for as long as the live projections
+or rebuild paths depend on them. Event payloads may still contain PII that was
+redacted in place (see the table above); treat archives as personal data under
+the same lawful basis and handle erasure requests against archives through the
+organization's approved process rather than editing an archive in place.
 
 Old profile views become daily counts per player and viewer in
 `profile_view_daily`. This preserves both lifetime views and exact unique

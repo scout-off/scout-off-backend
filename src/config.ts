@@ -850,6 +850,23 @@ const config = {
       5000,
       { min: 1, max: 3600000, integer: true },
     ),
+    /**
+     * Upper bound (ms) on a receiver-supplied `Retry-After` header (#2040).
+     * A receiver can otherwise stall a delivery in-process for up to ~24 days.
+     * When a receiver asks for a longer delay than this, in-process retries
+     * stop and the delivery is dead-lettered with a `not_before` timestamp so
+     * the DLQ job retries it later instead of holding a sleeping promise.
+     * Defaults to `retryMaxDelayMs` when unset.
+     */
+    retryAfterMaxMs: (() => {
+      const raw = process.env.WEBHOOK_RETRY_AFTER_MAX_MS;
+      if (raw === undefined || raw.trim() === '') return undefined as number | undefined;
+      return parseNumericEnv('WEBHOOK_RETRY_AFTER_MAX_MS', raw, 5000, {
+        min: 1,
+        max: 3600000,
+        integer: true,
+      });
+    })(),
     /** Max concurrent indexer webhook deliveries per process (WEBHOOK_DISPATCH_CONCURRENCY). */
     dispatchConcurrency: parseNumericEnv(
       'WEBHOOK_DISPATCH_CONCURRENCY',
@@ -1101,6 +1118,67 @@ const config = {
     15000,
     { min: 1, integer: true },
   ),
+
+  // ── Soroban transaction submission (#2024) ────────────────────────────────
+  // Controls how `submitAndConfirm()` (src/services/stellarCore.ts) handles
+  // TRY_AGAIN_LATER, DUPLICATE and fee surges when submitting transactions.
+  sorobanSubmission: {
+    /** Maximum inclusion fee (stroops) the routine will bump up to. */
+    maxInclusionFeeStroops: parseNumericEnv(
+      'SOROBAN_MAX_INCLUSION_FEE_STROOPS',
+      process.env.SOROBAN_MAX_INCLUSION_FEE_STROOPS,
+      1_000_000,
+      { min: 1, integer: true },
+    ),
+    /** Maximum number of resubmissions (TRY_AGAIN_LATER / fee bumps) per transaction. */
+    maxResubmissions: parseNumericEnv(
+      'SOROBAN_MAX_RESUBMISSIONS',
+      process.env.SOROBAN_MAX_RESUBMISSIONS,
+      5,
+      { min: 0, max: 50, integer: true },
+    ),
+    /** Base delay (ms) for exponential backoff between resubmissions. */
+    backoffBaseMs: parseNumericEnv(
+      'SOROBAN_RESUBMIT_BACKOFF_BASE_MS',
+      process.env.SOROBAN_RESUBMIT_BACKOFF_BASE_MS,
+      500,
+      { min: 1, max: 60000, integer: true },
+    ),
+    /** Cap (ms) for a single backoff delay between resubmissions. */
+    backoffCapMs: parseNumericEnv(
+      'SOROBAN_RESUBMIT_BACKOFF_CAP_MS',
+      process.env.SOROBAN_RESUBMIT_BACKOFF_CAP_MS,
+      10_000,
+      { min: 1, max: 600000, integer: true },
+    ),
+    /** Base delay (ms) for the exponential confirmation poll backoff. */
+    pollBackoffBaseMs: parseNumericEnv(
+      'SOROBAN_POLL_BACKOFF_BASE_MS',
+      process.env.SOROBAN_POLL_BACKOFF_BASE_MS,
+      1_000,
+      { min: 1, max: 60000, integer: true },
+    ),
+    /** Cap (ms) for a single confirmation poll delay. */
+    pollBackoffCapMs: parseNumericEnv(
+      'SOROBAN_POLL_BACKOFF_CAP_MS',
+      process.env.SOROBAN_POLL_BACKOFF_CAP_MS,
+      10_000,
+      { min: 1, max: 600000, integer: true },
+    ),
+    /**
+     * Platform fee-bump account secret (optional). When set, transactions that
+     * fail with `txInsufficientFee` may be wrapped in a fee-bump transaction
+     * signed by this account instead of rebuilding the inner transaction.
+     */
+    feeBumpSecret: readSecret('SOROBAN_FEE_BUMP_SECRET') ?? '',
+    /** Maximum fee (stroops) the fee-bump account will pay for a wrapped transaction. */
+    feeBumpMaxFeeStroops: parseNumericEnv(
+      'SOROBAN_FEE_BUMP_MAX_FEE_STROOPS',
+      process.env.SOROBAN_FEE_BUMP_MAX_FEE_STROOPS,
+      2_000_000,
+      { min: 1, integer: true },
+    ),
+  },
   requestLog: {
     skipPaths: (
       process.env.LOG_SKIP_PATHS ?? '/health,/health/liveness,/health/readiness,/ready,/metrics'
@@ -1805,10 +1883,31 @@ const config = {
     if (enabledRaw === 'true' && policies.some((p) => p.table === 'audit_log') && !checkpointKey) {
       throw new Error('Audit retention requires RETENTION_CHECKPOINT_KEY');
     }
+    // #2026: the `events` table is the only durable copy of chain history and
+    // several features derive state from it (e.g. contract_role_memberships).
+    // Deleting authoritative event types is refused unless explicitly allowed.
+    const allowEventDeleteRaw = process.env.RETENTION_ALLOW_EVENT_DELETE ?? 'false';
+    if (!['true', 'false'].includes(allowEventDeleteRaw))
+      throw new Error('RETENTION_ALLOW_EVENT_DELETE must be true or false');
+    const allowEventDelete = allowEventDeleteRaw === 'true';
+    if (enabledRaw === 'true' && !allowEventDelete) {
+      const unsafeEventPolicy = policies.find(
+        (p) => p.table === 'events' && p.strategy === 'delete',
+      );
+      if (unsafeEventPolicy) {
+        throw new Error(
+          'Unsafe retention policy: deleting from the "events" table removes authoritative ' +
+            'chain history that derived state (e.g. contract_role_memberships) depends on. ' +
+            'Use strategy "archive-with-checkpoint" for events, or set ' +
+            'RETENTION_ALLOW_EVENT_DELETE=true to explicitly accept the data loss.',
+        );
+      }
+    }
     return {
       enabled: enabledRaw === 'true',
       policies,
       checkpointKey,
+      allowEventDelete,
       batchSize: parseNumericEnv('RETENTION_BATCH_SIZE', process.env.RETENTION_BATCH_SIZE, 1000, {
         min: 1,
         max: 1000,
@@ -1962,6 +2061,20 @@ if (config.webhook.retryMaxDelayMs < config.webhook.retryBaseDelayMs) {
   throw new Error(
     `Invalid webhook retry config: WEBHOOK_RETRY_MAX_DELAY_MS (${config.webhook.retryMaxDelayMs}) ` +
       `must be greater than or equal to WEBHOOK_RETRY_BASE_DELAY_MS (${config.webhook.retryBaseDelayMs}).`,
+  );
+}
+
+// Validate Soroban submission backoff config (#2024): caps must not be below bases.
+if (config.sorobanSubmission.backoffCapMs < config.sorobanSubmission.backoffBaseMs) {
+  throw new Error(
+    `Invalid Soroban submission config: SOROBAN_RESUBMIT_BACKOFF_CAP_MS (${config.sorobanSubmission.backoffCapMs}) ` +
+      `must be greater than or equal to SOROBAN_RESUBMIT_BACKOFF_BASE_MS (${config.sorobanSubmission.backoffBaseMs}).`,
+  );
+}
+if (config.sorobanSubmission.pollBackoffCapMs < config.sorobanSubmission.pollBackoffBaseMs) {
+  throw new Error(
+    `Invalid Soroban submission config: SOROBAN_POLL_BACKOFF_CAP_MS (${config.sorobanSubmission.pollBackoffCapMs}) ` +
+      `must be greater than or equal to SOROBAN_POLL_BACKOFF_BASE_MS (${config.sorobanSubmission.pollBackoffBaseMs}).`,
   );
 }
 

@@ -55,6 +55,7 @@ import {
 import { fetchIndexerEvents } from './fetch';
 import { broadcastIndexedEvent, dispatchIndexerWebhooks, type WebhookEvent } from './dispatch';
 import { setIndexerLedgerLag, markIndexerSuccess, incrementIndexerPollFailures } from './state';
+import { applyTokenEventProjection } from './tokenProjection';
 
 const tracer = trace.getTracer('scout-off-backend');
 
@@ -424,6 +425,24 @@ export async function indexEvents(): Promise<void> {
                 cache.invalidatePlayerCache(playerId);
               }
               webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
+            } else if (
+              type === 'token_issued' ||
+              type === 'token_bought' ||
+              type === 'token_fee_distributed'
+            ) {
+              // Token events are projected into the off-chain token tables
+              // (player_token_supply / player_token_holdings /
+              // player_token_payouts). The projection is idempotent and keyed
+              // on the event identity, so re-applying a replayed event is safe.
+              await applyTokenEventProjection({
+                type,
+                payload,
+                ledger: event.ledger,
+                txHash: event.txHash,
+                eventIndex: event.eventIndex,
+                contractId: event.contractId,
+              });
+              webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
             }
           },
           span,
@@ -645,6 +664,21 @@ export async function replayUnprocessedEvent(
       await updatePlayerProgress(playerId, tierForApprovedMilestones(approvedMilestoneCount));
       getCache().invalidatePlayerCache(playerId);
     }
+  } else if (
+    type === 'token_issued' ||
+    type === 'token_bought' ||
+    type === 'token_fee_distributed'
+  ) {
+    // Replayed token events (previously parked as unknown_type) go through the
+    // same idempotent projection as the live path.
+    await applyTokenEventProjection({
+      type,
+      payload,
+      ledger: row.ledger ?? 0,
+      txHash: row.tx_hash,
+      eventIndex: row.event_index,
+      contractId: row.contract_id ?? '',
+    });
   }
 
   // Only clear the unprocessed row once the event has been applied.

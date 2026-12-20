@@ -13,7 +13,7 @@ import {
   createTxBuilder,
   isContractPausedError,
   isInsufficientFeeError,
-  sendTransactionWithCorrelation,
+  submitAndConfirm,
   server,
 } from './stellarCore';
 
@@ -160,17 +160,14 @@ export async function withdrawFees(
       const preparedTx = rpc.assembleTransaction(tx, simResult).build();
       preparedTx.sign(keypair);
 
-      let sendResult;
+      let getResult;
       try {
-        sendResult = await sendTransactionWithCorrelation(preparedTx);
+        getResult = await submitAndConfirm(preparedTx, {
+          signer: keypair,
+          operation: 'withdraw_fees',
+        });
       } catch (err) {
-        throw new FeeWithdrawalError(
-          `Submit request failed: ${(err as Error).message}`,
-          'NETWORK_ERROR',
-        );
-      }
-      if (sendResult.status === 'ERROR') {
-        const errMsg = String(sendResult.errorResult ?? '');
+        const errMsg = (err as Error).message ?? '';
         if (isContractPausedError(errMsg)) {
           throw new FeeWithdrawalError(
             'Contract is paused; withdrawal not available',
@@ -183,22 +180,11 @@ export async function withdrawFees(
             'INSUFFICIENT_FEES',
           );
         }
-        throw new FeeWithdrawalError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
+        throw new FeeWithdrawalError(`Submit failed: ${errMsg}`, 'NETWORK_ERROR');
       }
 
-      const hash = sendResult.hash;
+      const hash = getResult.hash;
       span.setAttribute('stellar.tx_hash', hash);
-
-      let getResult;
-      try {
-        getResult = await server.getTransaction(hash);
-        while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-          await new Promise((r) => setTimeout(r, 1000));
-          getResult = await server.getTransaction(hash);
-        }
-      } catch (err) {
-        throw new FeeWithdrawalError(`RPC call failed: ${(err as Error).message}`, 'NETWORK_ERROR');
-      }
 
       if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
         const resultMeta = (getResult as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';

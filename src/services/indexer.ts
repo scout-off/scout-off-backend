@@ -38,6 +38,7 @@ export const normalizeEventId = applyMod.normalizeEventId;
 export const __indexerHooks = applyMod.__indexerHooks;
 export const indexEvents = applyMod.indexEvents;
 export const replayUnprocessedEvent = applyMod.replayUnprocessedEvent;
+export const rebuildTokenProjections = applyMod.rebuildTokenProjections;
 
 // ─── registry ─────────────────────────────────────────────────────────────────
 export const insertTrialOffer = registry.insertTrialOffer;

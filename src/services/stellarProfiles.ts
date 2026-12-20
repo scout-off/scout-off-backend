@@ -5,7 +5,7 @@ import {
   PaymentError,
   createTxBuilder,
   isPlayerNotFoundError,
-  sendTransactionWithCorrelation,
+  submitAndConfirm,
   server,
   requireOnChainPlayerId,
 } from './stellarCore';
@@ -87,29 +87,11 @@ export async function updateProfile(
       const preparedTx = rpc.assembleTransaction(tx, simResult).build();
       preparedTx.sign(keypair);
 
-      let sendResult;
-      try {
-        sendResult = await sendTransactionWithCorrelation(preparedTx);
-      } catch (err) {
-        throw new PaymentError(`Submit request failed: ${(err as Error).message}`, 'NETWORK_ERROR');
-      }
-      if (sendResult.status === 'ERROR') {
-        throw new PaymentError(`Submit failed: ${sendResult.errorResult}`, 'NETWORK_ERROR');
-      }
-
-      const hash = sendResult.hash;
+      const { hash, result: getResult } = await submitAndConfirm(preparedTx, {
+        signer: keypair,
+        operationName: 'update_profile',
+      });
       span.setAttribute('stellar.tx_hash', hash);
-
-      let getResult;
-      try {
-        getResult = await server.getTransaction(hash);
-        while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-          await new Promise((r) => setTimeout(r, 1000));
-          getResult = await server.getTransaction(hash);
-        }
-      } catch (err) {
-        throw new PaymentError(`RPC call failed: ${(err as Error).message}`, 'NETWORK_ERROR');
-      }
 
       if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
         const resultMeta = (getResult as unknown as { resultMetaXdr?: string }).resultMetaXdr ?? '';

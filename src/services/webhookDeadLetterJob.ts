@@ -69,6 +69,20 @@ export function generateWorkerId(): string {
 let _currentWorkerId: string | null = null;
 
 /**
+ * Returns true when a dead-letter row is eligible to be retried with respect
+ * to its persisted `not_before` timestamp (#2040).  Rows without a
+ * `not_before` value (or with an unparseable one) are treated as immediately
+ * eligible so legacy rows keep their existing behaviour.
+ */
+function isNotBeforeReached(row: WebhookDeadLetter, nowMs: number): boolean {
+  const notBefore = (row as WebhookDeadLetter & { not_before?: string | null }).not_before;
+  if (!notBefore) return true;
+  const ts = Date.parse(notBefore);
+  if (Number.isNaN(ts)) return true;
+  return ts <= nowMs;
+}
+
+/**
  * Run one iteration of the dead-letter retry sweep.
  * Returns the number of rows successfully re-delivered.
  */
@@ -86,12 +100,16 @@ export async function runDeadLetterRetryJob(): Promise<number> {
   // Fetch a generous page (up to 200) and filter in-process so we don't need
   // a custom SQL query.  The queue is expected to stay small; if it grows very
   // large the overflow alert above fires long before we'd need batching here.
+  const now = Date.now();
   const rows = listWebhookDeadLetters(200, 0);
-  const cutoff = new Date(Date.now() - MIN_AGE_BEFORE_RETRY_MS).toISOString();
+  const cutoff = new Date(now - MIN_AGE_BEFORE_RETRY_MS).toISOString();
 
   const eligible = rows.filter(
     (r: WebhookDeadLetter) =>
-      r.status === 'pending' && r.attempts < MAX_AUTO_RETRIES && r.created_at <= cutoff,
+      r.status === 'pending' &&
+      r.attempts < MAX_AUTO_RETRIES &&
+      r.created_at <= cutoff &&
+      isNotBeforeReached(r, now),
   );
 
   if (eligible.length === 0) {
@@ -115,10 +133,14 @@ export async function runDeadLetterRetryJob(): Promise<number> {
   }
 
   // Re-fetch eligible rows after stale-lock recovery.
+  const refreshedNow = Date.now();
   const refreshedRows = listWebhookDeadLetters(200, 0);
   const refreshedEligible = refreshedRows.filter(
     (r: WebhookDeadLetter) =>
-      r.status === 'pending' && r.attempts < MAX_AUTO_RETRIES && r.created_at <= cutoff,
+      r.status === 'pending' &&
+      r.attempts < MAX_AUTO_RETRIES &&
+      r.created_at <= cutoff &&
+      isNotBeforeReached(r, refreshedNow),
   );
 
   // ── Process each eligible row with atomic claim ──────────────────────────────

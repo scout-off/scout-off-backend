@@ -2,6 +2,8 @@ import {
   rpc,
   Contract,
   TransactionBuilder,
+  Transaction,
+  FeeBumpTransaction,
   BASE_FEE,
   Keypair,
   Account,
@@ -16,6 +18,7 @@ import { getRequestSignal } from '../utils/requestContext';
 
 import { RetryingCircuitBreaker } from '../utils/circuitBreaker';
 import { getPlayerById } from '../db';
+import { txSubmissionMetrics } from '../utils/metrics';
 
 const tracer = trace.getTracer('scout-off-backend');
 
@@ -184,23 +187,37 @@ export function contractErrorToPaymentError(message: string): PaymentError | nul
 
 /**
  * Poll `getTransaction(hash)` until the transaction reaches a final status
- * (SUCCESS or FAILED), bounded by `config.txConfirmationTimeoutMs`.
+ * (SUCCESS or FAILED), bounded by `config.txConfirmationTimeoutMs` and the
+ * transaction's own time bounds (when supplied).
+ *
+ * Polling uses exponential backoff (base/cap from config) instead of a fixed
+ * interval so congested networks are not hammered while still confirming
+ * quickly in the common case.
  *
  * A transaction that is still NOT_FOUND when the deadline passes is reported
  * as a PaymentError NETWORK_ERROR — a submitted-but-unconfirmed transaction
  * must never be treated as a completed unlock by the caller.
  */
-const TX_CONFIRMATION_POLL_INTERVAL_MS = 1_000;
-
 export async function waitForTransactionConfirmation(
   hash: string,
+  options: { deadlineMs?: number } = {},
 ): Promise<rpc.Api.GetTransactionResponse> {
-  const deadline = Date.now() + config.txConfirmationTimeoutMs;
+  const deadline = Math.min(
+    Date.now() + config.txConfirmationTimeoutMs,
+    options.deadlineMs ?? Number.POSITIVE_INFINITY,
+  );
+  const baseDelay = config.txSubmission.backoffBaseMs;
+  const capDelay = config.txSubmission.backoffCapMs;
+  let attempt = 0;
   let getResult;
   try {
     getResult = await server.getTransaction(hash);
     while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, TX_CONFIRMATION_POLL_INTERVAL_MS));
+      const delay = Math.min(capDelay, baseDelay * 2 ** attempt);
+      attempt += 1;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((r) => setTimeout(r, Math.min(delay, remaining)));
       getResult = await server.getTransaction(hash);
     }
   } catch (err) {
@@ -212,6 +229,261 @@ export async function waitForTransactionConfirmation(
   }
 
   return getResult;
+}
+
+export type SubmitOutcome =
+  | 'PENDING'
+  | 'DUPLICATE'
+  | 'TRY_AGAIN_LATER'
+  | 'ERROR'
+  | 'CONFIRMED'
+  | 'FAILED'
+  | 'TIMEOUT';
+
+export type SubmitRetryReason =
+  | 'try_again_later'
+  | 'duplicate'
+  | 'insufficient_fee'
+  | 'bad_seq'
+  | 'poll';
+
+export interface SubmitAndConfirmOptions {
+  /**
+   * Rebuilds the transaction with a higher inclusion fee (in stroops per
+   * operation) when the network rejects it with `txInsufficientFee`. The
+   * returned transaction must be signed by the same signer(s) as the original.
+   * When omitted, fee-bumping falls back to the platform fee account.
+   */
+  rebuildWithFee?: (feePerOperation: number) => Promise<Transaction>;
+  /**
+   * Refreshes the transaction's sequence number when the network rejects it
+   * with `txBadSeq` (coordination with #654). When omitted, `txBadSeq` fails
+   * fast.
+   */
+  refreshSequence?: () => Promise<Transaction>;
+  /** Overrides the confirmation timeout (ms) for this submission. */
+  timeoutMs?: number;
+}
+
+function txTimeBoundsDeadline(tx: Transaction | FeeBumpTransaction): number | undefined {
+  const inner = tx instanceof FeeBumpTransaction ? tx.innerTransaction : tx;
+  const maxTime = inner.timeBounds?.maxTime;
+  if (!maxTime) return undefined;
+  const parsed = Number(maxTime);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  return parsed * 1000;
+}
+
+function decodeErrorResult(sendResult: rpc.Api.SendTransactionResponse): string {
+  const errorResult = (sendResult as { errorResult?: { toXDR?: (fmt?: string) => string } })
+    .errorResult;
+  if (!errorResult) return '';
+  try {
+    const xdr = errorResult.toXDR?.('base64') ?? '';
+    // TransactionResult codes are surfaced as their XDR name where possible.
+    const resultCode = (errorResult as { result?: { switch?: () => unknown } }).result?.switch?.();
+    return `${String(resultCode ?? '')} ${xdr}`.trim();
+  } catch {
+    return '';
+  }
+}
+
+function isInsufficientFeeResult(sendResult: rpc.Api.SendTransactionResponse): boolean {
+  const decoded = decodeErrorResult(sendResult);
+  return /txInsufficientFee|InsufficientFee/i.test(decoded);
+}
+
+function isBadSeqResult(sendResult: rpc.Api.SendTransactionResponse): boolean {
+  const decoded = decodeErrorResult(sendResult);
+  return /txBadSeq|BadSeq/i.test(decoded);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Single, robust submission routine for every Soroban contract write.
+ *
+ * Classifies each `sendTransaction` outcome:
+ *  - PENDING          → poll `getTransaction` with exponential backoff
+ *  - DUPLICATE        → treat as pending for the same hash (idempotent)
+ *  - TRY_AGAIN_LATER  → resubmit the *same signed envelope* with bounded backoff
+ *                       until its time bounds expire
+ *  - ERROR            → decode `errorResult`; on `txInsufficientFee` rebuild with
+ *                       a higher inclusion fee (bounded by config) or wrap in a
+ *                       fee-bump transaction signed by the platform fee account;
+ *                       on `txBadSeq` refresh the sequence when a refresher is
+ *                       supplied, otherwise fail fast.
+ *
+ * A resubmitted transaction always reuses the same signed envelope/hash, so it
+ * can never be applied twice. Final failures surface as PaymentError so
+ * `errorHandler` keeps mapping them.
+ */
+export async function submitAndConfirm(
+  preparedTx: Transaction,
+  options: SubmitAndConfirmOptions = {},
+): Promise<rpc.Api.GetTransactionResponse> {
+  const signal = getRequestSignal();
+  if (signal?.aborted) {
+    throw new Error('Request aborted before transaction submission');
+  }
+
+  const startedAt = Date.now();
+  const hardDeadline = startedAt + (options.timeoutMs ?? config.txConfirmationTimeoutMs);
+  const { maxResubmissions, maxInclusionFeeStroops, backoffBaseMs, backoffCapMs } =
+    config.txSubmission;
+
+  let currentTx: Transaction | FeeBumpTransaction = preparedTx;
+  let hash: string | undefined;
+  let resubmissions = 0;
+  let feeBumps = 0;
+  let seqRefreshes = 0;
+  let attempt = 0;
+
+  const recordOutcome = (outcome: SubmitOutcome) => {
+    txSubmissionMetrics.outcomes.add(1, { outcome });
+  };
+
+  const recordRetry = (reason: SubmitRetryReason) => {
+    txSubmissionMetrics.retries.add(1, { reason });
+  };
+
+  const finish = (response: rpc.Api.GetTransactionResponse): rpc.Api.GetTransactionResponse => {
+    const outcome: SubmitOutcome =
+      response.status === rpc.Api.GetTransactionStatus.SUCCESS ? 'CONFIRMED' : 'FAILED';
+    recordOutcome(outcome);
+    txSubmissionMetrics.timeToInclusion.record(Date.now() - startedAt, { outcome });
+    return response;
+  };
+
+  const fail = (message: string, code: PaymentErrorCode, outcome: SubmitOutcome): never => {
+    recordOutcome(outcome);
+    txSubmissionMetrics.timeToInclusion.record(Date.now() - startedAt, { outcome });
+    throw new PaymentError(message, code);
+  };
+
+  while (true) {
+    const txDeadline = txTimeBoundsDeadline(currentTx);
+    const deadline = Math.min(hardDeadline, txDeadline ?? Number.POSITIVE_INFINITY);
+
+    if (Date.now() >= deadline) {
+      fail('Transaction submission timed out', 'NETWORK_ERROR', 'TIMEOUT');
+    }
+
+    let sendResult: rpc.Api.SendTransactionResponse;
+    try {
+      sendResult = await sendTransactionWithCorrelation(currentTx);
+    } catch (err) {
+      if (err instanceof PaymentError) throw err;
+      fail(`RPC call failed: ${(err as Error).message}`, 'NETWORK_ERROR', 'ERROR');
+    }
+
+    const status = sendResult.status as string;
+    hash = sendResult.hash ?? hash;
+
+    if (status === 'PENDING' || status === 'DUPLICATE') {
+      recordOutcome(status as SubmitOutcome);
+      if (status === 'DUPLICATE') recordRetry('duplicate');
+      if (!hash) {
+        fail('RPC returned no transaction hash', 'NETWORK_ERROR', 'ERROR');
+      }
+      try {
+        const confirmed = await waitForTransactionConfirmation(hash, { deadlineMs: deadline });
+        return finish(confirmed);
+      } catch (err) {
+        if (err instanceof PaymentError) {
+          recordOutcome('TIMEOUT');
+          txSubmissionMetrics.timeToInclusion.record(Date.now() - startedAt, {
+            outcome: 'TIMEOUT',
+          });
+          throw err;
+        }
+        throw err;
+      }
+    }
+
+    if (status === 'TRY_AGAIN_LATER') {
+      recordOutcome('TRY_AGAIN_LATER');
+      recordRetry('try_again_later');
+      if (resubmissions >= maxResubmissions) {
+        fail('Transaction rejected: node busy (TRY_AGAIN_LATER)', 'NETWORK_ERROR', 'ERROR');
+      }
+      const delay = Math.min(backoffCapMs, backoffBaseMs * 2 ** attempt);
+      attempt += 1;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        fail('Transaction submission timed out', 'NETWORK_ERROR', 'TIMEOUT');
+      }
+      await sleep(Math.min(delay, remaining));
+      resubmissions += 1;
+      // Resubmit the exact same signed envelope (same hash) — idempotent.
+      continue;
+    }
+
+    if (status === 'ERROR') {
+      recordOutcome('ERROR');
+
+      if (isInsufficientFeeResult(sendResult)) {
+        recordRetry('insufficient_fee');
+        const currentFee = Number(
+          (currentTx instanceof FeeBumpTransaction
+            ? currentTx.fee
+            : currentTx.fee
+          ).toString(),
+        );
+        const nextFee = Math.max(
+          Math.ceil(currentFee * 1.5),
+          currentFee + Number(BASE_FEE) * 2,
+        );
+        if (nextFee > maxInclusionFeeStroops || feeBumps >= maxResubmissions) {
+          fail('Transaction rejected: insufficient fee', 'NETWORK_ERROR', 'ERROR');
+        }
+        if (options.rebuildWithFee) {
+          currentTx = await options.rebuildWithFee(Math.ceil(nextFee / Math.max(1, currentTx.operations.length)));
+        } else if (config.platformFeeAccountSecret) {
+          const feeAccount = Keypair.fromSecret(config.platformFeeAccountSecret);
+          const inner = currentTx instanceof FeeBumpTransaction
+            ? currentTx.innerTransaction
+            : currentTx;
+          currentTx = TransactionBuilder.buildFeeBumpTransaction(
+            feeAccount,
+            String(nextFee),
+            inner,
+            networkPassphrase(),
+          );
+          currentTx.sign(feeAccount);
+        } else {
+          fail('Transaction rejected: insufficient fee', 'NETWORK_ERROR', 'ERROR');
+        }
+        feeBumps += 1;
+        hash = undefined;
+        continue;
+      }
+
+      if (isBadSeqResult(sendResult)) {
+        recordRetry('bad_seq');
+        if (!options.refreshSequence || seqRefreshes >= maxResubmissions) {
+          fail('Transaction rejected: bad sequence number', 'NETWORK_ERROR', 'ERROR');
+        }
+        currentTx = await options.refreshSequence();
+        seqRefreshes += 1;
+        hash = undefined;
+        continue;
+      }
+
+      const decoded = decodeErrorResult(sendResult);
+      fail(
+        `Transaction rejected by network${decoded ? `: ${decoded}` : ''}`,
+        'NETWORK_ERROR',
+        'ERROR',
+      );
+    }
+
+    // Unknown status — fail fast rather than polling a transaction that was
+    // never accepted.
+    fail(`Unexpected sendTransaction status: ${status}`, 'NETWORK_ERROR', 'ERROR');
+  }
 }
 
 /**

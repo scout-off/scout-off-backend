@@ -19,6 +19,7 @@ one replica.
 | [SSE keep-alive](#sse-keep-alive-and-auth-sweep)    | 15 s default                   | `SSE_KEEPALIVE_INTERVAL_MS`              | Per connection, in `src/routes/events.ts`                                    | Yes (per-connection)                                                                               |
 | [SSE auth sweep](#sse-keep-alive-and-auth-sweep)    | 30 s default                   | `SSE_AUTH_SWEEP_INTERVAL_MS`             | Lazily on the first SSE connection, in `src/routes/events.ts`                | Yes (each replica sweeps its own sessions)                                                         |
 | [Webhook DLQ retry](#webhook-dlq-retry-not-started) | 5 min                          | `DEAD_LETTER_JOB_INTERVAL_MS` constant   | **Not started.** `startDeadLetterRetryJob()` exists but nothing calls it     | Yes when started (rows are claimed atomically)                                                     |
+| [Retention policy](#retention-policy)               | 24 h default                   | `RETENTION_ENABLED`, `RETENTION_POLICIES` | `start()` in `src/index.ts`                                                  | **No.** Replicas may archive/delete the same rows; run one retention replica                       |
 
 ## Shared behaviour
 
@@ -129,3 +130,64 @@ prune failed` at boot) at warn level. Expired rows are harmless until the next
   (`pending` → `in_progress`) before delivery.
 - **Signals:** `scout_off_webhook_dead_letters_*`,
   `scout_off_webhook_retry_success_total`.
+
+### Retention policy
+
+- **Purpose:** enforce the per-table retention policies in
+  `defaultRetentionPolicies` (`src/retentionPolicy.ts`). Retention is **off by
+  default** (`RETENTION_ENABLED=false`); enabling it with defaults must never
+  destroy data that derived state depends on.
+- **Function:** the retention job started from `start()` in `src/index.ts`.
+- **On failure:** logs the error and leaves the rows in place; the next run
+  retries.
+- **Multiple replicas:** not coordinated. Two replicas can archive or delete
+  the same rows, so run retention on a single replica.
+
+#### The `events` table is source-of-truth
+
+`events` is the only durable copy of chain history (Soroban RPC only keeps a
+short window), and several features are derived from it at query time:
+
+- `contract_role_memberships` is a SQL **view** over `events`
+  (`db/035_role_memberships.sql`), so a role granted more than a year ago would
+  disappear from `listContractRoleMembers()` if events were deleted;
+- admin stats count events, validator stats and recommendations scan events;
+- reindex/replay and any future projection rebuild need the full history.
+
+For that reason `events` is **not** in the default policy list with a `delete`
+strategy. If you configure a policy for `events`, use
+`strategy: 'archive-with-checkpoint'` (the same mechanism used for
+`audit_log`): matching rows are written to a compressed NDJSON archive together
+with a signed checkpoint before anything is removed, so the archive can be
+re-imported and verified later.
+
+#### Event retention eligibility
+
+Only event types listed as **non-authoritative** (purely informational) may be
+deleted. Authoritative types — `player_registered`, `milestone_*`, `role_*`,
+`scout_subscribed`, and the other types that feed projections or stats — are
+always archived, never deleted.
+
+#### Startup validation
+
+At boot the configured `RETENTION_POLICIES` are validated. A policy that would
+delete authoritative event types is rejected with a clear error and the process
+refuses to start, unless the operator explicitly opts in with
+`RETENTION_ALLOW_EVENT_DELETE=true`. Only set that flag if you have another
+durable copy of the history.
+
+#### Role memberships are materialized
+
+`contract_role_memberships` is maintained as a persisted table by the indexer
+rather than computed from `events` at query time, and can be rebuilt from the
+event history (or from a verified archive). Role memberships therefore survive
+event retention.
+
+#### Dry run
+
+`GET /api/admin/retention/dry-run` reports what a retention run would do,
+including how many authoritative events would be affected, so you can check the
+impact before enabling retention.
+
+See [data-privacy.md](data-privacy.md) for the retention policy and archive
+handling.
