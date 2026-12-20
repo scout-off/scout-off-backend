@@ -25,6 +25,9 @@ import {
   getDb,
   getPlayerByOnChainId,
   getPlayerByWallet,
+  getPlayerProfileHistory,
+  insertPlayerProfileHistory,
+  updatePlayerMetadataUri,
   fetchLastIndexedLedger,
   persistLastIndexedLedger,
   insertOrUpdatePlayer,
@@ -61,6 +64,40 @@ const tracer = trace.getTracer('scout-off-backend');
 // Lazy import cache service to avoid circular dependency
 function getCache() {
   return require('../cache');
+}
+
+/**
+ * Applies a decoded `profile_updated` contract event idempotently (#2075):
+ * - Updates `players.metadata_uri` for the resolved cuid2 player.
+ * - Appends a `player_profile_history` row unless an entry with the same
+ *   `(metadata_uri, tx_hash)` is already recorded (prevents duplicates when
+ *   the update originated via the backend's HTTP endpoint).
+ * - Invalidates both single-player and player-list caches.
+ */
+async function applyProfileUpdated(params: {
+  playerId: string;
+  metadataUri: string;
+  changedAt: number;
+  txHash: string;
+}): Promise<void> {
+  const { playerId, metadataUri, changedAt, txHash } = params;
+  await updatePlayerMetadataUri(playerId, metadataUri);
+
+  const history = await getPlayerProfileHistory(playerId);
+  const alreadyRecorded = history.some(
+    (entry) => entry.metadata_uri === metadataUri && entry.tx_hash === txHash,
+  );
+  if (!alreadyRecorded) {
+    await insertPlayerProfileHistory({
+      player_id: playerId,
+      metadata_uri: metadataUri,
+      changed_at: changedAt,
+      tx_hash: txHash,
+    });
+  }
+
+  const cache = getCache();
+  await cache.invalidatePlayerCache(playerId);
 }
 
 /**
@@ -264,7 +301,9 @@ export async function indexEvents(): Promise<void> {
       const ordered = normalizeAndSortEvents(rawEvents, config.contractId);
       const groups = groupCoTransactionEvents(ordered);
 
-      const applyOne = async (event: (typeof ordered)[number]): Promise<IndexerEventOutcome> => {
+      const applyOne = async (
+        event: (typeof ordered)[number],
+      ): Promise<{ outcome: IndexerEventOutcome; resolvedPayload?: Record<string, unknown> }> => {
         const raw = event.raw as any;
 
         // 1. Decode. A throw here means the value shape is unexpected (e.g. a
@@ -282,7 +321,7 @@ export async function indexEvents(): Promise<void> {
             outcome: 'decode_error',
             detail: err instanceof Error ? err.message : String(err),
           });
-          return 'decode_error';
+          return { outcome: 'decode_error' };
         }
 
         const type = normalized.type;
@@ -306,12 +345,17 @@ export async function indexEvents(): Promise<void> {
         }
 
         const onChainPlayerId = payload.on_chain_player_id as string | undefined;
+        let resolvedPlayerFound = false;
         if (type === 'player_registered' && onChainPlayerId && payload.wallet) {
           const existingPlayer = await getPlayerByWallet(String(payload.wallet));
           payload.player_id = existingPlayer?.player_id ?? createId();
+          resolvedPlayerFound = true;
         } else if (onChainPlayerId) {
           const existingPlayer = await getPlayerByOnChainId(onChainPlayerId);
-          if (existingPlayer) payload.player_id = existingPlayer.player_id;
+          if (existingPlayer) {
+            payload.player_id = existingPlayer.player_id;
+            resolvedPlayerFound = true;
+          }
         }
         const eventId = normalizeEventId(
           event.contractId,
@@ -335,7 +379,7 @@ export async function indexEvents(): Promise<void> {
           event.contractId,
         );
         const eventInserted = insertResult.changes > 0;
-        if (!eventInserted) return outcome;
+        if (!eventInserted) return { outcome, resolvedPayload: payload };
         __indexerHooks.afterInsert(eventId);
 
         // Known events are counted as applied once the raw row is persisted; the
@@ -344,7 +388,7 @@ export async function indexEvents(): Promise<void> {
         if (outcome === 'applied') {
           recordIndexerEvent(type, 'applied');
         } else {
-          return outcome;
+          return { outcome, resolvedPayload: payload };
         }
 
         await withRestoredCorrelation(
@@ -424,13 +468,30 @@ export async function indexEvents(): Promise<void> {
                 cache.invalidatePlayerCache(playerId);
               }
               webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
+            } else if (type === 'profile_updated') {
+              const playerId = payload.player_id as string | undefined;
+              const metadataUri = payload.metadata_uri as string | undefined;
+              if (resolvedPlayerFound && playerId && metadataUri) {
+                await applyProfileUpdated({
+                  playerId,
+                  metadataUri,
+                  changedAt: createdAt,
+                  txHash: event.txHash,
+                });
+              } else {
+                logger.warn(
+                  `[indexer] skipping profile_updated side effect tx=${event.txHash} ` +
+                    `(resolved=${resolvedPlayerFound}, player_id=${playerId ?? 'missing'}, metadata_uri=${metadataUri ? 'present' : 'missing'})`,
+                );
+              }
+              webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
             }
           },
           span,
           { 'stellar.ledger': event.ledger, 'scoutoff.event_type': type },
         );
 
-        return outcome;
+        return { outcome, resolvedPayload: payload };
       };
 
       // Track the ledger of the earliest KNOWN event that failed to apply (a
@@ -442,8 +503,11 @@ export async function indexEvents(): Promise<void> {
         // Atomic co-transaction group: apply every event in order before the next tx.
         for (const event of group) {
           let outcome: IndexerEventOutcome;
+          let resolvedPayload: Record<string, unknown> | undefined;
           try {
-            outcome = await applyOne(event);
+            const result = await applyOne(event);
+            outcome = result.outcome;
+            resolvedPayload = result.resolvedPayload;
           } catch (err) {
             // A genuine infrastructure failure (DB down, etc.) on a known event:
             // surface it, hold the cursor at this ledger, and rethrow so the whole
@@ -481,7 +545,7 @@ export async function indexEvents(): Promise<void> {
                 event.txHash,
                 'indexer.sseDispatch',
                 async () => {
-                  broadcastIndexedEvent(event);
+                  broadcastIndexedEvent(event, resolvedPayload);
                 },
                 span,
                 {
@@ -644,6 +708,17 @@ export async function replayUnprocessedEvent(
       });
       await updatePlayerProgress(playerId, tierForApprovedMilestones(approvedMilestoneCount));
       getCache().invalidatePlayerCache(playerId);
+    }
+  } else if (type === 'profile_updated') {
+    const playerId = payload.player_id as string | undefined;
+    const metadataUri = payload.metadata_uri as string | undefined;
+    if (playerId && metadataUri && (!onChainPlayerId || playerId !== onChainPlayerId)) {
+      await applyProfileUpdated({
+        playerId,
+        metadataUri,
+        changedAt: createdAt,
+        txHash: row.tx_hash,
+      });
     }
   }
 

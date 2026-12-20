@@ -57,6 +57,14 @@ export async function insertPlayerProfileHistory(p: {
   );
 }
 
+export async function updatePlayerMetadataUri(
+  playerId: string,
+  metadataUri: string,
+): Promise<void> {
+  const sql = `UPDATE players SET metadata_uri = ? WHERE player_id = ?`;
+  await timedQueryAsync(sql, () => getDriver().run(sql, [metadataUri, playerId]));
+}
+
 export async function getPlayerProfileHistory(
   playerId: string,
 ): Promise<PlayerProfileHistoryRow[]> {

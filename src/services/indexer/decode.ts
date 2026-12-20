@@ -133,10 +133,17 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     payload.milestone_id = nativeText(tuple[0]);
     payload.new_level = tuple[1];
     if (topics[1]) payload.validator = nativeText(scValToNative(topics[1] as never));
+  } else if (type === 'profile_updated') {
+    if (tuple.length >= 1) {
+      payload.metadata_uri = nativeText(tuple[0]);
+    } else if (typeof nativeValue === 'string') {
+      payload.metadata_uri = nativeValue;
+      delete payload.data;
+    }
   }
 
   const playerTopicIndex =
-    rawType.startsWith('tok_') || ['token_issued', 'token_bought'].includes(type)
+    rawType.startsWith('tok_') || ['token_issued', 'token_bought', 'profile_updated'].includes(type)
       ? 1
       : [
             'milestone_submitted',

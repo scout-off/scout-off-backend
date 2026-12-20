@@ -15,7 +15,7 @@
 
 import { scValToNative } from '@stellar/stellar-sdk';
 import type { Span } from '@opentelemetry/api';
-import { normalizePayload } from './decode';
+import { normalizePayload, normalizeSorobanEvent } from './decode';
 import { dispatchEventWebhook } from '../webhooks';
 import { broadcaster } from '../eventBroadcaster';
 import { withRestoredCorrelation } from '../txCorrelation';
@@ -55,12 +55,19 @@ export interface WebhookEvent {
  *   - trial_offer_logged     (after insertTrialOffer)
  *   - fees_withdrawn         (via admin webhook, not indexer)
  */
-export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
+export function broadcastIndexedEvent(
+  event: NormalizedIndexerEvent,
+  resolvedPayload?: Record<string, unknown>,
+): void {
   const raw = event.raw as any;
   const type = raw.topic?.[0] ? (scValToNative(raw.topic[0]) as string) : '';
-  const payload = normalizePayload(
-    (raw.value ? (scValToNative(raw.value) as Record<string, unknown>) : {}) ?? {},
-  );
+  const payload =
+    resolvedPayload ??
+    (type === 'profile_updated'
+      ? normalizeSorobanEvent(raw).payload
+      : normalizePayload(
+          (raw.value ? (scValToNative(raw.value) as Record<string, unknown>) : {}) ?? {},
+        ));
   const txHash = event.txHash;
 
   // Determine if this event was newly inserted (dedupe by tx_hash)
@@ -139,6 +146,18 @@ export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
           scout: payload.scout,
           player_id: payload.player_id,
           details_uri: payload.details_uri,
+          tx_hash: txHash,
+          timestamp: new Date().toISOString(),
+        },
+      });
+      break;
+    case 'profile_updated':
+      broadcaster.broadcast({
+        type: 'profile_updated',
+        payload: {
+          player_id: payload.player_id,
+          on_chain_player_id: payload.on_chain_player_id,
+          metadata_uri: payload.metadata_uri,
           tx_hash: txHash,
           timestamp: new Date().toISOString(),
         },
