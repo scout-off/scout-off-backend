@@ -66,6 +66,10 @@ export function startDecayTimer(): void {
       const hoursElapsed = (now - rep.lastSeen) / HOUR_MS;
       if (hoursElapsed >= 1) {
         applyDecay(ip, hoursElapsed);
+        const updated = reputationStore.get(ip);
+        if (updated) {
+          updated.lastSeen = now;
+        }
       }
     }
   }, DECAY_INTERVAL_MS);

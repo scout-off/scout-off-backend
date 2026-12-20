@@ -941,6 +941,38 @@ const config = {
       process.env.IP_REPUTATION_ENABLED !== undefined
         ? process.env.IP_REPUTATION_ENABLED !== 'false'
         : process.env.NODE_ENV !== 'test',
+    points: {
+      rateLimitHit: parseNumericEnv(
+        'IP_REPUTATION_POINTS_RATE_LIMIT_HIT',
+        process.env.IP_REPUTATION_POINTS_RATE_LIMIT_HIT,
+        5,
+        { min: 0, max: 100, integer: true },
+      ),
+      error4xx: parseNumericEnv(
+        'IP_REPUTATION_POINTS_ERROR_4XX',
+        process.env.IP_REPUTATION_POINTS_ERROR_4XX,
+        1,
+        { min: 0, max: 100, integer: true },
+      ),
+      error5xx: parseNumericEnv(
+        'IP_REPUTATION_POINTS_ERROR_5XX',
+        process.env.IP_REPUTATION_POINTS_ERROR_5XX,
+        2,
+        { min: 0, max: 100, integer: true },
+      ),
+      authFailure: parseNumericEnv(
+        'IP_REPUTATION_POINTS_AUTH_FAILURE',
+        process.env.IP_REPUTATION_POINTS_AUTH_FAILURE,
+        10,
+        { min: 0, max: 100, integer: true },
+      ),
+      badUserAgent: parseNumericEnv(
+        'IP_REPUTATION_POINTS_BAD_USER_AGENT',
+        process.env.IP_REPUTATION_POINTS_BAD_USER_AGENT,
+        20,
+        { min: 0, max: 100, integer: true },
+      ),
+    },
   },
   authRateLimit: {
     windowMs: parseNumericEnv(
