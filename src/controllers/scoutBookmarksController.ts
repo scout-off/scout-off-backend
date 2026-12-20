@@ -25,7 +25,18 @@ import {
 } from '../db';
 import { getTierMeta } from '../utils/tier';
 import { DEFAULT_PAGE_SIZE, clampPageSize } from '../utils/pagination';
+import { ErrorCode } from '../utils/errorCodes';
 import { logger } from '../utils/logger';
+
+function isUniqueConstraintError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === '23505' || code === 'SQLITE_CONSTRAINT_UNIQUE') {
+    return true;
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return /unique|duplicate key/i.test(message);
+}
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -41,6 +52,7 @@ export const createBookmarkFolderSchema = z
   .object({
     name: z
       .string(requiredError('name is required and must be a string'))
+      .trim()
       .min(1, 'name is required and must be a string')
       .max(100),
   })
@@ -207,29 +219,48 @@ export async function createBookmarkFolder(
 ): Promise<void> {
   const { name } = req.body;
 
-  if (!name || typeof name !== 'string') {
-    res.status(400).json({ success: false, error: 'name is required and must be a string' });
+  if (!name || typeof name !== 'string' || !name.trim()) {
+    res.status(400).json({
+      success: false,
+      error: 'name is required and must be a string',
+      code: ErrorCode.VALIDATION_ERROR,
+    });
     return;
   }
 
+  const trimmedName = name.trim();
+  const wallet = req.params.wallet as string;
   const now = Math.floor(Date.now() / 1000);
-  const folderId = await insertBookmarkFolder({
-    scout_wallet: req.params.wallet as string,
-    name,
-    created_at: now,
-  });
 
-  logger.info({ scout: req.params.wallet as string, folderId, name, action: 'folder_created' });
-
-  res.status(201).json({
-    success: true,
-    data: {
-      id: folderId,
-      scout_wallet: req.params.wallet as string,
-      name,
+  try {
+    const folderId = await insertBookmarkFolder({
+      scout_wallet: wallet,
+      name: trimmedName,
       created_at: now,
-    },
-  });
+    });
+
+    logger.info({ scout: wallet, folderId, name: trimmedName, action: 'folder_created' });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        id: folderId,
+        scout_wallet: wallet,
+        name: trimmedName,
+        created_at: now,
+      },
+    });
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      res.status(409).json({
+        success: false,
+        error: 'A folder with this name already exists',
+        code: ErrorCode.CONFLICT,
+      });
+      return;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -276,34 +307,56 @@ export async function renameBookmarkFolderHandler(
   }
 
   const { name } = req.body;
+  if (!name || typeof name !== 'string' || !name.trim()) {
+    res.status(400).json({
+      success: false,
+      error: 'name is required and must be a string',
+      code: ErrorCode.VALIDATION_ERROR,
+    });
+    return;
+  }
 
-  // 409 when another folder of this scout already uses the name
+  const trimmedName = name.trim();
+  const wallet = req.params.wallet as string;
+
+  // 409 when another folder of this scout already uses the name (case-insensitive)
   try {
-    const folders = await getBookmarkFoldersByScout(req.params.wallet as string);
-    if (folders.some((f) => f.id !== folderIdNum && f.name === name)) {
-      res.status(409).json({ success: false, error: 'A folder with this name already exists' });
+    const folders = await getBookmarkFoldersByScout(wallet);
+    if (
+      folders.some(
+        (f) => f.id !== folderIdNum && f.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+      )
+    ) {
+      res.status(409).json({
+        success: false,
+        error: 'A folder with this name already exists',
+        code: ErrorCode.CONFLICT,
+      });
       return;
     }
 
-    const updated = await renameBookmarkFolder(folderIdNum, req.params.wallet as string, name);
+    const updated = await renameBookmarkFolder(folderIdNum, wallet, trimmedName);
     if (!updated) {
       res.status(404).json({ success: false, error: 'Folder not found' });
       return;
     }
 
     logger.info({
-      scout: req.params.wallet as string,
+      scout: wallet,
       folderId: folderIdNum,
-      name,
+      name: trimmedName,
       action: 'folder_renamed',
     });
 
     res.json({ success: true, data: updated });
   } catch (err) {
     // Unique-conflict race between the pre-check and the UPDATE
-    const message = err instanceof Error ? err.message : String(err);
-    if (/unique|duplicate key/i.test(message)) {
-      res.status(409).json({ success: false, error: 'A folder with this name already exists' });
+    if (isUniqueConstraintError(err)) {
+      res.status(409).json({
+        success: false,
+        error: 'A folder with this name already exists',
+        code: ErrorCode.CONFLICT,
+      });
       return;
     }
     throw err;
