@@ -11,6 +11,10 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main]
+  schedule:
+    # Nightly full migration lint (issue #2020).
+    - cron: '0 3 * * *'
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -41,6 +45,21 @@ jobs:
 
       - name: Format check
         run: npm run format:check
+
+      # Migration safety linter (issue #2020). In PRs only migrations changed
+      # relative to the base branch are linted; the nightly job below lints
+      # every migration in db/.
+      - name: Lint changed migrations
+        if: github.event_name == 'pull_request'
+        run: npm run lint:migrations -- --base "origin/${{ github.base_ref }}"
+        env:
+          MIGRATION_LINT_BASE: origin/${{ github.base_ref }}
+
+      # Published event schemas (issue #2023) must not change without a
+      # version bump: compare schemas/events/*.json against the base branch.
+      - name: Check event schema version bumps
+        if: github.event_name == 'pull_request'
+        run: npm run check:schema-versions -- --base "origin/${{ github.base_ref }}"
 
   test:
     runs-on: ubuntu-latest
@@ -99,6 +118,9 @@ jobs:
       # disabled, and the SQLite + multi-replica combination must be loudly
       # flagged in NOTES.txt. Runs on every Node version in the matrix; helm
       # is preinstalled on ubuntu-latest runners.
+      # Covers the SQLite topology defaults (Recreate strategy, PVC rendering,
+      # replicaCount/HPA failures) as well as the Postgres RollingUpdate/HPA
+      # behaviour (issues #2021, #1044, #1216).
       - name: Validate Helm chart topology defaults
         run: bash scripts/validate-helm-chart.sh
 
@@ -293,6 +315,27 @@ jobs:
 
           kill -TERM "$SERVER_PID"
           wait "$SERVER_PID" || true
+
+  # Nightly full sweep of every migration in db/ (issue #2020). PRs only lint
+  # changed migrations, so this catches rules that become relevant later
+  # (e.g. a table newly listed as large).
+  migrations-nightly:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint all migrations
+        run: npm run lint:migrations -- --all
 
   audit:
     runs-on: ubuntu-latest

@@ -286,7 +286,79 @@ curl -X POST -H "Authorization: Bearer $ADMIN_JWT" \
 > paused-state guard return error code 10 (`ContractPaused`). Re-run the
 > health checks after unpausing and watch `indexer_ledger_lag` for a few polls.
 
+## SQLite deployments in Kubernetes (#2021)
+
+The Helm chart defaults to `env.DB_DRIVER: sqlite`, which means the database is
+a single file on a volume that **only one pod may open at a time**. The chart
+enforces this by construction:
+
+- `strategy.type` is rendered as `Recreate` for SQLite regardless of the
+  `strategy` values in `values.yaml` (Postgres keeps `RollingUpdate`/HPA).
+- `helm template`/`helm install` **fails** if `replicaCount > 1` or
+  `hpa.enabled` is true while `env.DB_DRIVER` is `sqlite`.
+- `persistence.enabled` defaults to `true` for SQLite and templates a PVC
+  (`persistence.size`, `persistence.storageClass`, `persistence.accessModes`).
+  Set `dataVolume.persistentVolumeClaim` to reuse an existing claim instead.
+
+### Inspecting the PVC
+
+```bash
+# Which claim does the release use?
+kubectl get deploy -l app.kubernetes.io/instance=<release> \
+  -o jsonpath='{.items[0].spec.template.spec.volumes[?(@.name=="data")].persistentVolumeClaim.claimName}{"\n"}'
+
+# Claim status, capacity and storage class
+kubectl get pvc -l app.kubernetes.io/instance=<release>
+
+# Confirm the pod actually mounted it (not an emptyDir)
+kubectl describe pod -l app.kubernetes.io/instance=<release> | grep -A3 'Mounts:'
+```
+
+A `Pending` PVC usually means the `storageClass` does not exist or the cluster
+has no dynamic provisioner; check `kubectl describe pvc <name>` events. A
+`ReadWriteOnce` claim is fine — `Recreate` guarantees the old pod releases it
+before the new one starts.
+
+### Persistence disabled — data loss warning
+
+If `persistence.enabled=false` and no existing claim is supplied, the chart
+falls back to an `emptyDir` and `NOTES.txt` prints a prominent warning. Every
+pod restart, reschedule or upgrade **silently discards the SQLite database**
+(players, milestones, indexed events, audit log). Only use this for throwaway
+test environments. To recover from an accidental `emptyDir` deployment, the
+data is gone — re-index from `INDEXER_BACKFILL_FROM_LEDGER` and re-run
+migrations; there is nothing to restore from the volume.
+
+### Upgrades under `Recreate`
+
+With `Recreate`, `helm upgrade` terminates the existing pod completely before
+creating the new one, so there is a short window where the API is unavailable
+(typically the image pull + startup time). Expect:
+
+- `/ready` returns `503` (or connection refused) during the gap — this is
+  normal, not an incident.
+- The indexer resumes from its stored `last_ledger`; no events are lost, but
+  `indexer_ledger_lag` may spike briefly and then drain.
+- Do **not** override the strategy back to `RollingUpdate` for SQLite: two pods
+  would open the same file and the indexer would run concurrently, corrupting
+  state. If you need zero-downtime upgrades, migrate to Postgres first.
+
+### Migrating to Postgres when scaling
+
+SQLite cannot serve more than one replica. When you need `replicaCount > 1`,
+an HPA, or zero-downtime rollouts:
+
+1. Provision Postgres and follow [docs/postgres-migration.md](postgres-migration.md)
+   to copy the data (stop the SQLite pod first so the file is quiescent).
+2. Set `env.DB_DRIVER: postgres` and the connection settings in your values
+   file, then `helm upgrade`. The chart now renders `RollingUpdate` and allows
+   `hpa.enabled: true`.
+3. Scale: `helm upgrade <release> . --set replicaCount=3` (or enable the HPA).
+4. Keep the old PVC until you have verified the Postgres deployment; delete it
+   afterwards.
+
 ## Post-incident checklist
+=======
 
 1. `GET /ready` — all of `db`, `ipfs`, `stellar` OK.
 2. `GET /metrics` — `indexer_ledger_lag` near 0 and stable.

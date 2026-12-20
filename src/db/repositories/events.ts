@@ -10,13 +10,15 @@ import { getDb, getDriver, timedQuery, timedQueryAsync } from '../query';
 import config from '../../config';
 import { EventRecord, ContractEventType } from '../../types';
 import { EVENTS_ORDER_BY_SQL } from '../../services/eventOrdering';
+import { UnixMillis, dateToMillis } from '../../utils/time';
 
 // ─── Query helpers ────────────────────────────────────────────────────────────
 
 interface EventRow {
   type: string;
   payload: string;
-  created_at: number | null;
+  /** Milliseconds since the Unix epoch (ledger close time). */
+  created_at: UnixMillis | null;
   ledger_hash: string | null;
 }
 
@@ -26,7 +28,8 @@ export interface GetEventsOptions {
   payloadFilter?: EventPayloadFilter;
   payloadAnyOf?: EventPayloadFilter[];
   payloadIn?: Record<string, Array<string | number | boolean | null>>;
-  createdAfter?: number;
+  /** Lower bound on `events.created_at`, in **milliseconds** since the Unix epoch. */
+  createdAfter?: UnixMillis;
 }
 
 export type EventPayloadFilter = Record<string, string | number | boolean | null>;
@@ -160,7 +163,9 @@ export function getEventsCount(
 /** Filter accepted by {@link getEventsPage} — mirrors `adminDateRangeSchema` in adminController. */
 export interface EventsPageFilter {
   type?: ContractEventType;
+  /** Inclusive lower bound; compared against `events.created_at` (milliseconds). */
   startDate?: Date;
+  /** Inclusive upper bound; compared against `events.created_at` (milliseconds). */
   endDate?: Date;
 }
 
@@ -231,11 +236,11 @@ export function getEventsPageKeyset(
   }
   if (filter.startDate) {
     clauses.push('created_at >= ?');
-    params.push(filter.startDate.getTime());
+    params.push(dateToMillis(filter.startDate));
   }
   if (filter.endDate) {
     clauses.push('created_at <= ?');
-    params.push(filter.endDate.getTime());
+    params.push(dateToMillis(filter.endDate));
   }
   if (afterCursor) {
     // Keyset condition: rows that come before the cursor in DESC order
@@ -258,7 +263,7 @@ export function getEventsPageKeyset(
     type: string;
     ledger: number;
     payload: string;
-    created_at: number | null;
+    created_at: UnixMillis | null;
   }>;
 
   const hasMore = rawRows.length > limit;
@@ -284,7 +289,8 @@ export function getEventsPageKeyset(
 export interface EventExportRow {
   type: ContractEventType;
   ledger: number;
-  createdAt: number | null;
+  /** Milliseconds since the Unix epoch (ledger close time). */
+  createdAt: UnixMillis | null;
   payload: Record<string, unknown>;
 }
 
@@ -304,11 +310,11 @@ export function countEventsFiltered(filter: EventsPageFilter): number {
   }
   if (filter.startDate) {
     clauses.push('created_at >= ?');
-    params.push(filter.startDate.getTime());
+    params.push(dateToMillis(filter.startDate));
   }
   if (filter.endDate) {
     clauses.push('created_at <= ?');
-    params.push(filter.endDate.getTime());
+    params.push(dateToMillis(filter.endDate));
   }
 
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
@@ -345,11 +351,11 @@ export function getEventsPage(
   }
   if (filter.startDate) {
     clauses.push('created_at >= ?');
-    params.push(filter.startDate.getTime());
+    params.push(dateToMillis(filter.startDate));
   }
   if (filter.endDate) {
     clauses.push('created_at <= ?');
-    params.push(filter.endDate.getTime());
+    params.push(dateToMillis(filter.endDate));
   }
 
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
@@ -363,7 +369,7 @@ export function getEventsPage(
     type: string;
     ledger: number;
     payload: string;
-    created_at: number | null;
+    created_at: UnixMillis | null;
   }>;
 
   return rows.map((r) => ({
@@ -396,11 +402,11 @@ export function* getEventsIterable(
   }
   if (filter.startDate) {
     clauses.push('created_at >= ?');
-    params.push(filter.startDate.getTime());
+    params.push(dateToMillis(filter.startDate));
   }
   if (filter.endDate) {
     clauses.push('created_at <= ?');
-    params.push(filter.endDate.getTime());
+    params.push(dateToMillis(filter.endDate));
   }
 
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
@@ -414,7 +420,7 @@ export function* getEventsIterable(
     type: string;
     ledger: number;
     payload: string;
-    created_at: number | null;
+    created_at: UnixMillis | null;
   }>;
 
   for (const row of iterator) {
@@ -453,7 +459,8 @@ export interface UnprocessedEventRow {
   reason: string;
   /** JSON-encoded partially-decoded payload, when available. */
   payload: string | null;
-  created_at: number;
+  /** Milliseconds since the Unix epoch (indexer wall clock at insert time). */
+  created_at: UnixMillis;
 }
 
 /**
@@ -495,7 +502,7 @@ export async function insertUnprocessedEvent(p: {
       p.value_xdr,
       p.reason,
       p.payload,
-      Date.now(),
+      Date.now() as UnixMillis,
     ]),
   );
 }

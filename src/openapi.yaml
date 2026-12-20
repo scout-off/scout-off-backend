@@ -291,6 +291,45 @@ components:
             - pending
             - approved
           description: Approval state added by the milestones endpoint ("all" status param)
+    WebhookDeliveryEnvelope:
+      type: object
+      description: >-
+        Envelope delivered to webhook receivers for every contract event. The
+        `payload` member is validated against the published JSON Schema for
+        `eventType` (see GET /api/schemas/events and schemas/events/<eventType>.v1.json).
+      required:
+        - deliveryId
+        - eventType
+        - schemaVersion
+        - payload
+      properties:
+        deliveryId:
+          type: string
+          description: Unique identifier for this delivery attempt
+        eventType:
+          type: string
+          description: Contract event type; selects the payload schema
+        schemaVersion:
+          type: string
+          description: >-
+            Version of the payload schema the `payload` conforms to (e.g. "1").
+            Breaking changes to a payload schema bump this version.
+        correlationId:
+          type: string
+          description: Optional correlation identifier propagated from the originating request
+        payload:
+          type: object
+          description: >-
+            Event-specific payload. Its shape is defined by the JSON Schema for
+            `eventType` served at GET /api/schemas/events.
+          additionalProperties: true
+    EventPayload:
+      type: object
+      description: >-
+        Base shape shared by all event payloads. Concrete payload schemas are
+        published as JSON Schema 2020-12 documents under schemas/events/ and
+        served at GET /api/schemas/events.
+      additionalProperties: true
   headers:
     IdempotentReplayed:
       description: >-
@@ -2097,6 +2136,23 @@ paths:
           description: OpenAPI 3.0 document (application/yaml)
         '500':
           description: '{ success: false, error: string } - Spec file missing or unparsable'
+      security: []
+  /schemas/events:
+    get:
+      tags:
+        - events
+      summary: Returns the published JSON Schemas (2020-12) for all webhook and SSE event payloads.
+      operationId: getEventSchemas
+      description: |-
+        Returns the published JSON Schema (draft 2020-12) documents for every
+        externally delivered event payload, keyed by event type, plus the
+        delivery envelope schema. Each schema is versioned (`schemas/events/
+        <eventType>.v1.json`); breaking changes require a new version file.
+      responses:
+        '200':
+          description: >-
+            { success: true, data: { envelope: object, events: Record<string, object>,
+            versions: Record<string, string> } }
       security: []
   /events/stream:
     get:

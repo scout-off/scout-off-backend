@@ -2466,6 +2466,34 @@ export interface paths {
     };
 }
 export type webhooks = Record<string, never>;
+/**
+ * Versioned JSON Schemas for externally delivered event payloads (#2023).
+ *
+ * These types are generated from `schemas/events/*.json` (JSON Schema 2020-12)
+ * and describe the `payload` field of webhook deliveries and SSE events.
+ * Do not edit by hand — run `npm run generate:event-types` in `clients/typescript`.
+ */
+export interface EventPayloadSchemas {
+    /** Schema for the webhook/SSE delivery envelope. */
+    "delivery-envelope": {
+        /** Unique identifier for this delivery attempt. */
+        deliveryId: string;
+        /** The event type that produced this delivery. */
+        eventType: string;
+        /** Version of the payload schema the `payload` conforms to. */
+        schemaVersion: string;
+        /** Event-specific payload. */
+        payload: Record<string, unknown>;
+        /** Optional correlation identifier propagated from the originating request. */
+        correlationId?: string;
+    };
+    [eventType: string]: Record<string, unknown>;
+}
+/** Union of all known event payload types, keyed by event type. */
+export type EventPayload<T extends keyof EventPayloadSchemas = keyof EventPayloadSchemas> =
+    EventPayloadSchemas[T];
+/** Envelope delivered to webhook receivers and SSE subscribers. */
+export type EventDeliveryEnvelope = EventPayloadSchemas["delivery-envelope"];
 export interface components {
     schemas: {
         /**

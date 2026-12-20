@@ -48,6 +48,10 @@
       "description": "Server-Sent Events streams and event feeds"
     },
     {
+      "name": "schemas",
+      "description": "Versioned JSON Schemas for externally delivered event payloads"
+    },
+    {
       "name": "docs",
       "description": "This documentation surface (self-describing)"
     }
@@ -416,6 +420,58 @@
               "approved"
             ],
             "description": "Approval state added by the milestones endpoint (\"all\" status param)"
+          }
+        }
+      },
+      "EventDeliveryEnvelope": {
+        "type": "object",
+        "description": "Envelope delivered to webhook receivers and SSE subscribers. `payload` must validate against the schema for `eventType` at `schemaVersion` (see GET /api/schemas/events).",
+        "required": [
+          "deliveryId",
+          "eventType",
+          "schemaVersion",
+          "payload"
+        ],
+        "properties": {
+          "deliveryId": {
+            "type": "string",
+            "description": "Unique identifier for this delivery attempt"
+          },
+          "eventType": {
+            "type": "string",
+            "description": "Contract event type; one of the values in CONTRACT_EVENT_TYPES"
+          },
+          "schemaVersion": {
+            "type": "string",
+            "description": "Version of the payload schema the payload conforms to (e.g. \"v1\")"
+          },
+          "payload": {
+            "type": "object",
+            "description": "Event payload; shape is defined by the schema for eventType at schemaVersion"
+          },
+          "correlationId": {
+            "type": "string",
+            "description": "Optional correlation identifier propagated from the originating request"
+          }
+        }
+      },
+      "EventSchemaDescriptor": {
+        "type": "object",
+        "required": [
+          "eventType",
+          "schemaVersion",
+          "url"
+        ],
+        "properties": {
+          "eventType": {
+            "type": "string"
+          },
+          "schemaVersion": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "Path where the JSON Schema document can be fetched"
           }
         }
       }
@@ -2905,6 +2961,86 @@
           },
           "500": {
             "description": "{ success: false, error: string } - Spec file missing or unparsable"
+          }
+        },
+        "security": []
+      }
+    },
+    "/schemas/events": {
+      "get": {
+        "tags": [
+          "schemas"
+        ],
+        "summary": "Lists the published JSON Schemas (2020-12) for every externally delivered event payload and the delivery envelope.",
+        "operationId": "listEventSchemas",
+        "description": "Lists the published JSON Schemas (2020-12) for every externally delivered\nevent payload and the delivery envelope. Each entry reports the event type,\nthe current schema version and the URL of the schema document.",
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: EventSchemaDescriptor[] }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/EventSchemaDescriptor"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/schemas/events/{eventType}/{version}": {
+      "get": {
+        "tags": [
+          "schemas"
+        ],
+        "summary": "Returns the JSON Schema document for a specific event type and schema version.",
+        "operationId": "getEventSchema",
+        "description": "Returns the JSON Schema (2020-12) document for a specific event type and\nschema version. Use `envelope` as the event type to fetch the delivery\nenvelope schema.",
+        "parameters": [
+          {
+            "name": "eventType",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Event type (or `envelope`)"
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Schema version (e.g. `v1`)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON Schema document (application/schema+json)"
+          },
+          "404": {
+            "description": "{ success: false, error: string } - Unknown event type or schema version"
           }
         },
         "security": []

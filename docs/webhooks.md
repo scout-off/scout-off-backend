@@ -68,6 +68,7 @@ On every indexed contract event, the backend POSTs:
 {
   "deliveryId": "550e8400-e29b-41d4-a716-446655440000",
   "eventType": "player_registered",
+  "schemaVersion": 1,
   "payload": { "...": "..." }
 }
 ```
@@ -86,12 +87,12 @@ unmodified. The same `deliveryId` is reused across dead-letter replays of
 the same logical delivery, enabling receiver-side deduplication.
 
 **Migration note (existing subscribers):** The payload shape has changed from
-`{ eventType, payload }` to `{ deliveryId, eventType, payload }`. Existing
-subscribers that destructure only `eventType` and `payload` will continue to
-work — the new `deliveryId` field is additive and does not break existing
-code that ignores unknown keys. Subscribers that validate the payload shape
-(e.g. strict JSON Schema validation) must update their schema to accept the
-new field.
+`{ eventType, payload }` to `{ deliveryId, eventType, schemaVersion, payload }`.
+Existing subscribers that destructure only `eventType` and `payload` will
+continue to work — the new `deliveryId` and `schemaVersion` fields are additive
+and do not break existing code that ignores unknown keys. Subscribers that
+validate the payload shape (e.g. strict JSON Schema validation) must update
+their schema to accept the new fields.
 
 Delivery uses full-jitter exponential backoff (3 attempts by default, with
 backoff caps of 500ms and 1000ms) via `postWebhookWithRetry` in
@@ -111,16 +112,62 @@ envelope:
 {
   "deliveryId": "550e8400-e29b-41d4-a716-446655440000",
   "eventType": "<event type name>",
+  "schemaVersion": 1,
   "payload": { "...": "..." }
 }
 ```
 
 `deliveryId` is a UUID v4, stable across dead-letter replays of the same
 logical delivery — see [Receiver-side deduplication](#receiver-side-deduplication)
-for how to use it to dedupe. `eventType` is one of the values below, and
-`payload` is normalized by the indexer (`normalizePayload()` in
-`src/services/indexer.ts`) so every field is `snake_case` regardless of the
-casing the contract emitted.
+for how to use it to dedupe. `eventType` is one of the values below,
+`schemaVersion` is the integer version of the payload schema for that event
+type (currently `1` for every event), and `payload` is normalized by the
+indexer (`normalizePayload()` in `src/services/indexer.ts`) so every field is
+`snake_case` regardless of the casing the contract emitted.
+
+### Published schemas
+
+Every event type that can reach webhooks or the SSE stream has a JSON Schema
+(2020-12) checked into the repository:
+
+- `schemas/events/<eventType>.v1.json` — the payload schema for each event type
+- `schemas/events/delivery-envelope.v1.json` — the delivery envelope schema
+
+The schemas are also served by the API:
+
+- `GET /api/schemas/events` — returns an index of all published event schemas
+  (event type, version, and the schema document)
+- `GET /api/schemas/events/:eventType` — returns the schema for a single event
+  type (the latest version by default; pass `?version=1` to pin a version)
+
+They are referenced from the OpenAPI document (`components.schemas` and the
+OpenAPI 3.1 `webhooks` section), so generated clients and validators can pick
+them up automatically. TypeScript types for receivers are generated from the
+schemas into `clients/typescript`.
+
+### Versioning policy
+
+Each event type is versioned independently via the `schemaVersion` field in
+the envelope and the `.vN.json` suffix on the schema file.
+
+- **Additive changes** (new optional fields, new enum values that receivers
+  are expected to ignore, relaxed constraints) do **not** require a version
+  bump. Receivers must ignore unknown fields.
+- **Breaking changes** (removing or renaming a field, changing a field's type,
+  making an optional field required, narrowing an enum, changing the meaning
+  of a field) require a new schema version: add
+  `schemas/events/<eventType>.v2.json`, bump `schemaVersion` to `2` for that
+  event type, and keep the `v1` schema published for the deprecation window.
+- **CI guard:** a CI check compares the schemas against the base branch. If a
+  schema file changes without its version being bumped (i.e. an existing
+  `.vN.json` is modified in place), the build fails. Breaking changes must
+  therefore always land as a new `.v(N+1).json` file.
+- **Contract tests:** fixture events are run through the decoder and
+  `dispatchIndexerWebhooks`, and the actual dispatched payloads are validated
+  against the published schemas with `ajv`. Any mismatch fails CI.
+
+See [docs/events.md](events.md) for the full event catalogue and schema
+references.
 
 ### `player_registered`
 
@@ -139,6 +186,7 @@ or the admin bulk-import endpoints).
 {
   "deliveryId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
   "eventType": "player_registered",
+  "schemaVersion": 1,
   "payload": {
     "player_id": "player-abc123",
     "wallet": "GABCDE...",
@@ -166,6 +214,7 @@ from the Soroban contract event.
 {
   "deliveryId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "eventType": "milestone_submitted",
+  "schemaVersion": 1,
   "payload": {
     "milestone_id": "milestone-001",
     "player_id": "player-abc123",
@@ -192,6 +241,7 @@ Soroban contract event. Approval count drives the player's progress tier
 {
   "deliveryId": "16fd2706-8baf-433b-82eb-8c7fada847da",
   "eventType": "milestone_approved",
+  "schemaVersion": 1,
   "payload": {
     "player_id": "player-abc123",
     "milestone_id": "milestone-001",
@@ -216,6 +266,7 @@ Fires when a scout purchases or renews a subscription tier.
 {
   "deliveryId": "9b2d1c4a-1111-4a22-9c3d-5f6a7b8c9d0e",
   "eventType": "scout_subscribed",
+  "schemaVersion": 1,
   "payload": {
     "scout": "GSCOUT...",
     "tier": "premium",
@@ -242,6 +293,7 @@ details.
 {
   "deliveryId": "2e1f3a4b-2222-4b33-8d4e-6a7b8c9d0e1f",
   "eventType": "contact_unlocked",
+  "schemaVersion": 1,
   "payload": {
     "scout": "GSCOUT...",
     "player_id": "player-abc123",
@@ -268,6 +320,7 @@ Fires when a scout submits a trial offer for a player.
 {
   "deliveryId": "4d5e6f70-3333-4c44-9e5f-7b8c9d0e1f2a",
   "eventType": "trial_offer_logged",
+  "schemaVersion": 1,
   "payload": {
     "offer_id": "offer-1785000000-player-abc123",
     "scout": "GSCOUT...",
@@ -293,6 +346,7 @@ Fires when an admin withdraws accumulated platform fees from the contract.
 {
   "deliveryId": "5e6f7081-4444-4d55-af60-8c9d0e1f2a3b",
   "eventType": "fees_withdrawn",
+  "schemaVersion": 1,
   "payload": {
     "recipient": "GADMIN...",
     "amount": "12500000",

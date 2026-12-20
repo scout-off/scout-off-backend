@@ -1,6 +1,26 @@
+import type { UnixMillis, UnixSeconds } from './utils/time';
+
 export type RetentionStrategy = 'delete' | 'aggregate-then-delete' | 'archive-with-checkpoint';
+
+/**
+ * The unit a retention clock column is stored in.
+ * - 's'   – Unix seconds (branded `UnixSeconds` in repositories)
+ * - 'ms'  – Unix milliseconds (branded `UnixMillis` in repositories)
+ * - 'iso' – ISO-8601 string
+ */
+export type RetentionClock = 's' | 'ms' | 'iso';
+
+/** Maps a declared clock to the TypeScript type repositories must store in that column. */
+export interface RetentionClockTypes {
+  s: UnixSeconds;
+  ms: UnixMillis;
+  iso: string;
+}
+
+export type RetentionClockValue<C extends RetentionClock> = RetentionClockTypes[C];
+
 export const retentionTargets = {
-  profile_views: { column: 'viewed_at', strategy: 'aggregate-then-delete', clock: 'ms', key: 'id' },
+  profile_views: { column: 'viewed_at', strategy: 'aggregate-then-delete', clock: 's', key: 'id' },
   webhook_deliveries: { column: 'created_at', strategy: 'delete', clock: 'ms', key: 'id' },
   security_event_log: { column: 'created_at', strategy: 'delete', clock: 'ms', key: 'id' },
   webhook_dead_letters: { column: 'created_at', strategy: 'delete', clock: 'iso', key: 'id' },
@@ -8,7 +28,40 @@ export const retentionTargets = {
   events: { column: 'created_at', strategy: 'delete', clock: 'ms', key: 'id' },
   audit_log: { column: 'created_at', strategy: 'archive-with-checkpoint', clock: 'iso', key: 'id' },
   data_export_jobs: { column: 'expires_at', strategy: 'delete', clock: 'ms', key: 'id' },
-} as const;
+} as const satisfies Record<
+  string,
+  { column: string; strategy: RetentionStrategy; clock: RetentionClock; key: string }
+>;
+
+export type RetentionTable = keyof typeof retentionTargets;
+
+/**
+ * Returns the declared clock unit for a retention target. Used by the
+ * clock-consistency test to assert that the value a repository actually
+ * stores matches the unit declared here.
+ */
+export function getRetentionClock(table: RetentionTable): RetentionClock {
+  return retentionTargets[table].clock;
+}
+
+/**
+ * Classifies an observed stored timestamp value into the clock unit it
+ * represents, so tests can compare it against `getRetentionClock`.
+ */
+export function detectClockUnit(value: unknown): RetentionClock {
+  if (typeof value === 'string') {
+    if (Number.isNaN(Date.parse(value))) {
+      throw new Error(`Unrecognised timestamp string: ${value}`);
+    }
+    return 'iso';
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    // Values below this threshold (year ~2001 in ms, year ~5138 in s) are
+    // treated as seconds; anything larger is milliseconds.
+    return Math.abs(value) < 1e11 ? 's' : 'ms';
+  }
+  throw new Error(`Unrecognised timestamp value: ${String(value)}`);
+}
 export interface RetentionPolicy {
   table: keyof typeof retentionTargets;
   column: string;

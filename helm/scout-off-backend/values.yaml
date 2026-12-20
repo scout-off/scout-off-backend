@@ -737,6 +737,43 @@ dataVolume:
   persistentVolumeClaim: ""
 
 # -----------------------------------------------------------------------------
+# Persistence (SQLite database volume)
+# -----------------------------------------------------------------------------
+# Controls the PersistentVolumeClaim backing the SQLite database file
+# (env.DB_PATH, mounted at dataVolume.mountPath).
+#
+# Defaults:
+#   - When env.DB_DRIVER is "sqlite" (the chart default), persistence.enabled
+#     defaults to true and the chart templates a PVC so the database survives
+#     pod restarts and upgrades. Leaving it disabled falls back to an emptyDir
+#     and every restart silently discards the database; NOTES.txt prints a
+#     prominent warning in that case.
+#   - When env.DB_DRIVER is "postgres", persistence.enabled defaults to false
+#     (the database lives in PostgreSQL, not on a local volume).
+#
+# If you already manage a claim yourself, set persistence.existingClaim (or
+# the legacy dataVolume.persistentVolumeClaim) to its name; no PVC is then
+# templated and the existing claim is mounted instead.
+#
+# Note: with SQLite the chart forces strategy.type=Recreate so an upgrade never
+# runs two pods against the same database file (see templates/deployment.yaml).
+persistence:
+  # Enable/disable the templated PVC. Leave empty ("") to use the driver-based
+  # default described above (true for sqlite, false for postgres).
+  enabled: ""
+  # Requested storage size for the templated PVC.
+  size: 10Gi
+  # StorageClass name. Leave empty ("") to use the cluster default StorageClass.
+  storageClass: ""
+  # Access modes for the templated PVC. ReadWriteOnce is correct for SQLite:
+  # only one pod may mount the database file at a time.
+  accessModes:
+    - ReadWriteOnce
+  # Name of a pre-existing PVC to mount instead of templating one. When set,
+  # no PVC is created and persistence.enabled is ignored.
+  existingClaim: ""
+
+# -----------------------------------------------------------------------------
 # Service account
 # -----------------------------------------------------------------------------
 serviceAccount:

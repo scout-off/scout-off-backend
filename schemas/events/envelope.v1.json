@@ -1,0 +1,1370 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.com/events/envelope.v1.json",
+  "title": "Webhook Delivery Envelope",
+  "description": "Envelope delivered to webhook receivers and SSE subscribers. The payload shape is determined by eventType and validated against the corresponding versioned event schema.",
+  "type": "object",
+  "required": ["deliveryId", "eventType", "schemaVersion", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "deliveryId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique identifier for this delivery attempt."
+    },
+    "eventType": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The contract event type. Must be one of the published event types.",
+      "enum": [
+        "contract_initialized",
+        "contract_upgraded",
+        "contract_paused",
+        "contract_unpaused",
+        "contract_destroyed",
+        "admin_changed",
+        "admin_added",
+        "admin_removed",
+        "fee_updated",
+        "fee_collected",
+        "fee_withdrawn",
+        "treasury_updated",
+        "treasury_withdrawal",
+        "token_registered",
+        "token_deregistered",
+        "token_updated",
+        "token_minted",
+        "token_burned",
+        "token_transferred",
+        "token_approved",
+        "token_approval_revoked",
+        "token_paused",
+        "token_unpaused",
+        "token_frozen",
+        "token_unfrozen",
+        "token_metadata_updated",
+        "token_supply_changed",
+        "token_cap_updated",
+        "token_blacklisted",
+        "token_unblacklisted",
+        "balance_updated",
+        "allowance_updated",
+        "order_created",
+        "order_filled",
+        "order_cancelled",
+        "order_partially_filled",
+        "trade_executed",
+        "swap_executed",
+        "liquidity_added",
+        "liquidity_removed",
+        "pool_created",
+        "pool_updated",
+        "pool_paused",
+        "pool_unpaused",
+        "position_opened",
+        "position_closed",
+        "position_liquidated",
+        "position_updated",
+        "margin_updated",
+        "collateral_deposited",
+        "collateral_withdrawn",
+        "collateral_liquidated",
+        "oracle_updated",
+        "oracle_price_updated",
+        "oracle_added",
+        "oracle_removed",
+        "price_feed_updated",
+        "governance_proposal_created",
+        "governance_proposal_voted",
+        "governance_proposal_executed",
+        "governance_proposal_cancelled",
+        "governance_vote_cast",
+        "governance_quorum_reached",
+        "governance_delegate_changed",
+        "reward_distributed",
+        "reward_claimed",
+        "reward_schedule_updated",
+        "staking_deposited",
+        "staking_withdrawn",
+        "staking_reward_claimed",
+        "staking_position_created",
+        "staking_position_closed",
+        "validator_registered",
+        "validator_deregistered",
+        "validator_slashed",
+        "validator_rewarded",
+        "bridge_deposit",
+        "bridge_withdrawal",
+        "bridge_completed",
+        "bridge_failed",
+        "bridge_paused",
+        "bridge_unpaused",
+        "escrow_created",
+        "escrow_released",
+        "escrow_refunded",
+        "escrow_disputed",
+        "escrow_resolved",
+        "multisig_transaction_created",
+        "multisig_transaction_approved",
+        "multisig_transaction_executed",
+        "multisig_transaction_revoked",
+        "multisig_owner_added",
+        "multisig_owner_removed",
+        "multisig_threshold_changed",
+        "access_granted",
+        "access_revoked",
+        "role_assigned",
+        "role_revoked",
+        "permission_updated",
+        "config_updated",
+        "parameter_updated",
+        "emergency_shutdown",
+        "emergency_resumed",
+        "upgrade_proposed",
+        "upgrade_executed",
+        "upgrade_cancelled",
+        "migration_completed",
+        "snapshot_created",
+        "checkpoint_created",
+        "batch_completed",
+        "batch_failed",
+        "custom_event",
+        "unknown_event"
+      ]
+    },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Semantic version of the event payload schema. Receivers should validate against the matching schema version.",
+      "examples": ["1.0.0"]
+    },
+    "payload": {
+      "type": "object",
+      "description": "Event-specific payload. Validated against the schema for the eventType at the declared schemaVersion."
+    },
+    "correlationId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional correlation identifier propagated from the originating request or event."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "contract_initialized" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "contract_initialized.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "contract_upgraded" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "contract_upgraded.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "contract_paused" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "contract_paused.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "contract_unpaused" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "contract_unpaused.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "contract_destroyed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "contract_destroyed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "admin_changed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "admin_changed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "admin_added" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "admin_added.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "admin_removed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "admin_removed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "fee_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "fee_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "fee_collected" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "fee_collected.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "fee_withdrawn" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "fee_withdrawn.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "treasury_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "treasury_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "treasury_withdrawal" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "treasury_withdrawal.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_registered" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_registered.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_deregistered" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_deregistered.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_minted" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_minted.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_burned" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_burned.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_transferred" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_transferred.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_approved" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_approved.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_approval_revoked" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_approval_revoked.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_paused" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_paused.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_unpaused" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_unpaused.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_frozen" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_frozen.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_unfrozen" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_unfrozen.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_metadata_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_metadata_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_supply_changed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_supply_changed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_cap_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_cap_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_blacklisted" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_blacklisted.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "token_unblacklisted" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "token_unblacklisted.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "balance_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "balance_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "allowance_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "allowance_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "order_created" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "order_created.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "order_filled" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "order_filled.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "order_cancelled" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "order_cancelled.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "order_partially_filled" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "order_partially_filled.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "trade_executed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "trade_executed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "swap_executed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "swap_executed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "liquidity_added" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "liquidity_added.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "liquidity_removed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "liquidity_removed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "pool_created" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "pool_created.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "pool_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "pool_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "pool_paused" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "pool_paused.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "pool_unpaused" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "pool_unpaused.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "position_opened" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "position_opened.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "position_closed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "position_closed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "position_liquidated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "position_liquidated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "position_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "position_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "margin_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "margin_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "collateral_deposited" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "collateral_deposited.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "collateral_withdrawn" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "collateral_withdrawn.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "collateral_liquidated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "collateral_liquidated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "oracle_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "oracle_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "oracle_price_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "oracle_price_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "oracle_added" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "oracle_added.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "oracle_removed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "oracle_removed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "price_feed_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "price_feed_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "governance_proposal_created" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "governance_proposal_created.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "governance_proposal_voted" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "governance_proposal_voted.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "governance_proposal_executed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "governance_proposal_executed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "governance_proposal_cancelled" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "governance_proposal_cancelled.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "governance_vote_cast" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "governance_vote_cast.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "governance_quorum_reached" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "governance_quorum_reached.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "governance_delegate_changed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "governance_delegate_changed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "reward_distributed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "reward_distributed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "reward_claimed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "reward_claimed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "reward_schedule_updated" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "reward_schedule_updated.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "staking_deposited" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "staking_deposited.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "staking_withdrawn" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "staking_withdrawn.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "staking_reward_claimed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "staking_reward_claimed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "staking_position_created" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "staking_position_created.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "staking_position_closed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "staking_position_closed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "validator_registered" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "validator_registered.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "validator_deregistered" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "validator_deregistered.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "validator_slashed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "validator_slashed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "validator_rewarded" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "validator_rewarded.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "bridge_deposit" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "bridge_deposit.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "bridge_withdrawal" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "bridge_withdrawal.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "bridge_completed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "bridge_completed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "bridge_failed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "bridge_failed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "bridge_paused" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "bridge_paused.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "bridge_unpaused" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "bridge_unpaused.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "escrow_created" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "escrow_created.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "escrow_released" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "escrow_released.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "escrow_refunded" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "escrow_refunded.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "escrow_disputed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "escrow_disputed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "escrow_resolved" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "escrow_resolved.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "multisig_transaction_created" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "multisig_transaction_created.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "multisig_transaction_approved" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "multisig_transaction_approved.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "multisig_transaction_executed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "multisig_transaction_executed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "multisig_transaction_revoked" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "multisig_transaction_revoked.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "multisig_owner_added" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "multisig_owner_added.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "multisig_owner_removed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": { "$ref": "multisig_owner_removed.v1.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": { "const": "multisig_threshold_changed" }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "properties": {
+          "payload": {

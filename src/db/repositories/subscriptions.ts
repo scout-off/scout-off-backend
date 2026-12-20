@@ -7,6 +7,7 @@
  * Driver status: fully on `getDriver()` (async) — works on both SQLite and PostgreSQL.
  */
 import { getDriver, timedQueryAsync } from '../query';
+import type { UnixSeconds } from '../../utils/time';
 
 // ─── Subscription helpers ─────────────────────────────────────────────────────
 
@@ -14,9 +15,12 @@ export interface SubscriptionRow {
   id: number;
   scout_wallet: string;
   tier: string;
-  expires_at: number;
-  cancelled_at: number | null;
-  created_at: number;
+  /** Unix seconds. */
+  expires_at: UnixSeconds;
+  /** Unix seconds, or null while active. */
+  cancelled_at: UnixSeconds | null;
+  /** Unix seconds. */
+  created_at: UnixSeconds;
 }
 
 export async function getLatestSubscription(scoutWallet: string): Promise<SubscriptionRow | null> {
@@ -39,8 +43,8 @@ export async function getSubscriptionsByScout(scoutWallet: string): Promise<Subs
 export async function insertSubscription(p: {
   scout_wallet: string;
   tier: string;
-  expires_at: number;
-  created_at: number;
+  expires_at: UnixSeconds;
+  created_at: UnixSeconds;
 }): Promise<number> {
   const sql = `INSERT INTO subscriptions (scout_wallet, tier, expires_at, created_at) VALUES (?, ?, ?, ?) RETURNING id`;
   return timedQueryAsync(sql, async () => {
@@ -52,13 +56,13 @@ export async function insertSubscription(p: {
 export async function dbRenewSubscription(p: {
   id: number;
   tier: string;
-  expires_at: number;
+  expires_at: UnixSeconds;
 }): Promise<void> {
   const sql = `UPDATE subscriptions SET tier = ?, expires_at = ? WHERE id = ?`;
   await timedQueryAsync(sql, () => getDriver().run(sql, [p.tier, p.expires_at, p.id]));
 }
 
-export async function dbCancelSubscription(p: { id: number; cancelled_at: number }): Promise<void> {
+export async function dbCancelSubscription(p: { id: number; cancelled_at: UnixSeconds }): Promise<void> {
   const sql = `UPDATE subscriptions SET cancelled_at = ? WHERE id = ?`;
   await timedQueryAsync(sql, () => getDriver().run(sql, [p.cancelled_at, p.id]));
 }
