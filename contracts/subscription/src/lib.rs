@@ -11,6 +11,25 @@ use soroban_sdk::{
 };
 
 // ---------------------------------------------------------------------------
+// Register contract interface
+// ---------------------------------------------------------------------------
+
+/// Minimal view of the register contract's player record. Only the fields
+/// needed to validate a contact payment are declared; Soroban's XDR decoding
+/// ignores any additional fields returned by the real contract.
+#[contracttype]
+#[derive(Clone)]
+pub struct RegisterPlayer {
+    pub id: u64,
+    pub active: bool,
+}
+
+#[soroban_sdk::contractclient(name = "RegisterContractClient")]
+pub trait RegisterContractInterface {
+    fn get_player(env: Env, player_id: u64) -> Option<RegisterPlayer>;
+}
+
+// ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
@@ -44,6 +63,9 @@ pub enum DataKey {
     PlatformFeeBalance,
     Subscription(Address),
     ContactFee(Address, u64),
+    /// Address of the register contract used to validate player IDs.
+    /// Appended last to preserve the encoding of existing keys.
+    RegisterContract,
 }
 
 // ---------------------------------------------------------------------------
@@ -136,12 +158,14 @@ impl SubscriptionContract {
         (0, 1, 0)
     }
 
-    /// One-time contract setup. Stores the admin, payment token, and platform fee config.
+    /// One-time contract setup. Stores the admin, payment token, platform fee
+    /// config, and the register contract used to validate player IDs.
     pub fn initialize(
         env: Env,
         admin: Address,
         token: Address,
         platform_fee_bps: u32,
+        register_contract: Address,
     ) -> Result<(), Error> {
         if is_initialized(&env) {
             return Err(Error::AlreadyInitialized);
@@ -156,9 +180,42 @@ impl SubscriptionContract {
         env.storage()
             .instance()
             .set(&DataKey::PlatformFeeBalance, &0i128);
+        env.storage()
+            .instance()
+            .set(&DataKey::RegisterContract, &register_contract);
         set_initialized(&env);
         bump_instance(&env);
         Ok(())
+    }
+
+    /// Configure (or migrate) the register contract address used by
+    /// [`pay_to_contact`] to validate player IDs.
+    ///
+    /// Gated by `DEFAULT_ADMIN` so existing deployments can be pointed at the
+    /// register contract after an upgrade.
+    pub fn set_register_contract(
+        env: Env,
+        caller: Address,
+        register_contract: Address,
+    ) -> Result<(), Error> {
+        if !is_initialized(&env) {
+            return Err(Error::NotInitialized);
+        }
+        access::require_role(
+            &env,
+            &soroban_sdk::Symbol::new(&env, access::DEFAULT_ADMIN),
+            &caller,
+        )?;
+        env.storage()
+            .instance()
+            .set(&DataKey::RegisterContract, &register_contract);
+        bump_instance(&env);
+        Ok(())
+    }
+
+    /// Return the configured register contract address, if any.
+    pub fn get_register_contract(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::RegisterContract)
     }
 
     /// Calculate the subscription fee in stroops.
@@ -277,7 +334,8 @@ impl SubscriptionContract {
 
     /// Pay per-player contact fee and unlock direct contact with a specific player.
     ///
-    /// Verifies no existing contact record exists for (scout, player_id), transfers
+    /// Verifies the player exists in the register contract, then verifies no
+    /// existing contact record exists for (scout, player_id), transfers
     /// contact_fee_xlm from scout to platform, stores the ContactFee flag, and
     /// emits contact_unlocked.
     pub fn pay_to_contact(env: Env, scout: Address, player_id: u64) -> Result<(), Error> {
@@ -294,6 +352,20 @@ impl SubscriptionContract {
         if env.storage().instance().has(&contact_key) {
             bump_instance(&env);
             return Ok(());
+        }
+
+        // Validate the player exists in the register contract before charging.
+        let register_addr: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::RegisterContract)
+            .ok_or(Error::NotInitialized)?;
+        let register = RegisterContractClient::new(&env, &register_addr);
+        let player = register
+            .get_player(&player_id)
+            .ok_or(Error::PlayerNotFound)?;
+        if !player.active {
+            return Err(Error::PlayerNotFound);
         }
 
         // Calculate and transfer contact fee.
@@ -586,6 +658,31 @@ mod tests {
         Env,
     };
 
+    /// Mock register contract used by unit tests. Players registered via
+    /// `register_player` are returned by `get_player`; everything else is
+    /// reported as missing.
+    #[contract]
+    pub struct MockRegisterContract;
+
+    #[contractimpl]
+    impl MockRegisterContract {
+        pub fn register_player(env: Env, player_id: u64, active: bool) {
+            env.storage()
+                .instance()
+                .set(&player_id, &active);
+        }
+
+        pub fn get_player(env: Env, player_id: u64) -> Option<RegisterPlayer> {
+            env.storage()
+                .instance()
+                .get::<u64, bool>(&player_id)
+                .map(|active| RegisterPlayer {
+                    id: player_id,
+                    active,
+                })
+        }
+    }
+
     /// Deploy a Stellar Asset Contract (native SAC) and mint tokens to `to`.
     fn create_token<'a>(env: &'a Env, admin: &Address) -> (TokenClient<'a>, Address) {
         let token_addr = env
@@ -608,6 +705,27 @@ mod tests {
         // Pre-fund any address that will call subscribe — done per test where needed.
         drop(sac);
         (client, admin, token_addr)
+    }
+
+    /// Deploy a mock register contract and register the given player IDs as active.
+    fn setup_register(env: &Env, player_ids: &[u64]) -> Address {
+        let reg_id = env.register_contract(None, MockRegisterContract);
+        let reg = MockRegisterContractClient::new(env, &reg_id);
+        for id in player_ids {
+            reg.register_player(id, &true);
+        }
+        reg_id
+    }
+
+    /// Convenience: initialize the subscription contract with a mock register
+    /// that has player 42 registered as active.
+    fn setup_with_register(
+        env: &Env,
+    ) -> (SubscriptionContractClient<'_>, Address, Address, Address) {
+        let (client, admin, token) = setup(env);
+        let register = setup_register(env, &[42u64]);
+        client.initialize(&admin, &token, &500u32, &register);
+        (client, admin, token, register)
     }
 
     /// Mint `amount` tokens to `to` from the SAC.

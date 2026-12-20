@@ -792,13 +792,21 @@ router
  * @auth Bearer (scout role required; wallet must match authenticated account)
  *
  * DELETE /api/scouts/:wallet/bookmark-folders/:folderId
- * Delete a bookmark folder. Bookmarks move to root (folder_id set to NULL), not deleted.
+ * Delete a bookmark folder and choose what happens to its bookmarks (#2080).
+ * The folder deletion and the bookmark changes are applied in a single
+ * transaction, so a failure leaves both the folder and its bookmarks intact.
  *
  * @param wallet {string} - Scout's Stellar public key
  * @param folderId {integer} - Bookmark folder row ID
- * @response 200 { success: true, data: { deleted: true, folder_id } }
- * @response 400 { success: false, error: string } - Invalid folderId
- * @response 404 { success: false, error: string } - Folder not found
+ * @query mode {string} - 'move-to-root' (default) | 'delete-bookmarks' | 'move-to'
+ *   - move-to-root: bookmarks are kept and moved to the root (folder_id = NULL)
+ *   - delete-bookmarks: bookmarks in the folder are deleted with the folder
+ *   - move-to: bookmarks are moved into `targetFolderId` (required for this mode)
+ * @query targetFolderId {integer} - Destination folder ID; required when mode=move-to,
+ *   must belong to the authenticated scout and differ from `folderId`
+ * @response 200 { success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } }
+ * @response 400 { success: false, error: string } - Invalid folderId, unknown mode, missing/invalid targetFolderId, or targetFolderId equals folderId
+ * @response 404 { success: false, error: string } - Folder not found (or target folder not found / not owned by this scout)
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
 router

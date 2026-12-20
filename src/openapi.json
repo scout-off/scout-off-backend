@@ -4447,7 +4447,7 @@
         ],
         "summary": "Delete a bookmark folder.",
         "operationId": "deleteBookmarkFolderHandler",
-        "description": "Delete a bookmark folder. Bookmarks move to root (folder_id set to NULL), not deleted.",
+        "description": "Delete a bookmark folder. The `mode` query parameter controls what happens to the folder's bookmarks: `move-to-root` (default) sets their folder_id to NULL, `delete-bookmarks` deletes them, and `move-to` moves them into `targetFolderId` (which must belong to the same scout and differ from the folder being deleted). Folder deletion and bookmark changes happen in a single transaction.",
         "parameters": [
           {
             "name": "wallet",
@@ -4466,14 +4466,38 @@
               "type": "integer"
             },
             "description": "Bookmark folder row ID"
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "move-to-root",
+                "delete-bookmarks",
+                "move-to"
+              ],
+              "default": "move-to-root"
+            },
+            "description": "What happens to the folder's bookmarks: move-to-root (default), delete-bookmarks, or move-to (requires targetFolderId)"
+          },
+          {
+            "name": "targetFolderId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Destination folder ID; required when mode=move-to, must be owned by the scout and differ from folderId"
           }
         ],
         "responses": {
           "200": {
-            "description": "{ success: true, data: { deleted: true, folder_id } }"
+            "description": "{ success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } }"
           },
           "400": {
-            "description": "{ success: false, error: string } - Invalid folderId"
+            "description": "{ success: false, error: string } - Invalid folderId, mode, or targetFolderId (missing, not owned, or equal to folderId)"
           },
           "404": {
             "description": "{ success: false, error: string } - Folder not found"
