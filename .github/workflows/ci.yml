@@ -39,6 +39,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Format check
+        run: npm run format:check
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -79,6 +82,9 @@ jobs:
       - name: Validate OpenAPI spec is in sync with route sources
         run: npm run validate:openapi
 
+      - name: Lint OpenAPI spec with Spectral
+        run: npm run lint:openapi
+
       - name: Validate generated TypeScript client
         run: npm run validate:client
 
@@ -104,8 +110,11 @@ jobs:
       - name: Validate Helm env-var wiring (issue #1043)
         run: bash scripts/validate-helm-env-wiring.sh
 
-      - name: Type check (src)
-        run: node node_modules/.bin/tsc --noEmit
+      # `npm run build` type-checks src exactly like `tsc --noEmit` and also
+      # emits dist/, which tests/scripts/reencrypt-webhook-secrets.test.ts
+      # (and the script it exercises) load.
+      - name: Type check and build (src)
+        run: npm run build
 
       - name: Type check (scripts)
         run: node node_modules/.bin/tsc --noEmit -p tsconfig.scripts.json
@@ -173,8 +182,11 @@ jobs:
 
       - run: npm ci
 
-      - name: Type check (src)
-        run: node node_modules/.bin/tsc --noEmit
+      # `npm run build` type-checks src exactly like `tsc --noEmit` and also
+      # emits dist/, which tests/scripts/reencrypt-webhook-secrets.test.ts
+      # (and the script it exercises) load.
+      - name: Type check and build (src)
+        run: npm run build
 
       - name: Run test suite against DB_DRIVER=postgres
         run: npm run test:postgres
@@ -356,7 +368,7 @@ jobs:
             -e CONTRACT_ID=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 \
             -e JWT_SECRET=test-secret-min-32-chars-for-ci-only \
             scout-off-backend:ci
-          
+
           # Wait for the app to become healthy
           attempt=0
           max_attempts=30
@@ -407,9 +419,9 @@ jobs:
           image_size=$(docker images --no-trunc --quiet scout-off-backend:ci | xargs docker inspect -f '{{.Size}}')
           image_size_mb=$((image_size / 1024 / 1024))
           echo "Docker image size: ${image_size_mb}MB"
-          
+
           docker stop scout-off-ci
-          
+
           # Fail if image grew by >10% from a baseline (this is a soft check; adjust as needed)
           # For now just report it; future PRs can establish a baseline
           echo "::notice::Docker image: ${image_size_mb}MB (check regression vs prior builds)"

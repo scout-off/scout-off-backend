@@ -4,9 +4,19 @@
  * IMPORTANT: never include secret values in audit payloads. Only the secret
  * name, action, provider kind, and whether a value was found are recorded.
  *
- * Uses console directly to avoid a circular import with `logger` → `config`
- * → `secrets` → `logger`.
+ * Emitted through the shared logger so audit lines carry the standard level
+ * prefix, redaction and correlation ID.
  */
+
+import { getCorrelationId } from '../utils/requestContext';
+
+// The logger is loaded lazily: it imports src/config.ts, which itself reads
+// secrets through this package. A static import would create the cycle
+// config -> secrets/provider -> audit -> logger -> config.
+function getLogger(): typeof import('../utils/logger').logger {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return (require('../utils/logger') as typeof import('../utils/logger')).logger;
+}
 
 export type SecretsAuditAction = 'get' | 'refresh' | 'watch' | 'apply';
 
@@ -21,9 +31,15 @@ export interface SecretsAuditEvent {
 }
 
 export function auditSecretAccess(event: SecretsAuditEvent): void {
-  const payload = {
-    ...event,
-    ts: new Date().toISOString(),
+  const payload: Record<string, unknown> = {
+    event: 'secrets_audit',
+    action: event.action,
+    name: event.name,
+    provider: event.provider,
+    found: event.found,
   };
-  console.info('[secrets-audit]', JSON.stringify(payload));
+  if (event.detail !== undefined) payload.detail = event.detail;
+  const correlationId = getCorrelationId();
+  if (correlationId) payload.correlationId = correlationId;
+  getLogger().info(payload);
 }

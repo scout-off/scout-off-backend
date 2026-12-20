@@ -4,7 +4,8 @@ const CURRENT_SECRET = 'test-secret';
 const PREVIOUS_SECRET = 'old-test-secret';
 
 process.env.JWT_SECRET = CURRENT_SECRET;
-process.env.CONTRACT_ID = process.env.CONTRACT_ID ?? 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+process.env.CONTRACT_ID =
+  process.env.CONTRACT_ID ?? 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
 
 describe('JWT dual-key verification (src/utils/jwt.ts)', () => {
   afterEach(() => {
@@ -25,6 +26,19 @@ describe('JWT dual-key verification (src/utils/jwt.ts)', () => {
     const token = signJwt({ sub: 'G1', role: 'player' }, { expiresIn: '1h' });
     const decoded = jwt.verify(token, CURRENT_SECRET) as jwt.JwtPayload;
     expect(decoded.sub).toBe('G1');
+  });
+
+  it('uses a rotated current secret without reloading the module', () => {
+    const { signJwt } = load();
+    const rotatedSecret = 'rotated-test-secret';
+    process.env.JWT_SECRET = rotatedSecret;
+
+    try {
+      const token = signJwt({ sub: 'G1' }, { expiresIn: '1h' });
+      expect(jwt.verify(token, rotatedSecret)).toMatchObject({ sub: 'G1' });
+    } finally {
+      process.env.JWT_SECRET = CURRENT_SECRET;
+    }
   });
 
   // ── Default single-secret mode ─────────────────────────────────────────────

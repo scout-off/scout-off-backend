@@ -23,7 +23,7 @@ import {
 import { getTierMeta, tierName } from '../utils/tier';
 import { canAccessPlayer } from '../utils/playerAccess';
 import { hasApiKeyScope } from '../utils/apiKeyScopes';
-import { MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/pagination';
+import { clampPageSize } from '../utils/pagination';
 import { type GraphQLContext } from './context';
 
 // ─── Auth helpers ──────────────────────────────────────────────────────────────
@@ -120,7 +120,7 @@ const Query = {
     _ctx: GraphQLContext,
   ) {
     const page = Math.max(1, args.page ?? 1);
-    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, args.pageSize ?? DEFAULT_PAGE_SIZE));
+    const pageSize = clampPageSize(args.pageSize ?? undefined);
     const offset = (page - 1) * pageSize;
 
     const opts = {
@@ -148,11 +148,7 @@ const Query = {
    * API-key authenticated requests must carry the read:milestones scope.
    * Uses DataLoader under the hood when called as a root query too.
    */
-  async milestones(
-    _parent: unknown,
-    args: { playerId: string },
-    ctx: GraphQLContext,
-  ) {
+  async milestones(_parent: unknown, args: { playerId: string }, ctx: GraphQLContext) {
     assertApiKeyScope(ctx, 'read:milestones');
     const player = await getPlayerById(args.playerId);
     if (!player) {
@@ -171,11 +167,7 @@ const Query = {
    * Requires authentication; scout can only query their own wallet,
    * admins can query any wallet.
    */
-  async scoutSubscription(
-    _parent: unknown,
-    args: { wallet: string },
-    ctx: GraphQLContext,
-  ) {
+  async scoutSubscription(_parent: unknown, args: { wallet: string }, ctx: GraphQLContext) {
     assertAuthenticated(ctx);
     // Restricted API keys need the read:subscription scope (REST's
     // GET /scouts/:wallet/subscription enforces the same scope).

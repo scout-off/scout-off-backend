@@ -55,9 +55,7 @@ export function createWebhookSubscription(
   // issuance time) but is never written back to storage.
   const encryptedSecret = encryptWebhookSecret(finalSecret);
   const eventTypesJson = eventTypes && eventTypes.length > 0 ? JSON.stringify(eventTypes) : null;
-  const encryptedPreviousSecret = previousSecret
-    ? encryptWebhookSecret(previousSecret)
-    : null;
+  const encryptedPreviousSecret = previousSecret ? encryptWebhookSecret(previousSecret) : null;
   const sql = `INSERT INTO webhook_subscriptions 
     (url, secret, scout_wallet, event_types, previous_secret, previous_secret_expires_at) 
     VALUES (?, ?, ?, ?, ?, ?)`;
@@ -72,14 +70,16 @@ export function createWebhookSubscription(
         }
       }
 
-      const info = getDb().prepare(sql).run(
-        url,
-        encryptedSecret,
-        scoutWallet ?? null,
-        eventTypesJson,
-        encryptedPreviousSecret ?? null,
-        previousSecretExpiresAt ?? null,
-      );
+      const info = getDb()
+        .prepare(sql)
+        .run(
+          url,
+          encryptedSecret,
+          scoutWallet ?? null,
+          eventTypesJson,
+          encryptedPreviousSecret ?? null,
+          previousSecretExpiresAt ?? null,
+        );
       return {
         id: Number(info.lastInsertRowid),
         url,
@@ -139,9 +139,7 @@ export function listWebhookSubscriptions(): WebhookSubscription[] {
  */
 export function getWebhookSubscriptionById(id: number): WebhookSubscription | undefined {
   const sql = 'SELECT * FROM webhook_subscriptions WHERE id = ?';
-  return timedQuery(sql, () =>
-    getDb().prepare(sql).get(id) as WebhookSubscription | undefined,
-  );
+  return timedQuery(sql, () => getDb().prepare(sql).get(id) as WebhookSubscription | undefined);
 }
 
 /**
@@ -150,9 +148,7 @@ export function getWebhookSubscriptionById(id: number): WebhookSubscription | un
  */
 export function getWebhookSubscriptionsByScout(scoutWallet: string): WebhookSubscription[] {
   const sql = 'SELECT * FROM webhook_subscriptions WHERE scout_wallet = ? ORDER BY id ASC';
-  return timedQuery(sql, () =>
-    getDb().prepare(sql).all(scoutWallet) as WebhookSubscription[],
-  );
+  return timedQuery(sql, () => getDb().prepare(sql).all(scoutWallet) as WebhookSubscription[]);
 }
 
 /**
@@ -177,14 +173,14 @@ export function ensureLegacyWebhookSubscription(): void {
   if (!config.webhook.enabled || !config.webhook.url) return;
 
   const sql = 'SELECT * FROM webhook_subscriptions WHERE url = ?';
-  const existing = timedQuery(sql, () =>
-    getDb().prepare(sql).get(config.webhook.url) as WebhookSubscription | undefined
+  const existing = timedQuery(
+    sql,
+    () => getDb().prepare(sql).get(config.webhook.url) as WebhookSubscription | undefined,
   );
   if (existing) return;
 
   createWebhookSubscription(config.webhook.url, config.webhook.secret || undefined);
 }
-
 
 /**
  * Update a webhook subscription's previous secret and expiry for rotation.
@@ -216,6 +212,77 @@ export function clearWebhookSubscriptionPreviousSecret(id: number): void {
   timedQuery(sql, () => getDb().prepare(sql).run(id));
 }
 
+/**
+ * Update a subscription's URL and/or event filter, and optionally rotate its
+ * signing secret.
+ *
+ * Scoped to the owning scout wallet so a scout can never modify another
+ * scout's hook (mirrors {@link deleteWebhookSubscription}).
+ *
+ * When `changes.rotateSecret` is set, a fresh secret is generated and the
+ * current one is moved to `previous_secret` until
+ * `changes.previousSecretExpiresAt`, so deliveries signed with the old secret
+ * keep verifying during the rotation window (#686). The new plaintext secret
+ * is returned once, for the API response.
+ *
+ * Returns the updated row (secret still encrypted, like
+ * {@link getWebhookSubscriptionById}) plus the new plaintext secret when
+ * rotated, or undefined when no such row belongs to `scoutWallet`.
+ */
+export function updateWebhookSubscription(
+  id: number,
+  scoutWallet: string,
+  changes: {
+    url?: string;
+    eventTypes?: string[] | null;
+    rotateSecret?: boolean;
+    previousSecretExpiresAt?: string;
+  },
+): { row: WebhookSubscription; plaintextSecret?: string } | undefined {
+  return timedQuery('webhook_subscriptions update', () => {
+    const tx = getDb().transaction(() => {
+      const db = getDb();
+      const current = db
+        .prepare('SELECT * FROM webhook_subscriptions WHERE id = ? AND scout_wallet = ?')
+        .get(id, scoutWallet) as WebhookSubscription | undefined;
+      if (!current) return undefined;
+
+      let plaintextSecret: string | undefined;
+      let secret = current.secret;
+      let previousSecret = current.previous_secret ?? null;
+      let previousSecretExpiresAt = current.previous_secret_expires_at ?? null;
+
+      if (changes.rotateSecret) {
+        plaintextSecret = crypto.randomBytes(32).toString('hex');
+        secret = encryptWebhookSecret(plaintextSecret);
+        // Keep the old (already-encrypted) secret valid while the window is open.
+        previousSecret = current.secret;
+        previousSecretExpiresAt = changes.previousSecretExpiresAt ?? null;
+      }
+
+      const url = changes.url ?? current.url;
+      let eventTypesJson: string | null = current.event_types;
+      if (changes.eventTypes !== undefined) {
+        eventTypesJson =
+          changes.eventTypes && changes.eventTypes.length > 0
+            ? JSON.stringify(changes.eventTypes)
+            : null;
+      }
+
+      db.prepare(
+        `UPDATE webhook_subscriptions
+         SET url = ?, event_types = ?, secret = ?, previous_secret = ?, previous_secret_expires_at = ?
+         WHERE id = ? AND scout_wallet = ?`,
+      ).run(url, eventTypesJson, secret, previousSecret, previousSecretExpiresAt, id, scoutWallet);
+
+      const row = db
+        .prepare('SELECT * FROM webhook_subscriptions WHERE id = ?')
+        .get(id) as WebhookSubscription;
+      return { row, plaintextSecret };
+    });
+    return tx();
+  });
+}
 
 // ─── Endpoint health (#1512) ─────────────────────────────────────────────────
 
@@ -249,8 +316,7 @@ export function recordWebhookSubscriptionFailure(
          WHERE id = ?`,
       ).run(now, now, id);
       const row = db.prepare('SELECT * FROM webhook_subscriptions WHERE id = ?').get(id) as
-        | WebhookSubscription
-        | undefined;
+        WebhookSubscription | undefined;
       if (!row) return undefined;
 
       const streak = row.consecutive_failures ?? 0;
@@ -264,7 +330,15 @@ export function recordWebhookSubscriptionFailure(
         db.prepare(
           `UPDATE webhook_subscriptions SET status = 'suspended', suspended_at = ?, suspended_reason = ? WHERE id = ?`,
         ).run(now, reason, id);
-        return { row: { ...row, status: 'suspended' as const, suspended_at: now, suspended_reason: reason }, justSuspended: true };
+        return {
+          row: {
+            ...row,
+            status: 'suspended' as const,
+            suspended_at: now,
+            suspended_reason: reason,
+          },
+          justSuspended: true,
+        };
       }
       return { row, justSuspended: false };
     });
@@ -284,8 +358,15 @@ export function reactivateWebhookSubscription(id: number, now = Date.now()): boo
 export function countWebhookSubscriptionsByStatus(): Record<WebhookSubscriptionStatus, number> {
   const sql = 'SELECT status, COUNT(*) AS count FROM webhook_subscriptions GROUP BY status';
   return timedQuery(sql, () => {
-    const counts: Record<WebhookSubscriptionStatus, number> = { active: 0, degraded: 0, suspended: 0 };
-    for (const r of getDb().prepare(sql).all() as Array<{ status: WebhookSubscriptionStatus; count: number }>) {
+    const counts: Record<WebhookSubscriptionStatus, number> = {
+      active: 0,
+      degraded: 0,
+      suspended: 0,
+    };
+    for (const r of getDb().prepare(sql).all() as Array<{
+      status: WebhookSubscriptionStatus;
+      count: number;
+    }>) {
       counts[r.status] = r.count;
     }
     return counts;

@@ -67,6 +67,70 @@ export interface SseSubscriber {
 // contact_unlocked for the described use-cases, but we handle all event types
 // so the stream is self-documenting and future-proof.
 
+export function isEventRelevantToWallet(
+  event: BroadcastEvent,
+  wallet: string,
+  playerId?: string,
+): boolean {
+  const p = event.payload;
+
+  switch (event.type) {
+    case 'milestone_approved':
+      // Broadcast to the player who owns the milestone and to scouts watching.
+      return (
+        (playerId !== undefined && p.player_id === playerId) ||
+        p.wallet === wallet ||
+        p.scout === wallet
+      );
+
+    case 'scout_subscribed':
+      return p.scout === wallet || p.wallet === wallet;
+
+    case 'contact_unlocked':
+      return p.scout === wallet || p.wallet === wallet;
+
+    case 'trial_offer_logged':
+      return p.scout === wallet || (playerId !== undefined && p.player_id === playerId);
+
+    case 'trial_offer_accepted':
+    case 'trial_offer_rejected':
+      // Notify the scout who made the offer and the player who responded.
+      return p.scout === wallet || (playerId !== undefined && p.player_id === playerId);
+
+    case 'player_registered':
+      return p.wallet === wallet || (playerId !== undefined && p.player_id === playerId);
+
+    case 'milestone_submitted':
+      return (playerId !== undefined && p.player_id === playerId) || p.validator === wallet;
+
+    case 'fees_withdrawn':
+      return p.recipient === wallet || p.wallet === wallet;
+
+    case 'player_deactivated':
+      // Notify the player themselves and any scout who unlocked their contact.
+      return (
+        (playerId !== undefined && p.player_id === playerId) ||
+        p.wallet === wallet ||
+        p.scout_wallet === wallet
+      );
+
+    case 'player_reactivated':
+      return (playerId !== undefined && p.player_id === playerId) || p.wallet === wallet;
+
+    default:
+      return false;
+  }
+}
+
+/**
+ * Returns true if the event passes the subscriber's optional filter criteria.
+ *
+ * Rules:
+ *  - No filter (undefined) → passes (wildcard / backward-compatible).
+ *  - eventTypes set and non-empty → event.type must be in the set.
+ *  - playerId set → a payload field that carries the player identity
+ *    (player_id, wallet, scout — depending on event type) must match.
+ */
 export function isEventMatchingFilter(
   event: BroadcastEvent,
   filter: SseFilterCriteria | undefined,
@@ -213,12 +277,12 @@ export class EventBroadcaster extends EventEmitter {
     this._redisUnsubscribe = subscribeSseEvents((data: unknown) => {
       const msg = data as { type: string; payload: Record<string, unknown>; origin: string };
       metrics.received++;
-      
+
       // Skip events from our own origin (avoid echo)
       if (msg.origin === INSTANCE_ID) {
         return;
       }
-      
+
       // Local broadcast to subscribers
       metrics.localBroadcasts++;
       this.emit(EventBroadcaster.CHANNEL, {
@@ -257,7 +321,8 @@ export class EventBroadcaster extends EventEmitter {
     };
 
     // Attach listener with the subscriber as the key so we can remove it later.
-    (subscriber as SseSubscriber & { _listener?: (e: BroadcastEvent) => void })._listener = listener;
+    (subscriber as SseSubscriber & { _listener?: (e: BroadcastEvent) => void })._listener =
+      listener;
     this.on(EventBroadcaster.CHANNEL, listener);
 
     logger.debug(
@@ -270,7 +335,8 @@ export class EventBroadcaster extends EventEmitter {
    * Must be called when the client disconnects to prevent memory leaks.
    */
   unsubscribe(subscriber: SseSubscriber): void {
-    const listener = (subscriber as SseSubscriber & { _listener?: (e: BroadcastEvent) => void })._listener;
+    const listener = (subscriber as SseSubscriber & { _listener?: (e: BroadcastEvent) => void })
+      ._listener;
     if (listener) {
       this.off(EventBroadcaster.CHANNEL, listener);
     }
@@ -284,34 +350,36 @@ export class EventBroadcaster extends EventEmitter {
   /**
    * Emit an event to all relevant subscribers.
    * Called by the indexer after persisting a batch of events.
-   * 
+   *
    * When Redis is configured, the event is also published to Redis so other
    * instances can receive it. Events are deduped by origin to avoid double
    * delivery when both a controller and the indexer emit the same logical event.
    */
   broadcast(event: BroadcastEvent): void {
-    logger.debug(`[eventBroadcaster] broadcast type=${event.type} subscribers=${this._subscribers.size}`);
-    
+    logger.debug(
+      `[eventBroadcaster] broadcast type=${event.type} subscribers=${this._subscribers.size}`,
+    );
+
     const origin = INSTANCE_ID;
-    
+
     // Publish to Redis if available
     const redisPublished = publishSseEvent({
       type: event.type,
       payload: event.payload,
       origin,
     });
-    
+
     if (redisPublished) {
       metrics.published++;
       metrics.redisBroadcasts++;
     } else {
       metrics.published++;
     }
-    
+
     // Local broadcast to in-process subscribers
     this.emit(EventBroadcaster.CHANNEL, event);
   }
-  
+
   /**
    * Clean up Redis subscription on destroy.
    */
@@ -326,4 +394,3 @@ export class EventBroadcaster extends EventEmitter {
 /** Convenience accessor for the singleton. */
 /** Convenience accessor for the singleton. */
 export const broadcaster = EventBroadcaster.getInstance();
-
