@@ -41,12 +41,14 @@ import {
 import {
   addBookmark,
   removeBookmark,
+  updateBookmarkHandler,
   listBookmarks,
   createBookmarkFolder,
   listBookmarkFolders,
   deleteBookmarkFolderHandler,
   renameBookmarkFolderHandler,
   addBookmarkSchema,
+  updateBookmarkSchema,
   createBookmarkFolderSchema,
   renameBookmarkFolderSchema,
 } from '../controllers/scoutBookmarksController';
@@ -703,8 +705,12 @@ router
  * Supports ?folderId= query parameter to filter by folder.
  *
  * @param wallet {string} - Scout's Stellar public key
- * @query folderId {integer} - Optional — restrict to one folder
+ * @query folderId {integer|'none'} - Optional — restrict to one folder. Pass
+ *   `folderId=none` (or `unfiled=true`) to list only bookmarks not in any
+ *   folder (`folder_id IS NULL`). Any other non-numeric value returns 400.
+ * @query unfiled {boolean} - Optional — `true` is equivalent to `folderId=none`
  * @response 200 { success: true, data: Array<PlayerSummary & { bookmarked_at, folder_id, note }> }
+ * @response 400 { success: false, error: string } - Invalid folderId filter
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
 router
@@ -725,6 +731,18 @@ router
   .all(methodNotAllowed(['POST', 'GET', 'HEAD']));
 
 /**
+ * PATCH /api/scouts/:wallet/bookmarks/:playerId
+ * Move a bookmark between folders (or to root with `folderId: null`) and/or
+ * edit or clear its note (`note: null`). `created_at` is preserved.
+ *
+ * @param wallet {string} - Scout's Stellar public key
+ * @param playerId {string} - Player's unique identifier (cuid2)
+ * @body { folderId?: number | null, note?: string | null } - Omitted fields are left unchanged
+ * @response 200 { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } }
+ * @response 400 { success: false, error: string } - Invalid body
+ * @response 404 { success: false, error: string } - Bookmark or folder not found
+ * @auth Bearer (scout role required; wallet must match authenticated account)
+ *
  * DELETE /api/scouts/:wallet/bookmarks/:playerId
  * Remove a bookmark. Returns 404 when the bookmark does not exist.
  *
@@ -736,13 +754,24 @@ router
  */
 router
   .route('/:wallet/bookmarks/:playerId')
+  .patch(
+    requireRole('scout'),
+    requireWalletOwner(),
+    requireApiKeyScope('write:bookmarks'),
+    walletRateLimit(),
+    idempotency({
+      requestFingerprint: (req) => `${req.params.wallet}:${req.params.playerId}`,
+    }),
+    validateBody(updateBookmarkSchema),
+    updateBookmarkHandler,
+  )
   .delete(
     requireRole('scout'),
     requireWalletOwner(),
     requireApiKeyScope('write:bookmarks'),
     removeBookmark,
   )
-  .all(methodNotAllowed(['DELETE']));
+  .all(methodNotAllowed(['PATCH', 'DELETE']));
 
 /**
  * POST /api/scouts/:wallet/bookmark-folders
@@ -754,393 +783,3 @@ router
  * @response 400 { success: false, error: string } - Missing/invalid name
  * @auth Bearer (scout role required; wallet must match authenticated account)
  *
- * GET /api/scouts/:wallet/bookmark-folders
- * List all bookmark folders with bookmark counts.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @response 200 { success: true, data: Array<{ id, scout_wallet, name, created_at, bookmark_count }> }
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/bookmark-folders')
-  .post(
-    requireRole('scout'),
-    requireWalletOwner(),
-    requireApiKeyScope('write:bookmarks'),
-    validateBody(createBookmarkFolderSchema),
-    createBookmarkFolder,
-  )
-  .get(
-    requireRole('scout'),
-    requireApiKeyScope('read:bookmarks'),
-    requireWalletOwner(),
-    listBookmarkFolders,
-  )
-  .all(methodNotAllowed(['POST', 'GET', 'HEAD']));
-
-/**
- * PATCH /api/scouts/:wallet/bookmark-folders/:folderId
- * Rename a bookmark folder owned by the authenticated scout.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param folderId {integer} - Bookmark folder row ID
- * @body { name: string }
- * @response 200 { success: true, data: { id, scout_wallet, name, created_at } }
- * @response 400 { success: false, error: string } - Invalid folderId or name
- * @response 404 { success: false, error: string } - Folder not found
- * @response 409 { success: false, error: string } - Name already in use
- * @auth Bearer (scout role required; wallet must match authenticated account)
- *
- * DELETE /api/scouts/:wallet/bookmark-folders/:folderId
- * Delete a bookmark folder. Bookmarks move to root (folder_id set to NULL), not deleted.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param folderId {integer} - Bookmark folder row ID
- * @response 200 { success: true, data: { deleted: true, folder_id } }
- * @response 400 { success: false, error: string } - Invalid folderId
- * @response 404 { success: false, error: string } - Folder not found
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/bookmark-folders/:folderId')
-  .patch(
-    requireRole('scout'),
-    requireWalletOwner(),
-    requireApiKeyScope('write:bookmarks'),
-    validateBody(renameBookmarkFolderSchema),
-    renameBookmarkFolderHandler,
-  )
-  .delete(
-    requireRole('scout'),
-    requireWalletOwner(),
-    requireApiKeyScope('write:bookmarks'),
-    deleteBookmarkFolderHandler,
-  )
-  .all(methodNotAllowed(['PATCH', 'DELETE']));
-
-// ─── Scout saved searches (#486) ──────────────────────────────────────────────
-
-/**
- * POST /api/scouts/:wallet/saved-searches
- * Create a new named saved search.  The filter payload is validated against
- * the same Zod schema used by the live player-filter endpoint. Capped at 20
- * saved searches per scout.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @body { name: string, filters: { region?, position?, minTier? } }
- * @response 201 { success: true, data: { id, scout_wallet, name, filters, created_at } }
- * @response 400 { success: false, error: string } - Invalid request body
- * @response 403 { success: false, error: string } - Wallet mismatch or not the scout role
- * @response 422 { success: false, error: string } - Maximum of 20 saved searches per scout
- * @auth Bearer (scout role required; wallet must match authenticated account)
- *
- * GET /api/scouts/:wallet/saved-searches
- * List all saved searches for the authenticated scout, newest-first.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @response 200 { success: true, data: Array<{ id, scout_wallet, name, filters, created_at }> }
- * @response 403 { success: false, error: string } - Wallet mismatch or not the scout role
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/saved-searches')
-  .post(
-    requireRole('scout'),
-    requireApiKeyScope('write:saved_searches'),
-    requireFeatureFlag(FeatureFlags.SAVED_SEARCHES),
-    requireWalletOwner(),
-    validateBody(createSavedSearchSchema),
-    createSavedSearch,
-  )
-  .get(
-    requireRole('scout'),
-    requireApiKeyScope('read:saved_searches'),
-    requireFeatureFlag(FeatureFlags.SAVED_SEARCHES),
-    requireWalletOwner(),
-    listSavedSearches,
-  )
-  .all(methodNotAllowed(['POST', 'GET', 'HEAD']));
-
-/**
- * PUT /api/scouts/:wallet/saved-searches/:id
- * Update a saved search's name and/or filters. Returns 404 when not found for this scout.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param id {integer} - Row id of the saved search to update
- * @body { name?: string, filters?: { region?, position?, minTier? } }
- * @response 200 { success: true, data: { id, scout_wallet, name, filters, created_at } }
- * @response 400 { success: false, error: string } - Invalid id or request body
- * @response 403 { success: false, error: string } - Wallet mismatch or not the scout role
- * @response 404 { success: false, error: string } - Saved search not found
- * @auth Bearer (scout role required; wallet must match authenticated account)
- *
- * DELETE /api/scouts/:wallet/saved-searches/:id
- * Delete a saved search by its row id.
- * A scout cannot delete another scout's saved searches.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param id {integer} - Row id of the saved search to delete
- * @response 200 { success: true, data: { removed: true, id } }
- * @response 400 { success: false, error: string } - Invalid id
- * @response 403 { success: false, error: string } - Wallet mismatch or not the scout role
- * @response 404 { success: false, error: string } - Saved search not found
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/saved-searches/:id')
-  .put(
-    requireRole('scout'),
-    requireApiKeyScope('write:saved_searches'),
-    requireFeatureFlag(FeatureFlags.SAVED_SEARCHES),
-    requireWalletOwner(),
-    validateBody(updateSavedSearchSchema),
-    updateSavedSearchHandler,
-  )
-  .delete(
-    requireRole('scout'),
-    requireApiKeyScope('write:saved_searches'),
-    requireFeatureFlag(FeatureFlags.SAVED_SEARCHES),
-    requireWalletOwner(),
-    deleteSavedSearchHandler,
-  )
-  .all(methodNotAllowed(['PUT', 'DELETE']));
-
-/**
- * GET /api/scouts/:wallet/saved-searches/:id/run
- * Execute a saved search and return matching players (paginated).
- * Returns 404 when the saved search does not exist for this scout.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param id {integer} - Row id of the saved search to run
- * @query page {integer} - Default 1
- * @query pageSize {integer} - Default 20, max 100
- * @response 200 { success: true, data: { players: PlayerRow[], total, page, pageSize } }
- * @response 403 { success: false, error: string } - Wallet mismatch or not the scout role
- * @response 404 { success: false, error: string } - Saved search not found
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/saved-searches/:id/run')
-  .get(
-    requireRole('scout'),
-    requireApiKeyScope('read:saved_searches'),
-    requireFeatureFlag(FeatureFlags.SAVED_SEARCHES),
-    requireWalletOwner(),
-    runSavedSearch,
-  )
-  .all(methodNotAllowed(['GET', 'HEAD']));
-
-// ─── Webhook subscription management (#806) ───────────────────────────────────
-
-/**
- * POST /api/scouts/:wallet/webhooks
- * Register a webhook URL. Generates a per-subscription HMAC secret returned
- * once in plaintext (AES-256-GCM encrypted at rest); subsequent GETs show a
- * masked value only.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @body { url: string, eventTypes?: ContractEventType[] }
- * @response 201 { success: true, data: { id, url, secret, eventTypes, createdAt } }
- * @response 400 { success: false, error: string } - Invalid URL or unknown event type
- * @response 403 { success: false, error: string } - Wallet mismatch
- * @auth Bearer (scout role required; wallet must match authenticated account)
- *
- * GET /api/scouts/:wallet/webhooks
- * List all active subscriptions (secrets masked — only the last 4 hex chars visible).
- *
- * Registration is subject to the default per-wallet rate limit (#1037).
- *
- * @param wallet {string} - Scout's Stellar public key
- * @response 200 { success: true, data: Array<{ id, url, secret, eventTypes, createdAt }> }
- * @response 403 { success: false, error: string } - Wallet mismatch
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/webhooks')
-  .post(
-    requireRole('scout'),
-    requireWalletOwner(),
-    requireApiKeyScope('write:webhooks'),
-    walletRateLimit(),
-    validateBody(registerWebhookSchema),
-    registerWebhook,
-  )
-  .get(
-    requireRole('scout'),
-    requireApiKeyScope('read:webhooks'),
-    requireWalletOwner(),
-    listWebhooks,
-  )
-  .all(methodNotAllowed(['POST', 'GET', 'HEAD']));
-
-/**
- * GET /api/scouts/:wallet/webhooks/:id
- * Fetch a single subscription. The signing secret is never returned; the
- * response includes the endpoint health fields from migration 038.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param id {integer} - Webhook subscription row ID
- * @response 200 { success: true, data: { id, url, eventTypes, createdAt, status, consecutiveFailures, lastFailureAt, lastSuccessAt, suspendedAt, suspendedReason } }
- * @response 400 { success: false, error: string } - Invalid subscription id
- * @response 403 { success: false, error: string } - Wallet mismatch or subscription belongs to another scout
- * @response 404 { success: false, error: string } - Subscription not found
- * @auth Bearer (scout role required; wallet must match authenticated account)
- *
- * PATCH /api/scouts/:wallet/webhooks/:id
- * Update a subscription's URL and/or event filter. A replacement URL is
- * re-validated (HTTPS-only in production, no private IPs); `rotateSecret: true`
- * issues a fresh signing secret, returned in plaintext once.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param id {integer} - Webhook subscription row ID
- * @body { url?: string, eventTypes?: ContractEventType[], rotateSecret?: boolean }
- * @response 200 { success: true, data: { id, url, eventTypes, createdAt, status, consecutiveFailures, lastFailureAt, lastSuccessAt, suspendedAt, suspendedReason, secret? } }
- * @response 400 { success: false, error: string } - Invalid id, invalid body, or disallowed URL
- * @response 403 { success: false, error: string } - Wallet mismatch or subscription belongs to another scout
- * @response 404 { success: false, error: string } - Subscription not found
- * @auth Bearer (scout role required; wallet must match authenticated account)
- *
- * DELETE /api/scouts/:wallet/webhooks/:id
- * Delete a subscription. Returns 404 when not found or owned by another scout.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param id {integer} - Webhook subscription row ID
- * @response 200 { success: true, data: { removed: true, id } }
- * @response 400 { success: false, error: string } - Invalid id
- * @response 403 { success: false, error: string } - Wallet mismatch
- * @response 404 { success: false, error: string } - Subscription not found
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/webhooks/:id')
-  .get(requireRole('scout'), requireWalletOwner(), requireApiKeyScope('read:webhooks'), getWebhook)
-  .patch(
-    requireRole('scout'),
-    requireWalletOwner(),
-    requireApiKeyScope('write:webhooks'),
-    validateBody(updateWebhookSchema),
-    updateWebhook,
-  )
-  .delete(
-    requireRole('scout'),
-    requireWalletOwner(),
-    requireApiKeyScope('write:webhooks'),
-    deleteWebhook,
-  )
-  .all(methodNotAllowed(['GET', 'HEAD', 'PATCH', 'DELETE']));
-
-/**
- * POST /api/scouts/:wallet/webhooks/:id/test
- * Send a test ping to the registered URL, signed with the subscription secret.
- * Returns 502 when the remote server does not respond with 2xx or is unreachable.
- *
- * Rate limited separately from — and more tightly than — other scout write
- * endpoints (#1037), since each call makes the backend issue an outbound
- * HTTP request to a caller-supplied URL. Default: 5 requests/minute per
- * wallet (WEBHOOK_TEST_RATE_LIMIT_MAX / WEBHOOK_TEST_RATE_LIMIT_WINDOW_MS).
- * Exceeding it returns 429 before any outbound request is attempted.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param id {integer} - Webhook subscription row ID
- * @response 200 { success: true, data: { id, url, statusCode } }
- * @response 400 { success: false, error: string } - Invalid subscription id
- * @response 403 { success: false, error: string } - Wallet mismatch or subscription belongs to another scout
- * @response 404 { success: false, error: string } - Subscription not found
- * @response 429 { success: false, error: string } - Webhook-test rate limit exceeded
- * @response 502 { success: false, error: string, data: { id, url, statusCode? } } - Remote server returned non-2xx or was unreachable
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/webhooks/:id/test')
-  .post(
-    requireRole('scout'),
-    requireWalletOwner(),
-    requireApiKeyScope('write:webhooks'),
-    webhookTestRateLimit,
-    validateBody(emptyBodySchema),
-    testWebhook,
-  )
-  .all(methodNotAllowed(['POST']));
-
-/**
- * POST /api/scouts/:wallet/webhooks/:id/reactivate
- * Reactivate a suspended webhook subscription (#1512). A test ping is sent
- * first and the subscription is reactivated only if it succeeds. Shares the
- * webhook-test rate limit because it also issues an outbound request.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param id {integer} - Webhook subscription row ID
- * @response 200 { success: true, data: { id, url, status: 'active' } }
- * @response 403 { success: false, error: string } - Wallet mismatch or subscription belongs to another scout
- * @response 404 { success: false, error: string } - Subscription not found
- * @response 502 { success: false, error: string } - Test ping failed; subscription stays suspended
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/webhooks/:id/reactivate')
-  .post(
-    requireRole('scout'),
-    requireWalletOwner(),
-    requireApiKeyScope('write:webhooks'),
-    webhookTestRateLimit,
-    validateBody(emptyBodySchema),
-    reactivateWebhook,
-  )
-  .all(methodNotAllowed(['POST']));
-
-/**
- * GET /api/scouts/:wallet/webhooks/:id/deliveries
- * Paginated delivery history for a scout's own webhook subscription.
- * Scoped to the owning wallet; no payload or secret data is returned.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @param id {integer} - Webhook subscription row ID
- * @query status {string} - Optional. Filter by 'failed' or 'succeeded'
- * @query page {integer} - Default 1
- * @query pageSize {integer} - Default 20, max 100
- * @response 200 { success: true, data: DeliveryItem[], total, page, pageSize }
- * @response 400 { success: false, error: string } - Invalid params
- * @response 403 { success: false, error: string } - Subscription belongs to another scout
- * @response 404 { success: false, error: string } - Subscription not found
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
-router
-  .route('/:wallet/webhooks/:id/deliveries')
-  .get(
-    requireRole('scout'),
-    requireApiKeyScope('read:webhooks'),
-    requireWalletOwner(),
-    getScoutWebhookDeliveries,
-  )
-  .all(methodNotAllowed(['GET', 'HEAD']));
-
-/**
- * GET /api/scouts/:wallet/dashboard
- *
- * Consolidated home-screen dashboard for a scout. Returns four independently
- * bounded sections in a single authenticated call:
- *   - subscription: current subscription status
- *   - contacts:     first 10 unlocked contacts (with `_links.full` for pagination)
- *   - bookmarks:    first 10 bookmarked players (with `_links.full` for pagination)
- *   - savedSearches: first 10 saved searches (with `_links.full` for pagination)
- *
- * Each section is fetched via the existing per-resource service functions —
- * no duplicated queries.
- *
- * @param wallet {string} - Scout's Stellar public key
- * @response 200 { success: true, data: { wallet, subscription, contacts, bookmarks, savedSearches } }
- * @response 401 { success: false, error: string } - Missing or invalid token
- * @response 403 { success: false, error: string } - Wallet mismatch
- * @auth Bearer (scout role required; own wallet or admin)
- */
-router
-  .route('/:wallet/dashboard')
-  .get(
-    requireRole('scout', 'admin'),
-    requireApiKeyScope('read:dashboard'),
-    requireWalletOwner(),
-    getScoutDashboard,
-  )
-  .all(methodNotAllowed(['GET', 'HEAD']));
-
-export default router;

@@ -4503,7 +4503,7 @@
         ],
         "summary": "List all bookmarked players with full profile summaries.",
         "operationId": "listBookmarks",
-        "description": "List all bookmarked players with full profile summaries.\nSupports ?folderId= query parameter to filter by folder.",
+        "description": "List all bookmarked players with full profile summaries.\nSupports ?folderId= query parameter to filter by folder, or ?folderId=none\n(or ?unfiled=true) to list bookmarks not in any folder.",
         "parameters": [
           {
             "name": "wallet",
@@ -4519,14 +4519,26 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "string"
             },
-            "description": "Optional — restrict to one folder"
+            "description": "Optional — restrict to one folder, or 'none' for unfiled bookmarks"
+          },
+          {
+            "name": "unfiled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Optional — when true, list only bookmarks not in any folder"
           }
         ],
         "responses": {
           "200": {
             "description": "{ success: true, data: Array<PlayerSummary & { bookmarked_at, folder_id, note }> }"
+          },
+          "400": {
+            "description": "{ success: false, error: string } - Invalid folderId filter"
           }
         },
         "security": [
@@ -4622,6 +4634,83 @@
       }
     },
     "/scouts/{wallet}/bookmarks/{playerId}": {
+      "patch": {
+        "tags": [
+          "scouts"
+        ],
+        "summary": "Move a bookmark between folders and/or edit its note.",
+        "operationId": "updateBookmark",
+        "description": "Move a bookmark between folders (or to root with folderId: null) and/or\nedit its note (null clears the note). created_at is preserved.",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Scout's Stellar public key"
+          },
+          {
+            "name": "playerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Player's unique identifier (cuid2)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "{ folderId?: number | null, note?: string | null }",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "folderId": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "nullable": true
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: { scout_wallet, player_id, folder_id, note, created_at } }"
+          },
+          "400": {
+            "description": "{ success: false, error: string } - Invalid body"
+          },
+          "404": {
+            "description": "{ success: false, error: string } - Bookmark or folder not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": [
+              "write:bookmarks"
+            ]
+          }
+        ],
+        "x-required-role": [
+          "scout"
+        ],
+        "x-api-key-scope": "write:bookmarks",
+        "x-owner-only": true
+      },
       "delete": {
         "tags": [
           "scouts"

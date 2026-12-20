@@ -158,6 +158,7 @@ const corsOptions: CorsOptions = {
     'Retry-After',
     'X-RateLimit-Reputation-Limit',
     'Idempotent-Replayed',
+    'X-Read-After',
   ],
   // credentials cannot be used with a wildcard origin (CORS spec); only enable
   // it when we are using an explicit allowlist or wildcard pattern match

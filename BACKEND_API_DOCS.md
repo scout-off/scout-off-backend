@@ -12,6 +12,8 @@ All endpoints are served from the base URL configured via `PORT` (default: `4000
 - [Response Headers](#response-headers)
 - [Endpoints](#endpoints) — generated OpenAPI spec, see [docs/API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md)
 - [Saved Search Run Endpoint](#saved-search-run-endpoint-get-apiscoutswalletsaved-searchesidrun)
+- [Bookmarks](#bookmarks)
+- [Saved Searches](#saved-searches)
 - [Stubbed Routes](#stubbed-routes)
 - [Error Format](#error-format)
 
@@ -718,6 +720,120 @@ curl -X POST "http://localhost:4000/api/scouts/${WALLET}/saved-searches" \
 # Run it (page 2, 10 results per page)
 curl "http://localhost:4000/api/scouts/${WALLET}/saved-searches/7/run?page=2&pageSize=10" \
   -H "Authorization: Bearer <token>"
+```
+
+---
+
+## Bookmarks
+
+Bookmarks are stored per scout and may optionally belong to a bookmark folder.
+
+### `GET /api/scouts/:wallet/bookmarks`
+
+Lists the scout's bookmarks.
+
+| Parameter  | In    | Type    | Required | Description                                                                                   |
+| ---------- | ----- | ------- | -------- | --------------------------------------------------------------------------------------------- |
+| `wallet`   | path  | string  | ✓        | Scout's Stellar public key                                                                    |
+| `folderId` | query | string  | —        | Numeric folder ID to filter by, or `none` to list only bookmarks not in any folder (`folder_id IS NULL`) |
+| `unfiled`  | query | boolean | —        | When `true`, lists only bookmarks not in any folder (equivalent to `folderId=none`)           |
+
+A non-numeric `folderId` (other than `none`) returns `400` with `VALIDATION_ERROR`.
+
+```bash
+# Bookmarks not in any folder
+curl "http://localhost:4000/api/scouts/${WALLET}/bookmarks?folderId=none" \
+  -H "Authorization: Bearer <token>"
+
+# Equivalent form
+curl "http://localhost:4000/api/scouts/${WALLET}/bookmarks?unfiled=true" \
+  -H "Authorization: Bearer <token>"
+```
+
+### `PATCH /api/scouts/:wallet/bookmarks/:playerId`
+
+Moves a bookmark between folders (or to the root) and/or edits its note. `created_at` is preserved.
+
+**Request body** (strict schema — unknown fields are rejected):
+
+| Field      | Type           | Required | Description                                                                 |
+| ---------- | -------------- | -------- | --------------------------------------------------------------------------- |
+| `folderId` | integer \| null | —        | Target folder ID; `null` moves the bookmark to the root (no folder)         |
+| `note`     | string \| null  | —        | New note; `null` clears the note                                            |
+
+At least one of `folderId` / `note` must be supplied.
+
+**Response `200`**
+
+```json
+{
+  "success": true,
+  "data": {
+    "playerId": "clxyz...",
+    "folderId": 12,
+    "note": "Great defensive prospect",
+    "createdAt": 1700000000
+  }
+}
+```
+
+**Error responses**
+
+| Status | Condition                                                                 |
+| ------ | ------------------------------------------------------------------------- |
+| `400`  | Invalid body (`VALIDATION_ERROR`)                                         |
+| `403`  | Wallet mismatch, missing `write:bookmarks` scope, or folder owned by another scout |
+| `404`  | Bookmark does not exist for this scout                                    |
+
+**Middleware:** Bearer JWT or `X-API-Key` with `write:bookmarks` scope, wallet-ownership check, and an audit log entry on success.
+
+```bash
+# Move to folder 12 and update the note
+curl -X PATCH "http://localhost:4000/api/scouts/${WALLET}/bookmarks/${PLAYER_ID}" \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"folderId":12,"note":"Great defensive prospect"}'
+
+# Move back to the root and clear the note
+curl -X PATCH "http://localhost:4000/api/scouts/${WALLET}/bookmarks/${PLAYER_ID}" \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"folderId":null,"note":null}'
+```
+
+Folder listings (`GET /api/scouts/:wallet/bookmarks/folders`) keep `bookmark_count` accurate after moves.
+
+---
+
+## Saved Searches
+
+Saved searches store a named filter preset per scout. Each saved search exposes a per-search notification toggle and an update timestamp.
+
+### Fields
+
+| Field           | Type    | Description                                                                 |
+| --------------- | ------- | --------------------------------------------------------------------------- |
+| `notifyEnabled` | boolean | Whether alerts are enabled for this saved search (default `true`)           |
+| `updatedAt`     | integer | Unix timestamp (seconds) of the last update; equals `createdAt` until edited |
+
+### `POST /api/scouts/:wallet/saved-searches`
+
+Accepts `notifyEnabled?: boolean` in addition to `name` and `filters` (strict schema). The response includes `notifyEnabled` and `updatedAt`.
+
+### `PATCH /api/scouts/:wallet/saved-searches/:id`
+
+Accepts `notifyEnabled?: boolean` alongside the existing updatable fields. Every update sets `updatedAt` to the current time.
+
+### `GET /api/scouts/:wallet/saved-searches`
+
+Each item in the list includes `notifyEnabled` and `updatedAt`.
+
+```bash
+# Opt out of alerts for saved search 7
+curl -X PATCH "http://localhost:4000/api/scouts/${WALLET}/saved-searches/7" \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"notifyEnabled":false}'
 ```
 
 ---

@@ -69,8 +69,57 @@ export async function deleteBookmark(scoutWallet: string, playerId: string): Pro
 }
 
 /**
+ * Update a bookmark's folder and/or note (#2046). `created_at` is preserved.
+ * Only the provided fields are changed; pass `folderId: null` to move the
+ * bookmark to root, or `note: null` to clear the note.
+ * Returns the updated bookmark, or null when it does not exist.
+ */
+export async function updateBookmark(
+  scoutWallet: string,
+  playerId: string,
+  patch: { folderId?: number | null; note?: string | null },
+): Promise<ScoutBookmarkRow | null> {
+  const sets: string[] = [];
+  const params: (string | number | null)[] = [];
+
+  if (patch.folderId !== undefined) {
+    sets.push('folder_id = ?');
+    params.push(patch.folderId);
+  }
+  if (patch.note !== undefined) {
+    sets.push('note = ?');
+    params.push(patch.note);
+  }
+  if (sets.length === 0) {
+    const sql = `SELECT * FROM scout_bookmarks WHERE scout_wallet = ? AND player_id = ?`;
+    return timedQueryAsync(
+      sql,
+      async () =>
+        (await getDriver().get<ScoutBookmarkRow>(sql, [scoutWallet, playerId])) ?? null,
+    );
+  }
+
+  const sql = `
+    UPDATE scout_bookmarks
+    SET ${sets.join(', ')}
+    WHERE scout_wallet = ? AND player_id = ?
+  `;
+  params.push(scoutWallet, playerId);
+
+  return timedQueryAsync(sql, async () => {
+    const info = await getDriver().run(sql, params);
+    if (info.changes === 0) return null;
+    const selectSql = `SELECT * FROM scout_bookmarks WHERE scout_wallet = ? AND player_id = ?`;
+    return (
+      (await getDriver().get<ScoutBookmarkRow>(selectSql, [scoutWallet, playerId])) ?? null
+    );
+  });
+}
+
+/**
  * List all bookmarks for a scout, ordered by creation time (newest first).
- * Optionally filter by folder_id.
+ * Optionally filter by folder_id. Pass `null` to list only unfiled bookmarks
+ * (`folder_id IS NULL`); pass `undefined` to list all bookmarks.
  */
 export async function getBookmarksByScout(
   scoutWallet: string,
@@ -79,7 +128,14 @@ export async function getBookmarksByScout(
   let sql: string;
   let params: (string | number | null)[];
 
-  if (folderId !== undefined) {
+  if (folderId === null) {
+    sql = `
+      SELECT * FROM scout_bookmarks
+      WHERE scout_wallet = ? AND folder_id IS NULL
+      ORDER BY created_at DESC
+    `;
+    params = [scoutWallet];
+  } else if (folderId !== undefined) {
     sql = `
       SELECT * FROM scout_bookmarks
       WHERE scout_wallet = ? AND folder_id = ?
@@ -251,7 +307,8 @@ export interface BookmarkedPlayerRow extends PlayerRow {
  *
  * @param scoutWallet  The scout's Stellar wallet address.
  * @param folderId     Optional folder filter. When provided, only bookmarks in
- *                     that folder are returned.
+ *                     that folder are returned. Pass `null` to list only
+ *                     unfiled bookmarks (`folder_id IS NULL`).
  */
 export async function getBookmarkedPlayersWithDetails(
   scoutWallet: string,
@@ -263,7 +320,20 @@ export async function getBookmarkedPlayersWithDetails(
   let sql: string;
   let params: (string | number | null)[];
 
-  if (folderId !== undefined) {
+  if (folderId === null) {
+    sql = `
+      SELECT
+        p.*,
+        b.created_at AS bookmarked_at,
+        b.folder_id  AS bookmark_folder_id,
+        b.note       AS bookmark_note
+      FROM scout_bookmarks b
+      INNER JOIN players p ON p.player_id = b.player_id
+      WHERE b.scout_wallet = ? AND b.folder_id IS NULL
+      ORDER BY b.created_at DESC
+    `;
+    params = [scoutWallet];
+  } else if (folderId !== undefined) {
     sql = `
       SELECT
         p.*,
@@ -310,7 +380,15 @@ export async function countBookmarkedPlayers(
   let sql: string;
   let params: (string | number | null)[];
 
-  if (folderId !== undefined) {
+  if (folderId === null) {
+    sql = `
+      SELECT COUNT(*) AS cnt
+      FROM scout_bookmarks b
+      INNER JOIN players p ON p.player_id = b.player_id
+      WHERE b.scout_wallet = ? AND b.folder_id IS NULL
+    `;
+    params = [scoutWallet];
+  } else if (folderId !== undefined) {
     sql = `
       SELECT COUNT(*) AS cnt
       FROM scout_bookmarks b

@@ -50,6 +50,7 @@ export const createSavedSearchSchema = z
   .object({
     name: z.string().min(1, 'name is required').max(100, 'name must be 100 characters or fewer'),
     filters: savedSearchFilterSchema,
+    notifyEnabled: z.boolean().optional(),
   })
   .strict();
 
@@ -62,6 +63,7 @@ export const updateSavedSearchSchema = z
   .object({
     name: z.string().min(1).max(100).optional(),
     filters: savedSearchFilterSchema.optional(),
+    notifyEnabled: z.boolean().optional(),
   })
   .strict();
 
@@ -76,8 +78,8 @@ export type UpdateSavedSearchRequest = z.infer<typeof updateSavedSearchSchema>;
  * The filter payload is validated against savedSearchFilterSchema so it can
  * always be safely passed to the player-filter query builder.
  *
- * @body { name: string, filters: { region?, position?, minTier? } }
- * @response 201 { success: true, data: { id, scout_wallet, name, filters, created_at } }
+ * @body { name: string, filters: { region?, position?, minTier? }, notifyEnabled?: boolean }
+ * @response 201 { success: true, data: { id, scout_wallet, name, filters, notifyEnabled, created_at, updated_at } }
  * @response 400 Invalid request body
  * @response 403 Wallet mismatch or not the scout role
  * @auth Bearer (scout role required; wallet must match authenticated account)
@@ -96,7 +98,7 @@ export async function createSavedSearch(
     return;
   }
 
-  const { name, filters } = parsed.data;
+  const { name, filters, notifyEnabled } = parsed.data;
   const wallet = req.params.wallet as string;
 
   // Enforce saved searches limit
@@ -111,12 +113,15 @@ export async function createSavedSearch(
 
   const now = Math.floor(Date.now() / 1000);
   const filtersJson = JSON.stringify(filters);
+  const notifyFlag = notifyEnabled === undefined ? 1 : notifyEnabled ? 1 : 0;
 
   const id = await insertSavedSearch({
     scout_wallet: wallet,
     name,
     filters: filtersJson,
+    notify_enabled: notifyFlag,
     created_at: now,
+    updated_at: now,
   });
 
   logger.info({ scout: wallet, id, name, action: 'saved_search_created' });
@@ -128,7 +133,9 @@ export async function createSavedSearch(
       scout_wallet: wallet,
       name,
       filters,
+      notifyEnabled: notifyFlag === 1,
       created_at: now,
+      updated_at: now,
     },
   });
 }
@@ -140,7 +147,7 @@ export async function createSavedSearch(
  * Filters are returned as parsed objects (not raw JSON strings) for
  * convenient client consumption.
  *
- * @response 200 { success: true, data: Array<{ id, scout_wallet, name, filters, created_at }> }
+ * @response 200 { success: true, data: Array<{ id, scout_wallet, name, filters, notifyEnabled, created_at, updated_at }> }
  * @response 403 Wallet mismatch or not the scout role
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
@@ -156,7 +163,9 @@ export async function listSavedSearches(
     scout_wallet: row.scout_wallet,
     name: row.name,
     filters: JSON.parse(row.filters) as SavedSearchFilters,
+    notifyEnabled: row.notify_enabled === 1,
     created_at: row.created_at,
+    updated_at: row.updated_at ?? row.created_at,
   }));
 
   res.json({ success: true, data });
@@ -205,8 +214,8 @@ export async function deleteSavedSearchHandler(
  * Returns 404 when no matching saved search is found for this scout.
  *
  * @param id  {number} - Row id of the saved search to update
- * @body { name?: string, filters?: { region?, position?, minTier? } }
- * @response 200 { success: true, data: { id, scout_wallet, name, filters, created_at } }
+ * @body { name?: string, filters?: { region?, position?, minTier? }, notifyEnabled?: boolean }
+ * @response 200 { success: true, data: { id, scout_wallet, name, filters, notifyEnabled, created_at, updated_at } }
  * @response 400 Invalid request body
  * @response 403 Wallet mismatch or not the scout role
  * @response 404 Saved search not found
@@ -232,16 +241,19 @@ export async function updateSavedSearchHandler(
     return;
   }
 
-  const { name, filters } = parsed.data;
+  const { name, filters, notifyEnabled } = parsed.data;
   const wallet = req.params.wallet as string;
 
   // Build updates object
-  const updates: { name?: string; filters?: string } = {};
+  const updates: { name?: string; filters?: string; notify_enabled?: number } = {};
   if (name !== undefined) {
     updates.name = name;
   }
   if (filters !== undefined) {
     updates.filters = JSON.stringify(filters);
+  }
+  if (notifyEnabled !== undefined) {
+    updates.notify_enabled = notifyEnabled ? 1 : 0;
   }
 
   const updated = await updateSavedSearch(id, wallet, updates);
@@ -266,7 +278,9 @@ export async function updateSavedSearchHandler(
       scout_wallet: row.scout_wallet,
       name: row.name,
       filters: JSON.parse(row.filters) as SavedSearchFilters,
+      notifyEnabled: row.notify_enabled === 1,
       created_at: row.created_at,
+      updated_at: row.updated_at ?? row.created_at,
     },
   });
 }

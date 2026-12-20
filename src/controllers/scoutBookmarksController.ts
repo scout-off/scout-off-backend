@@ -21,6 +21,7 @@ import {
   renameBookmarkFolder,
   deleteBookmarkFolder,
   moveBookmarksToRoot,
+  updateBookmark,
   PlayerRow,
 } from '../db';
 import { getTierMeta } from '../utils/tier';
@@ -48,6 +49,13 @@ export const createBookmarkFolderSchema = z
 
 // Rename uses the same name rules as creation.
 export const renameBookmarkFolderSchema = createBookmarkFolderSchema;
+
+export const updateBookmarkSchema = z
+  .object({
+    folderId: z.number().int().optional().nullable(),
+    note: z.string().max(2000).optional().nullable(),
+  })
+  .strict();
 
 // ─── Serialization (mirrors filterPlayers in playerController.ts) ─────────────
 
@@ -154,10 +162,62 @@ export async function removeBookmark(
 }
 
 /**
+ * PATCH /api/scouts/:wallet/bookmarks/:playerId
+ *
+ * Move a bookmark between folders (or to root with folderId: null) and/or
+ * edit its note (null clears the note).  created_at is preserved.
+ * Returns 404 when the bookmark does not exist or the target folder belongs
+ * to another scout.
+ */
+export async function updateBookmarkHandler(
+  req: Request,
+  res: Response,
+  _next: NextFunction,
+): Promise<void> {
+  const { playerId } = req.params as { playerId: string };
+  const wallet = req.params.wallet as string;
+  const { folderId, note } = req.body as { folderId?: number | null; note?: string | null };
+
+  // If a folder is targeted, verify it belongs to this scout
+  if (folderId !== undefined && folderId !== null) {
+    const folder = await getBookmarkFolderById(folderId, wallet);
+    if (!folder) {
+      res.status(404).json({ success: false, error: 'Folder not found' });
+      return;
+    }
+  }
+
+  const updated = await updateBookmark(wallet, playerId, { folderId, note });
+  if (!updated) {
+    res.status(404).json({ success: false, error: 'Bookmark not found' });
+    return;
+  }
+
+  logger.info({
+    scout: wallet,
+    playerId,
+    folderId: updated.folder_id,
+    action: 'bookmark_updated',
+  });
+
+  res.json({
+    success: true,
+    data: {
+      scout_wallet: wallet,
+      player_id: updated.player_id,
+      folder_id: updated.folder_id,
+      note: updated.note,
+      created_at: updated.created_at,
+    },
+  });
+}
+
+/**
  * GET /api/scouts/:wallet/bookmarks
  *
  * List all bookmarked players for the authenticated scout.
- * Supports ?folderId= query parameter to filter by folder.
+ * Supports ?folderId= to filter by folder, ?folderId=none or ?unfiled=true
+ * to list bookmarks not in any folder (folder_id IS NULL).
  * Returns full player profile summaries (same shape as the player list endpoint).
  *
  * Uses a single JOIN query (getBookmarkedPlayersWithDetails) instead of
@@ -169,18 +229,46 @@ export async function listBookmarks(
   res: Response,
   _next: NextFunction,
 ): Promise<void> {
-  const folderId = req.query.folderId ? parseInt(req.query.folderId as string, 10) : undefined;
+  const rawFolderId = req.query.folderId;
+  const rawUnfiled = req.query.unfiled;
+
+  let unfiled = false;
+  let folderId: number | undefined;
+
+  if (rawUnfiled !== undefined) {
+    const value = String(rawUnfiled).toLowerCase();
+    if (value !== 'true' && value !== 'false') {
+      res.status(400).json({ success: false, error: 'Invalid unfiled filter' });
+      return;
+    }
+    unfiled = value === 'true';
+  }
+
+  if (rawFolderId !== undefined && rawFolderId !== '') {
+    const value = String(rawFolderId);
+    if (value.toLowerCase() === 'none') {
+      unfiled = true;
+    } else {
+      if (!/^\d+$/.test(value)) {
+        res.status(400).json({ success: false, error: 'Invalid folderId' });
+        return;
+      }
+      folderId = parseInt(value, 10);
+    }
+  }
 
   const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
   const pageSize = clampPageSize(req.query.pageSize ?? DEFAULT_PAGE_SIZE);
   const offset = (page - 1) * pageSize;
 
   // Single JOIN query — replaces the previous per-bookmark getPlayerById() loop.
-  const rows = await getBookmarkedPlayersWithDetails(req.params.wallet as string, folderId, {
-    limit: pageSize,
-    offset,
-  });
-  const total = await countBookmarkedPlayers(req.params.wallet as string, folderId);
+  const rows = await getBookmarkedPlayersWithDetails(
+    req.params.wallet as string,
+    folderId,
+    { limit: pageSize, offset },
+    unfiled,
+  );
+  const total = await countBookmarkedPlayers(req.params.wallet as string, folderId, unfiled);
 
   const enriched = rows.map((row) => ({
     ...serializePlayer(row),

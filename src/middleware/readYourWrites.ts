@@ -1,19 +1,27 @@
 /** Request-scoped read-your-writes routing for optional PostgreSQL replicas. */
-import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
+import { config } from '../config';
+import { runWithRequestContext } from '../utils/requestContext';
 
-interface ReadContext {
-  allowReplica: boolean;
-}
-const requestContext = new AsyncLocalStorage<ReadContext>();
+const HKDF_INFO = 'read-after-v1';
 
 function ttlMs(): number {
-  const seconds = Number(process.env.DATABASE_READ_AFTER_SECONDS ?? '10');
-  return Number.isFinite(seconds) && seconds >= 1 && seconds <= 3600 ? seconds * 1000 : 10000;
+  return config.databaseReadAfterSeconds * 1000;
 }
+
+/**
+ * Dedicated signing key for read-after markers. Prefers an explicit
+ * READ_AFTER_SECRET; otherwise derives a key from the JWT secret via HKDF so
+ * the JWT signing key is never reused directly for an unrelated purpose.
+ */
 function secret(): string {
-  return process.env.JWT_SECRET ?? '';
+  if (config.readAfterSecret) return config.readAfterSecret;
+  const jwtSecret = config.jwtSecret;
+  if (!jwtSecret) return '';
+  return Buffer.from(
+    crypto.hkdfSync('sha256', Buffer.from(jwtSecret, 'utf8'), Buffer.alloc(0), Buffer.from(HKDF_INFO, 'utf8'), 32),
+  ).toString('hex');
 }
 function signedAt(time: number): string {
   const digest = crypto.createHmac('sha256', secret()).update(String(time)).digest('hex');
@@ -33,6 +41,9 @@ export function verifyReadAfter(token: string | undefined, now = Date.now()): bo
 export function canReadReplica(): boolean {
   return requestContext.getStore()?.allowReplica === true;
 }
+function isSecureRequest(req: Request): boolean {
+  return config.nodeEnv === 'production' || req.secure || req.get('X-Forwarded-Proto') === 'https';
+}
 export function readConsistencyMiddleware(req: Request, res: Response, next: NextFunction): void {
   const readOnly = req.method === 'GET' || req.method === 'HEAD';
   const header = req.get('X-Read-After');
@@ -44,11 +55,11 @@ export function readConsistencyMiddleware(req: Request, res: Response, next: Nex
     // force extra primary reads but never allows stale reads after a write.
     const value = signedAt(Date.now());
     res.setHeader('X-Read-After', value);
-    res.setHeader(
+    const secure = isSecureRequest(req) ? '; Secure' : '';
+    res.append(
       'Set-Cookie',
-      `scout_read_after=${value}; Max-Age=${Math.ceil(ttlMs() / 1000)}; Path=/; HttpOnly; SameSite=Lax; Secure`,
+      `scout_read_after=${value}; Max-Age=${Math.ceil(ttlMs() / 1000)}; Path=/; HttpOnly; SameSite=Lax${secure}`,
     );
-    res.setHeader('Access-Control-Expose-Headers', 'X-Read-After');
   }
-  requestContext.run({ allowReplica }, next);
+  runWithRequestContext({ allowReplica }, next);
 }
