@@ -70,6 +70,68 @@ export const typeDefs = /* GraphQL */ `
     created_at: Int!
   }
 
+  type Bookmark {
+    id: ID!
+    scout_wallet: String!
+    player_id: String!
+    folder_id: String
+    note: String
+    created_at: Int!
+    player: Player
+  }
+
+  type BookmarkFolder {
+    id: ID!
+    scout_wallet: String!
+    name: String!
+    description: String
+    created_at: Int!
+    updated_at: Int
+    bookmarkCount: Int!
+  }
+
+  type SavedSearch {
+    id: ID!
+    scout_wallet: String!
+    name: String!
+    filters: String
+    created_at: Int!
+    updated_at: Int
+  }
+
+  type Recommendation {
+    id: ID!
+    scout_wallet: String!
+    player_id: String!
+    score: Float
+    reason: String
+    created_at: Int!
+    player: Player
+  }
+
+  type CursorPageInfo {
+    hasNextPage: Boolean!
+    endCursor: String
+  }
+
+  type BookmarkConnection {
+    nodes: [Bookmark!]!
+    pageInfo: CursorPageInfo!
+  }
+
+  type RecommendationConnection {
+    nodes: [Recommendation!]!
+    pageInfo: CursorPageInfo!
+  }
+
+  type Scout {
+    wallet: String!
+    bookmarks(folderId: String, first: Int, after: String): BookmarkConnection!
+    bookmarkFolders: [BookmarkFolder!]!
+    savedSearches: [SavedSearch!]!
+    recommendations(first: Int, after: String): RecommendationConnection!
+  }
+
   type Query {
     """
     Fetch a single player by ID. Returns null if not found or deactivated.
@@ -97,5 +159,11 @@ export const typeDefs = /* GraphQL */ `
     Active subscription status for a scout wallet.
     """
     scoutSubscription(wallet: String!): ScoutSubscription
+
+    """
+    Scout-owned read models (bookmarks, folders, saved searches, recommendations).
+    Only accessible to the wallet owner or an admin.
+    """
+    scout(wallet: String!): Scout
   }
 `;

@@ -331,3 +331,52 @@ export async function countBookmarkedPlayers(
   const rows = await timedQueryAsync(sql, () => getDriver().all<{ cnt: number }>(sql, params));
   return Number(rows[0]?.cnt ?? 0);
 }
+
+/**
+ * Lightweight attribute row returned by getBookmarkedPlayerAttributes().
+ * Carries only the fields needed for preference derivation (region/position)
+ * plus the player's active flag.
+ */
+export interface BookmarkedPlayerAttributesRow {
+  player_id: string;
+  region: string | null;
+  position: string | null;
+  is_active: number | boolean | null;
+}
+
+/**
+ * Fetch only the preference-relevant attributes (region, position) of a
+ * scout's bookmarked players in a single JOIN query (#2069). Replaces the
+ * N+1 pattern of calling getPlayerById() once per bookmark row inside
+ * buildRecommendations().
+ *
+ * Semantics:
+ * - INNER JOIN on players, matching getBookmarkedPlayersWithDetails(): bookmarks
+ *   whose player_id no longer exists in the players table are silently dropped.
+ * - Deactivated bookmarked players ARE included. Preference derivation is
+ *   based on the scout's historical interest in a player's region/position,
+ *   which remains meaningful even if the player is no longer active; excluding
+ *   them would make recommendations change whenever a bookmarked player is
+ *   deactivated. Callers that want to exclude inactive players can filter on
+ *   the returned `is_active` flag.
+ *
+ * @param scoutWallet  The scout's Stellar wallet address.
+ */
+export async function getBookmarkedPlayerAttributes(
+  scoutWallet: string,
+): Promise<BookmarkedPlayerAttributesRow[]> {
+  const sql = `
+    SELECT
+      p.player_id AS player_id,
+      p.region    AS region,
+      p.position  AS position,
+      p.is_active AS is_active
+    FROM scout_bookmarks b
+    INNER JOIN players p ON p.player_id = b.player_id
+    WHERE b.scout_wallet = ?
+    ORDER BY b.created_at DESC
+  `;
+  return timedQueryAsync(sql, () =>
+    getDriver().all<BookmarkedPlayerAttributesRow>(sql, [scoutWallet]),
+  );
+}

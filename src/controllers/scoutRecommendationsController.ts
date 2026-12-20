@@ -17,6 +17,14 @@
  *   3. contact_unlocks      — already contacted (excluded from results)
  *   4. audit_log events     — player_viewed events for implicit interest
  *
+ * Bookmark enrichment (#2069): bookmark region/position signals are loaded in a
+ * single JOIN query (`getBookmarkedPlayerAttributes`) instead of one
+ * `getPlayerById` call per bookmark.  Deactivated bookmarked players
+ * (is_active = 0) are still included in preference derivation — the bookmark
+ * itself is an expression of scout intent, and the previous per-bookmark
+ * lookup also returned them (it did not filter on is_active).  Deactivated
+ * players remain excluded from the candidate pool.
+ *
  * Exclusions: already-contacted players, deactivated players (is_active = 0).
  *
  * Pagination: cursor-based (cursor = last player_id of previous page).
@@ -28,9 +36,8 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import {
   getSavedSearchesByScout,
-  getBookmarksByScout,
+  getBookmarkedPlayerAttributes,
   getContactUnlocksByScout,
-  getPlayerById,
   queryPlayers,
   type PlayerRow,
   type SavedSearchRow,
@@ -67,6 +74,13 @@ interface SavedSearchFilters {
   region?: string;
   position?: string;
   minTier?: number;
+}
+
+/** Minimal player attributes needed to derive bookmark-based preferences. */
+interface BookmarkedPlayerAttributes {
+  player_id: string;
+  region: string | null;
+  position: string | null;
 }
 
 interface ScoutPreferences {
@@ -119,7 +133,7 @@ interface RecommendationsPage {
  */
 function derivePreferences(
   savedSearches: SavedSearchRow[],
-  bookmarkedPlayers: PlayerRow[],
+  bookmarkedPlayers: BookmarkedPlayerAttributes[],
   contactedIds: Set<string>,
 ): ScoutPreferences {
   const regionWeights = new Map<string, number>();
@@ -291,16 +305,12 @@ async function buildRecommendations(wallet: string): Promise<{
 }> {
   // ── 1. Gather input signals ───────────────────────────────────────────────
   const savedSearches = await getSavedSearchesByScout(wallet);
-  const bookmarkRows = await getBookmarksByScout(wallet);
   const contactUnlocks = await getContactUnlocksByScout(wallet);
 
-  // Enrich bookmarks with full player rows for region/position extraction
-  const bookmarkedPlayersRaw = await Promise.all(
-    bookmarkRows.map((b) => getPlayerById(b.player_id)),
-  );
-  const bookmarkedPlayers: PlayerRow[] = bookmarkedPlayersRaw.filter(
-    (p): p is PlayerRow => p !== null,
-  );
+  // Enrich bookmarks with region/position in a single JOIN query (#2069).
+  // Deactivated bookmarked players are intentionally included here (see
+  // module JSDoc); they are still excluded from the candidate pool.
+  const bookmarkedPlayers = await getBookmarkedPlayerAttributes(wallet);
 
   const contactedIds = new Set<string>(contactUnlocks.map((u) => u.player_id));
 
