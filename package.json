@@ -183,12 +183,6 @@
           "^@paralleldrive/cuid2$": "<rootDir>/__mocks__/@paralleldrive/cuid2.js",
           "^multiformats/cid$": "<rootDir>/__mocks__/multiformats/cid.js"
         },
-        "globals": {
-          "ts-jest": {
-            "diagnostics": false,
-            "tsconfig": "<rootDir>/tsconfig.eslint.json"
-          }
-        },
         "collectCoverageFrom": [
           "src/**/*.ts",
           "!src/**/*.d.ts"
@@ -216,28 +210,12 @@
           "^.+\\.tsx?$": [
             "ts-jest",
             {
-              "diagnostics": false
+              "diagnostics": false,
+              "tsconfig": "<rootDir>/tsconfig.eslint.json"
             }
-          ],
-          "^.+\\.js$": "ts-jest"
-        },
-        "transformIgnorePatterns": [
-          "/node_modules/(?!(@stellar/stellar-sdk|uint8array-extras|@exodus/bytes|@noble/ed25519|@noble/hashes)/)"
-        ],
-        "globals": {
-          "ts-jest": {
-            "diagnostics": false
-          }
+          ]
         }
       }
     ]
-  },
-  "overrides": {
-    "brace-expansion": "2.1.7",
-    "@graphql-tools/utils": "12.0.3",
-    "axios": "$axios"
-  },
-  "allowScripts": {
-    "better-sqlite3": true
   }
 }
