@@ -5,6 +5,7 @@ import app, { setDraining } from './app';
 import config from './config';
 import { logger } from './utils/logger';
 import { initDb, closeDb, fetchLastIndexedLedger, persistLastIndexedLedger } from './db';
+import { startReadReplicas } from './db/read-replica';
 import { stellarHealth, stellarBreaker } from './services/stellar';
 import { checkHealth, retryPendingPins, reconcilePendingPins, ipfsBreaker } from './services/ipfs';
 import { indexEvents } from './services/indexer';
@@ -57,6 +58,10 @@ async function start() {
     logger.error('Failed to initialize database:', err);
     process.exit(1);
   }
+
+  // Probe and start PostgreSQL read replicas when DATABASE_READ_URLS is set
+  // (#2004). No-op for SQLite or when no replica URLs are configured.
+  startReadReplicas();
 
   // Initialise the token revocation blocklist (prune expired rows, schedule
   // background pruning, and kick off a non-blocking Redis warm-up sync).
@@ -212,139 +217,4 @@ async function startServer() {
 
   // Scheduled audit-log hash-chain verification (#1539): verifies new audit
   // rows incrementally every AUDIT_VERIFY_INTERVAL_MS and walks the whole
-  // chain every AUDIT_FULL_VERIFY_INTERVAL_MS. Progress is checkpointed in
-  // indexer_state, so a restart resumes instead of re-walking the table.
-  const runAuditVerify = withJobTracking(async () => {
-    try {
-      await runScheduledAuditChainVerification({
-        shouldStop: () => isShuttingDown,
-      });
-    } catch (err) {
-      logger.error('Audit chain verification error:', (err as Error).message);
-    }
-  });
-
-  void runAuditVerify();
-  const auditVerifyInterval = setInterval(runAuditVerify, config.auditVerify.intervalMs);
-
-  // ── Graceful shutdown ──────────────────────────────────────────────────────
-  // Deadline-driven drain sequence (#1315, #1538). The implementation lives in
-  // src/shutdown.ts so it can be tested without booting the whole process:
-  //   1. Flip draining flag  → readiness returns 503 and responses carry
-  //                            `Connection: close`
-  //   2. Optional pre-stop delay (SHUTDOWN_PRESTOP_DELAY_MS)
-  //   3. Stop schedulers     → no new jobs start
-  //   4. Await in-flight jobs (bounded by SHUTDOWN_JOB_DRAIN_MS)
-  //   5. Drain SSE sessions  → send session_ended(server_shutdown)
-  //   6. server.close()      → stop accepting new connections
-  //   7. Await in-flight requests (bounded by SHUTDOWN_REQUEST_DRAIN_MS)
-  //   8. server.closeAllConnections() for anything still connected
-  //   9. Close Redis, DB, tracing within SHUTDOWN_CLEANUP_RESERVE_MS
-  //  10. exit with the provided exit code, or 1 if a cleanup step failed
-
-  const SHUTDOWN_TIMEOUT_MS = config.shutdown.timeoutMs;
-  const SHUTDOWN_PRESTOP_DELAY_MS = config.shutdown.prestopDelayMs;
-  const SHUTDOWN_REQUEST_DRAIN_MS =
-    config.shutdown.requestDrainMs ?? Math.floor(SHUTDOWN_TIMEOUT_MS * 0.5);
-  const SHUTDOWN_CLEANUP_RESERVE_MS = config.shutdown.cleanupReserveMs;
-
-  const shutdown = async (signal: string, exitCode = 0) => {
-    if (isShuttingDown) return;
-    isShuttingDown = true;
-    logger.info(`Received ${signal}, starting graceful shutdown...`);
-
-    // Last-resort watchdog. runShutdown() is deadline-driven and always runs
-    // the cleanup, so this should never fire; it only protects against a hang
-    // in a native dependency.
-    const watchdog = setTimeout(() => {
-      logger.error(
-        `Graceful shutdown watchdog fired after ${SHUTDOWN_TIMEOUT_MS + 1_000}ms, forcing exit`,
-      );
-      process.exit(1);
-    }, SHUTDOWN_TIMEOUT_MS + 1_000);
-    watchdog.unref();
-
-    const result = await runShutdown({
-      server,
-      timeoutMs: SHUTDOWN_TIMEOUT_MS,
-      preStopDelayMs: SHUTDOWN_PRESTOP_DELAY_MS,
-      requestDrainMs: SHUTDOWN_REQUEST_DRAIN_MS,
-      cleanupReserveMs: SHUTDOWN_CLEANUP_RESERVE_MS,
-      onDrainStart: () => {
-        setDraining();
-        setAcceptingSseSessions(false);
-      },
-      stopSchedulers: () => {
-        clearInterval(pollInterval);
-        clearInterval(retryInterval);
-        clearInterval(reconcileInterval);
-        clearInterval(divergenceInterval);
-        clearInterval(auditVerifyInterval);
-        void stopRetentionJob();
-        stopFieldReencryptionJob();
-      },
-      getInFlightJobs: () => inFlightJobs,
-      drainSse: drainAllSessions,
-      closeRedis: async () => {
-        await closeCacheInvalidationSubscriber();
-        await closeSecurityEventSubscriber();
-        await closeRedisClients();
-        logger.info('Redis connections closed');
-      },
-      closeDb: async () => {
-        await stopRetentionJob();
-        await closeDb();
-        logger.info('Database connection closed');
-      },
-      shutdownTracing: async () => {
-        await shutdownTracing();
-        logger.info('Tracing SDK shut down');
-      },
-      logger,
-    });
-
-    clearTimeout(watchdog);
-    if (result.cleanupFailures.length > 0) {
-      logger.error(
-        `Graceful shutdown finished with cleanup failure(s): ${result.cleanupFailures.join(', ')} after ${result.durationMs}ms`,
-      );
-    } else {
-      logger.info(`Graceful shutdown complete in ${result.durationMs}ms`);
-    }
-    process.exit(Math.max(exitCode, result.exitCode));
-  };
-
-  process.on('SIGTERM', () => {
-    shutdown('SIGTERM').catch(() => process.exit(1));
-  });
-  process.on('SIGINT', () => {
-    shutdown('SIGINT').catch(() => process.exit(1));
-  });
-  // Process-level safety nets (#1391). Registered once, after `shutdown` is
-  // defined, so uncaught exceptions can trigger the same graceful shutdown.
-  let unhandledRejectionsTotal = 0;
-
-  process.on('unhandledRejection', (reason: unknown) => {
-    unhandledRejectionsTotal += 1;
-    incUnhandledRejections();
-    const err = reason instanceof Error ? reason : new Error(String(reason));
-    logger.error(
-      `Unhandled promise rejection (scout_off_unhandled_rejections_total=${unhandledRejectionsTotal}):`,
-      err.stack ?? err.message,
-    );
-    // Do not exit by default; set EXIT_ON_UNHANDLED_REJECTION=true to opt in.
-    if (config.exitOnUnhandledRejection) {
-      void shutdown('unhandledRejection', 1);
-    }
-  });
-
-  process.on('uncaughtException', (err: Error) => {
-    logger.error('Uncaught exception, shutting down:', err.stack ?? err.message);
-    void shutdown('uncaughtException', 1);
-  });
-}
-
-start().catch((err) => {
-  logger.error('Unhandled startup error:', err);
-  process.exit(1);
-});
+  // chain every 

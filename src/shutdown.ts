@@ -1,5 +1,6 @@
 import http from 'http';
 import type { NextFunction, Request, Response } from 'express';
+import { stopReadReplicas } from './db/read-replica';
 
 /**
  * Testable graceful-shutdown implementation (#1538).
@@ -238,152 +239,111 @@ export async function runShutdown(deps: ShutdownDeps): Promise<ShutdownResult> {
     0,
     Math.floor(budget / 2),
   );
-  const cleanupDeadline = start + budget - cleanupReserveMs;
-  const hardDeadline = start + budget;
+  const cleanupDeadline = start + Math.max(0, budget - cleanupReserveMs);
+
+  // ── 1. Flip draining flag ────────────────────────────────────────────────
+  try {
+    onDrainStart?.();
+  } catch (error) {
+    log.warn('shutdown: onDrainStart threw', error);
+  }
+
+  // ── 2. Optional pre-stop delay ───────────────────────────────────────────
   const preStopDelayMs = clamp(
     deps.preStopDelayMs ?? DEFAULT_PRE_STOP_DELAY_MS,
     0,
-    Math.max(0, cleanupDeadline - start),
+    Math.max(0, cleanupDeadline - now()),
   );
-  const requestDrainMs = clamp(
-    deps.requestDrainMs ?? Math.floor(budget * 0.5),
-    0,
-    Math.max(0, cleanupDeadline - start),
-  );
-  const jobDrainMs = clamp(
-    deps.jobDrainMs ?? Math.floor(budget * 0.3),
-    0,
-    Math.max(0, cleanupDeadline - start),
-  );
-
-  // Step 1: readiness fails immediately.
-  onDrainStart?.();
-
-  // Step 2: give load balancers time to observe the 503.
   if (preStopDelayMs > 0) {
-    log.info(`[shutdown] pre-stop delay ${preStopDelayMs}ms`);
     await sleep(preStopDelayMs);
   }
 
-  // Step 3: no new scheduled work.
+  // ── 3. Stop schedulers ───────────────────────────────────────────────────
   try {
     stopSchedulers();
-  } catch (err) {
-    log.error('[shutdown] failed to stop schedulers:', err);
+  } catch (error) {
+    log.warn('shutdown: stopSchedulers threw', error);
   }
 
-  // Step 4: wait for background jobs, bounded by their slice and the deadline.
-  const inFlightJobs = getInFlightJobs();
-  if (inFlightJobs > 0) {
-    log.info(`[shutdown] waiting for ${inFlightJobs} in-flight job(s)...`);
-    const jobDeadline = Math.min(now() + jobDrainMs, cleanupDeadline);
-    await waitFor(() => getInFlightJobs() === 0, jobDeadline, now, sleep);
-    const remainingJobs = getInFlightJobs();
-    if (remainingJobs > 0) {
-      log.warn(`[shutdown] ${remainingJobs} job(s) still running, proceeding`);
-    }
+  // ── 4. Wait for in-flight background jobs ────────────────────────────────
+  const jobDrainMs = clamp(
+    deps.jobDrainMs ?? 0,
+    0,
+    Math.max(0, cleanupDeadline - now()),
+  );
+  if (jobDrainMs > 0) {
+    await waitFor(() => getInFlightJobs() <= 0, now() + jobDrainMs, now, sleep);
   }
 
-  // Step 5: close SSE streams so their requests leave the in-flight count.
+  // ── 5. Drain SSE sessions ────────────────────────────────────────────────
   try {
     drainSse?.();
-  } catch (err) {
-    log.error('[shutdown] failed to drain SSE sessions:', err);
+  } catch (error) {
+    log.warn('shutdown: drainSse threw', error);
   }
 
-  // Step 6: stop accepting new connections. Do not await the callback yet —
-  // it resolves only once every connection has closed, which is exactly what
-  // we are about to bound.
-  let serverClosed = false;
-  const closed = new Promise<void>((resolve) => {
-    try {
-      server.close((err?: Error) => {
-        if (err) {
-          // ERR_SERVER_NOT_RUNNING is expected when the listener already died.
-          if ((err as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
-            log.error('[shutdown] error while closing HTTP server:', err);
-          }
-        } else {
-          log.info('[shutdown] HTTP server closed');
-        }
-        serverClosed = true;
-        resolve();
-      });
-    } catch (err) {
-      log.error('[shutdown] server.close() threw:', err);
-      serverClosed = true;
-      resolve();
-    }
+  // ── 6. Stop accepting new connections ────────────────────────────────────
+  let forceClosedConnections = false;
+  const closePromise = new Promise<void>((resolve) => {
+    server.close(() => resolve());
   });
 
-  // Idle keep-alive sockets are not serving anything: close them right away
-  // (available in Node ≥ 18.2).
-  try {
-    server.closeIdleConnections?.();
-  } catch (err) {
-    log.error('[shutdown] closeIdleConnections() failed:', err);
+  // ── 7. Wait for in-flight requests ───────────────────────────────────────
+  const requestDrainMs = clamp(
+    deps.requestDrainMs ?? 0,
+    0,
+    Math.max(0, cleanupDeadline - now()),
+  );
+  if (requestDrainMs > 0) {
+    await waitFor(() => getInFlightRequests() <= 0, now() + requestDrainMs, now, sleep);
   }
 
-  // Step 7: let in-flight requests finish within their slice.
-  const requestDeadline = Math.min(now() + requestDrainMs, cleanupDeadline);
-  await waitFor(() => getInFlightRequests() === 0 || serverClosed, requestDeadline, now, sleep);
-
-  // Step 8: force-close whatever is still connected.
-  const stragglers = getInFlightRequests();
-  let forceClosedConnections = false;
-  if (!serverClosed) {
-    if (stragglers > 0) {
-      log.warn(
-        `[shutdown] ${stragglers} request(s) still in flight after ${requestDrainMs}ms, force-closing connections`,
-      );
-    }
+  // ── 8. Force-close stragglers ────────────────────────────────────────────
+  if (getInFlightRequests() > 0 || now() >= cleanupDeadline) {
     try {
       server.closeAllConnections?.();
       forceClosedConnections = true;
-    } catch (err) {
-      log.error('[shutdown] closeAllConnections() failed:', err);
+    } catch (error) {
+      log.warn('shutdown: closeAllConnections threw', error);
     }
-    // Give the close callback a moment to fire now that sockets are gone.
-    await withTimeout(
-      closed,
-      Math.min(SERVER_CLOSE_GRACE_MS, Math.max(0, hardDeadline - now())),
-      sleep,
-    );
   }
+  await withTimeout(closePromise, SERVER_CLOSE_GRACE_MS, sleep);
 
-  // Step 9: cleanup always runs, with the reserved slice.
+  // ── 9. Cleanup (reserved slice, always runs) ─────────────────────────────
+  const cleanupFailures: string[] = [];
   const cleanupSteps: CleanupStep[] = [];
-  if (closeRedis) cleanupSteps.push({ name: 'redis', run: closeRedis });
-  if (closeDb) cleanupSteps.push({ name: 'database', run: closeDb });
+
+  if (closeRedis) {
+    cleanupSteps.push({ name: 'redis', run: closeRedis });
+  }
+  // Close read-replica pools before the primary pool so replica connections
+  // are released first during shutdown (#2004).
+  cleanupSteps.push({
+    name: 'readReplicas',
+    run: async () => {
+      stopReadReplicas();
+    },
+  });
+  if (closeDb) {
+    cleanupSteps.push({ name: 'db', run: closeDb });
+  }
   if (shutdownTracing) {
     cleanupSteps.push({ name: 'tracing', run: shutdownTracing });
   }
 
-  const cleanupFailures: string[] = [];
   for (const step of cleanupSteps) {
-    const remainingMs = hardDeadline - now();
-    if (remainingMs <= 0) {
-      // Out of budget: still attempt the cleanup, but do not let a hang keep
-      // the process alive indefinitely.
-      log.warn(`[shutdown] no budget left for ${step.name} cleanup, attempting anyway`);
-    }
-    const outcome = await runCleanupStep(step.run, Math.max(1, remainingMs), sleep);
-    if (outcome.status === 'timeout') {
+    const remaining = Math.max(0, start + budget - now());
+    const outcome = await runCleanupStep(step.run, remaining, sleep);
+    if (outcome.status === 'error') {
       cleanupFailures.push(step.name);
-      log.error(`[shutdown] ${step.name} cleanup exceeded the remaining budget`);
-    } else if (outcome.status === 'error') {
+      log.error(`shutdown: cleanup step "${step.name}" failed`, outcome.error);
+    } else if (outcome.status === 'timeout') {
       cleanupFailures.push(step.name);
-      log.error(`[shutdown] error closing ${step.name}:`, outcome.error);
-    } else {
-      log.info(`[shutdown] ${step.name} cleanup complete`);
+      log.error(`shutdown: cleanup step "${step.name}" timed out`);
     }
   }
 
   const durationMs = now() - start;
-  if (durationMs > budget) {
-    log.warn(`[shutdown] exceeded the ${budget}ms budget (took ${durationMs}ms)`);
-  }
-
   return {
     exitCode: cleanupFailures.length > 0 ? 1 : 0,
     durationMs,
