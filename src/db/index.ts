@@ -91,8 +91,8 @@ export const { recordProfileView, getLastProfileView, getProfileViewCount, getUn
 export const { getAllActiveSavedSearches, getSavedSearchNotification, recordSavedSearchNotification, insertSavedSearch, getSavedSearchesByScout, deleteSavedSearch, getSavedSearchById, updateSavedSearch, countSavedSearchesByScout } = savedSearches;
 export const { getLatestSubscription, getSubscriptionsByScout, insertSubscription, dbRenewSubscription, dbCancelSubscription } = subscriptions;
 export const { getTrialOfferById, insertTrialOffer, respondToTrialOffer, cancelTrialOffer, countTrialOffersByPlayer } = trialOffers;
-export const { blockWalletDb, unblockWalletDb, isWalletBlocklistedDb, listBlockedWalletsDb } = walletBlocklist;
-export const { recordTokenSession, markTokenSuperseded, revokeSessions, getActiveSessions, setTokensValidAfter, getTokensValidAfter } = walletTokenSessions;
-export const { insertWebhookDeadLetter, listWebhookDeadLetters, countWebhookDeadLetters, countWebhookDeadLettersBySubscription, getWebhookDeadLetterById, markWebhookDeadLetterReplayed, claimWebhookDeadLetter, releaseWebhookDeadLetterClaim, updateWebhookDeadLetterAttempt, deleteWebhookDeadLetter, purgeOldWebhookDeadLetters } = webhookDeadLetters;
-export const { insertWebhookDelivery, getWebhookDeliveries, getWebhookDeliverySummary, pruneWebhookDeliveries } = webhookDeliveries;
-export const { createWebhookSubscription, listWebhookSubscriptions, getWebhookSubscriptionById, getWebhookSubscriptionsByScout, deleteWebhookSubscription, updateWebhookSubscription, ensureLegacyWebhookSubscription, updateWebhookSubscriptionPreviousSecret, clearWebhookSubscriptionPreviousSecret, recordWebhookSubscriptionSuccess, recordWebhookSubscriptionFailure, reactivateWebhookSubscription, countWebhookSubscriptionsByStatus } = webhookSubscriptions;
+export const { blockWalletDb, unblockWalletDb, isWalletBlocked } = walletBlocklist;
+export const { createWalletTokenSession, getWalletTokenSession, revokeWalletTokenSession, revokeAllWalletTokenSessions, touchWalletTokenSession } = walletTokenSessions;
+export const { insertWebhookDeadLetter, listWebhookDeadLetters, getWebhookDeadLetterById, markWebhookDeadLetterReplayed, countWebhookDeadLetters } = webhookDeadLetters;
+export const { insertWebhookDelivery, getWebhookDeliveryById, listWebhookDeliveries, updateWebhookDeliveryStatus, countWebhookDeliveries } = webhookDeliveries;
+export const { insertWebhookSubscription, getWebhookSubscriptionById, listWebhookSubscriptionsByWallet, listActiveWebhookSubscriptions, updateWebhookSubscription, deleteWebhookSubscription, getWebhookSubscriptionsForEvent } = webhookSubscriptions;

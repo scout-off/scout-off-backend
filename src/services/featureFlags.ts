@@ -13,6 +13,9 @@ export const FeatureFlags = {
 /** Controls whether the /graphql endpoint is served. Off by default (#1126). */
 export const GRAPHQL_ENABLED = FeatureFlags.GRAPHQL_ENABLED;
 
+/** Controls whether saved-search match alerts are evaluated and delivered (#2006). */
+export const SAVED_SEARCH_ALERTS_ENABLED = FeatureFlags.SAVED_SEARCH_ALERTS_ENABLED;
+
 export type FeatureFlagName = (typeof FeatureFlags)[keyof typeof FeatureFlags];
 
 export interface FeatureFlagContext {
@@ -49,6 +52,11 @@ export async function isFeatureEnabled(
   const enabled = row?.enabled === 1;
   cache.set(flagName, enabled);
   return enabled;
+}
+
+/** Convenience check for the saved-search alerts pipeline (#2006). */
+export async function isSavedSearchAlertsEnabled(): Promise<boolean> {
+  return isFeatureEnabled(FeatureFlags.SAVED_SEARCH_ALERTS_ENABLED);
 }
 
 /** Update a flag at runtime and refresh the in-process cache immediately.
