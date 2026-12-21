@@ -1204,3 +1204,6 @@ Please see [CONTRIBUTING.md](CONTRIBUTING.md) for additional guidelines.
 <!-- handsoff-issue-1392 -->
 
 - #1392: Add a Mermaid sequence diagram of the full SEP-10 + refresh/logout lifecycle to docs/auth.md
+
+<!-- handsoff-issue-1995 -->
+- #1995: Document the scout recommendations endpoint and algorithm in BACKEND_API_DOCS.md
