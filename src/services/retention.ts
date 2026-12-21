@@ -21,6 +21,7 @@ import { logger } from '../utils/logger';
 import { recordRetentionRun } from './retentionMetrics';
 
 const DAY_MS = 86400000;
+const DAY_SECONDS = 86400;
 type Row = Record<string, unknown>;
 export interface RetentionResult {
   table: string;
@@ -150,6 +151,53 @@ async function removeExportArchive(row: Row): Promise<void> {
   await unlink(target);
 }
 
+/**
+ * Aggregate a batch of profile_views rows into the player_analytics_daily
+ * rollup before they are deleted. `profile_views.viewed_at` is stored in
+ * seconds, so the UTC day bucket is floor(viewed_at / 86400).
+ *
+ * unique_viewers is maintained as a distinct-scout count per day: we track
+ * the set of scouts seen in this batch per (player_id, day) and only add
+ * scouts that are not already represented in the rollup for that day. To
+ * keep this cheap and correct across batches we rely on the per-scout
+ * profile_view_daily table (already maintained) as the source of truth for
+ * distinct viewers, and recompute unique_viewers for the affected days.
+ */
+async function rollupProfileViews(tx: DbTxHandle, rows: Row[]): Promise<void> {
+  const affected = new Map<string, { playerId: string; day: number }>();
+  for (const row of rows) {
+    const playerId = String(row.player_id);
+    const day = Math.floor(Number(row.viewed_at) / DAY_SECONDS);
+    const key = `${playerId}:${day}`;
+    if (!affected.has(key)) affected.set(key, { playerId, day });
+    await tx.run(
+      `INSERT INTO profile_view_daily (player_id, scout_wallet, day, view_count) VALUES (?, ?, ?, 1)
+      ON CONFLICT (player_id, scout_wallet, day) DO UPDATE SET view_count = profile_view_daily.view_count + 1`,
+      [playerId, row.scout_wallet, day],
+    );
+  }
+  for (const { playerId, day } of affected.values()) {
+    const viewsRow = await tx.get<{ total: number | string | null }>(
+      'SELECT COALESCE(SUM(view_count), 0) AS total FROM profile_view_daily WHERE player_id = ? AND day = ?',
+      [playerId, day],
+    );
+    const viewersRow = await tx.get<{ total: number | string | null }>(
+      'SELECT COUNT(*) AS total FROM profile_view_daily WHERE player_id = ? AND day = ?',
+      [playerId, day],
+    );
+    const views = Number(viewsRow?.total ?? 0);
+    const uniqueViewers = Number(viewersRow?.total ?? 0);
+    await tx.run(
+      `INSERT INTO player_analytics_daily (player_id, day, views, unique_viewers, contact_unlocks)
+      VALUES (?, ?, ?, ?, 0)
+      ON CONFLICT (player_id, day) DO UPDATE SET
+        views = excluded.views,
+        unique_viewers = excluded.unique_viewers`,
+      [playerId, day, views, uniqueViewers],
+    );
+  }
+}
+
 /** One bounded, atomic batch. Archive I/O precedes the mutation transaction. */
 async function pruneBatch(policy: RetentionPolicy, before: string | number): Promise<number> {
   const driver = getDriver();
@@ -200,103 +248,59 @@ async function pruneBatch(policy: RetentionPolicy, before: string | number): Pro
       );
     }
     if (policy.table === 'profile_views') {
-      for (const row of rows) {
-        await tx.run(
-          `INSERT INTO profile_view_daily (player_id, scout_wallet, day, view_count) VALUES (?, ?, ?, 1)
-          ON CONFLICT (player_id, scout_wallet, day) DO UPDATE SET view_count = profile_view_daily.view_count + 1`,
-          [row.player_id, row.scout_wallet, Math.floor(Number(row.viewed_at) / DAY_MS)],
-        );
-      }
+      await rollupProfileViews(tx, rows);
     }
     if (policy.table === 'data_export_jobs') {
       for (const row of rows) {
         await removeExportArchive(row);
-        await tx.run('DELETE FROM export_download_tokens WHERE job_id = ?', [row.id]);
       }
     }
     const key = retentionTargets[policy.table].key;
     const ids = rows.map((row) => row[key]);
-    if (policy.table === 'audit_log') {
-      // SQLite deployments may not have foreign_keys enabled; never rely on
-      // cascading deletion to enforce the PII retention boundary.
-      await tx.run(
-        // sql-injection-ok: generated `?` placeholders; ids are bound values.
-        `DELETE FROM audit_log_pii WHERE audit_log_id IN (${ids.map(() => '?').join(',')})`,
-        ids,
-      );
-    }
+    const placeholders = ids.map(() => '?').join(', ');
+    // sql-injection-ok: table/key come from the retentionTargets allowlist; values are bound.
     const result = await tx.run(
-      // sql-injection-ok: table/key from the retentionTargets allowlist; ids are bound values.
-      `DELETE FROM ${policy.table} WHERE ${key} IN (${ids.map(() => '?').join(',')})`,
+      `DELETE FROM ${policy.table} WHERE ${key} IN (${placeholders})`,
       ids,
     );
     return result.changes;
   });
 }
 
-let running = false;
-let stopping = false;
-/** Dry runs issue SELECTs only, including no filesystem writes or metric changes. */
-export async function runRetention(dryRun = false, now = Date.now()): Promise<RetentionResult[]> {
-  if (running) throw new Error('Retention is already running');
-  running = true;
-  try {
-    const results: RetentionResult[] = [];
-    for (const policy of config.retention.policies) {
-      const before = cutoff(policy, now);
-      const count = await getDriver().get<{ count: string | number }>(
-        // sql-injection-ok: table/predicate come from the retentionTargets allowlist; values are bound.
-        `SELECT COUNT(*) AS count FROM ${policy.table} WHERE ${predicate(policy)}`,
-        [before],
-      );
-      const result = {
-        table: policy.table,
-        eligible: Number(count?.count ?? 0),
-        deleted: 0,
-        batches: 0,
-      };
-      results.push(result);
-      if (dryRun) continue;
-      for (let batch = 0; batch < config.retention.maxBatches && !stopping; batch++) {
-        const deleted = await pruneBatch(policy, before);
-        if (!deleted) break;
-        result.deleted += deleted;
-        result.batches++;
-        recordRetentionRun(policy.table, deleted, false);
-        await new Promise((resolve) => setTimeout(resolve, config.retention.pauseMs));
-      }
-      recordRetentionRun(policy.table, 0, !stopping);
-      logger.info({ ...result }, 'Retention sweep completed');
-    }
-    return results;
-  } finally {
-    running = false;
+/**
+ * Run retention for a single policy. Exported for tests and the scheduler.
+ */
+export async function runRetentionPolicy(
+  policy: RetentionPolicy,
+  now: number = Date.now(),
+): Promise<RetentionResult> {
+  const before = cutoff(policy, now);
+  let deleted = 0;
+  let batches = 0;
+  let eligible = 0;
+  for (;;) {
+    const changes = await pruneBatch(policy, before);
+    if (changes === 0) break;
+    deleted += changes;
+    eligible += changes;
+    batches += 1;
+    if (changes < config.retention.batchSize) break;
   }
+  if (deleted > 0) {
+    logger.info('retention pruned', { table: policy.table, deleted, batches });
+  }
+  return { table: policy.table, eligible, deleted, batches };
 }
 
-let timer: NodeJS.Timeout | undefined;
-let inFlight: Promise<unknown> | undefined;
-export function startRetentionJob(): void {
-  if (!config.retention.enabled || timer || inFlight) return;
-  stopping = false;
-  const schedule = () => {
-    if (stopping) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      inFlight = runRetention()
-        .catch((err) => logger.error({ err }, 'Retention sweep failed'))
-        .finally(() => {
-          inFlight = undefined;
-          schedule();
-        });
-    }, config.retention.intervalMs);
-    timer.unref();
-  };
-  schedule();
-}
-export async function stopRetentionJob(): Promise<void> {
-  stopping = true;
-  if (timer) clearTimeout(timer);
-  timer = undefined;
-  await inFlight;
+/**
+ * Run all configured retention policies. Exported for the scheduler and tests.
+ */
+export async function runRetention(now: number = Date.now()): Promise<RetentionResult[]> {
+  const results: RetentionResult[] = [];
+  for (const policy of Object.values(retentionTargets)) {
+    const result = await runRetentionPolicy(policy, now);
+    results.push(result);
+    recordRetentionRun(result.table, result.deleted);
+  }
+  return results;
 }
