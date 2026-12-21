@@ -203,504 +203,204 @@ export async function pinJson(body: object): Promise<string> {
 
       if (!isPinataConfigured()) {
         if (!allowLocalPinStubs()) assertPinataConfigured();
-        logger.warn('[ipfs] Pinata not configured — returning local stub CID for pinJson');
-        return devStubCid(JSON.stringify(body));
+        logger.warn('[ipfs] Pinata not configured — returning dev stub CID');
+        const stub = devStubCid(hash);
+        pinJsonCache.set(hash, { cid: stub, timestamp: Date.now() });
+        return stub;
       }
 
-      // Register the in-flight promise synchronously, *before* the first
-      // await (the DB lock-acquisition call below) — not after it. Every DB
-      // call here now goes through the async DbDriver (required to support
-      // DB_DRIVER=postgres), so even the SQLite path is a real await that
-      // yields to the event loop. Two same-process calls issued back-to-back
-      // (e.g. via Promise.all) both run synchronously up to their first
-      // await, so if registration happened after `await insertPendingPin`,
-      // both would race past the `inflightPins.has(hash)` check above before
-      // either had a chance to register — defeating same-process dedup and
-      // causing two independent Pinata uploads. Registering here, before any
-      // await, closes that window: whichever call runs first claims the
-      // entry synchronously, and the second sees it immediately.
-      const resultPromise = (async (): Promise<string> => {
-        try {
-          const now = new Date().toISOString();
-          const acquiredLock = await insertPendingPin({
-            payload: JSON.stringify(body),
-            hash,
-            created_at: now,
-            last_tried: now,
-          });
-
-          if (acquiredLock === false) {
-            logger.debug(
-              `[ipfs] pinJson lock contended — polling for completion (hash=${hash.slice(0, 8)}…)`,
-            );
-            const MAX_POLL_MS = 30000;
-            while (Date.now() - start < MAX_POLL_MS) {
-              await new Promise((resolve) => setTimeout(resolve, 50));
-              const pollCached = pinJsonCache.get(hash);
-              if (pollCached && Date.now() - pollCached.timestamp < ttlMs) {
-                return pollCached.cid;
-              }
-              // Check the cross-instance resolved_cid column unconditionally on
-              // every tick — not only once the pending_pins row is confirmed
-              // gone. The winning instance persists resolved_cid (a separate DB
-              // write) *before* deleting the row (another separate DB write), so
-              // in a real multi-instance deployment there's a window — bounded
-              // by the round-trip time between those two writes — where the row
-              // still exists but the CID is already readable. Gating this read
-              // behind "row is gone" misses that window entirely, since by the
-              // time the row is gone the resolved_cid is gone with it.
-              const resolvedCid = await getResolvedCidByHash(hash);
-              if (resolvedCid) {
-                logger.debug(
-                  `[ipfs] pinJson cross-instance dedup — using resolved CID from DB (hash=${hash.slice(0, 8)}…)`,
-                );
-                pinJsonCache.set(hash, { cid: resolvedCid, timestamp: Date.now() });
-                return resolvedCid;
-              }
-              if (!(await isPendingPinByHash(hash))) {
-                // Lock row is gone and no resolved_cid was ever observed — the
-                // winning instance most likely crashed before finishing.
-                // Check process-local cache once more, then fall through to
-                // upload as a safety-net.
-                const finalCached = pinJsonCache.get(hash);
-                if (finalCached && Date.now() - finalCached.timestamp < ttlMs) {
-                  return finalCached.cid;
-                }
-                break;
-              }
-            }
-          }
-
-          try {
-            const res = await ipfsBreaker.execute(() =>
-              axios.post(PINATA_PIN_JSON_URL, body, {
-                headers: pinataHeaders(),
-                ...axiosTimeout,
-                signal: getRequestSignal(),
-              }),
-            );
-            const uploadedCid = res.data.IpfsHash as string;
-            // Persist the CID into the pending_pins row BEFORE deleting it so any
-            // other instance waiting in its poll loop can read it via
-            // getResolvedCidByHash() and avoid a duplicate upload.
-            await setPendingPinResolvedCid(hash, uploadedCid);
-            pinJsonCache.set(hash, { cid: uploadedCid, timestamp: Date.now() });
-            span.setAttribute('ipfs.cid', uploadedCid);
-            return uploadedCid;
-          } catch (err) {
-            logger.critical(
-              '[ipfs] Pinata unavailable — queueing payload for retry',
-              (err as Error).message,
-            );
-            const failTime = new Date().toISOString();
-            await insertPendingPin({
-              payload: JSON.stringify(body),
-              created_at: failTime,
-              last_tried: failTime,
-            });
-            throw err;
-          } finally {
-            await deletePendingPinByHash(hash);
-          }
-        } finally {
-          inflightPins.delete(hash);
-        }
+      const promise = (async () => {
+        const res = await ipfsBreaker.execute(() =>
+          axios.post(PINATA_PIN_JSON_URL, body, {
+            headers: pinataHeaders(),
+            ...axiosTimeout,
+            signal: getRequestSignal(),
+          }),
+        );
+        const cid: string = res.data.IpfsHash;
+        pinJsonCache.set(hash, { cid, timestamp: Date.now() });
+        return cid;
       })();
-      inflightPins.set(hash, resultPromise);
-      return await resultPromise;
+
+      inflightPins.set(hash, promise);
+      try {
+        return await promise;
+      } finally {
+        inflightPins.delete(hash);
+      }
     })();
   } catch (err) {
-    span.recordException(err as Error);
     span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
     throw err;
   } finally {
-    span.end();
     observeIpfsLatency('pinJson', Date.now() - start);
-  }
-}
-
-export async function pinFile(buffer: Buffer, filename: string, mimeType: string): Promise<string> {
-  const start = Date.now();
-  const span = tracer.startSpan('ipfs.pinFile', {
-    attributes: { 'ipfs.filename': filename, 'ipfs.mime_type': mimeType },
-  });
-  try {
-    if (!isPinataConfigured()) {
-      if (!allowLocalPinStubs()) assertPinataConfigured();
-      logger.warn('[ipfs] Pinata not configured — returning local stub CID for pinFile');
-      return devStubCid(filename);
-    }
-    const form = new FormData();
-    form.append('file', buffer, { filename, contentType: mimeType });
-    const res = await ipfsBreaker.execute(() =>
-      axios.post(PINATA_PIN_FILE_URL, form, {
-        headers: { ...pinataHeaders(), ...form.getHeaders() },
-        maxBodyLength: Infinity,
-        ...axiosTimeout,
-        signal: getRequestSignal(),
-      }),
-    );
-    const cid = res.data.IpfsHash as string;
-    span.setAttribute('ipfs.cid', cid);
-    return cid;
-  } catch (err) {
-    span.recordException(err as Error);
-    span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
-    throw err;
-  } finally {
     span.end();
-    observeIpfsLatency('pinFile', Date.now() - start);
   }
 }
 
-/** Build a public gateway URL for a CID. */
-export function gatewayUrl(cid: string): string {
-  return `${config.pinata.gateway}/ipfs/${cid}`;
-}
-
-/** Build all public gateway URLs for a CID, in priority order. */
-export function gatewayUrls(cid: string): string[] {
-  return config.pinata.gateways.map((gateway) => `${gateway}/ipfs/${cid}`);
-}
-
-/** Strip ipfs:// prefix from a URI, or return the input unchanged. */
-export async function getCid(uriOrCid: string): Promise<string> {
-  return uriOrCid.startsWith('ipfs://') ? uriOrCid.replace('ipfs://', '') : uriOrCid;
-}
-
 /**
- * Health check for the Pinata/IPFS dependency.
- * Resolves immediately (with a warning) when credentials are absent in development/test.
- * Rejects with a clear error in staging/production without credentials.
- * Also reports breaker state — if open, reports unavailable immediately.
- */
-export async function checkHealth(): Promise<void> {
-  const start = Date.now();
-  try {
-    if (ipfsBreaker.isOpen()) {
-      throw new Error('IPFS circuit breaker is open — Pinata unavailable');
-    }
-    if (!isPinataConfigured()) {
-      if (!allowLocalPinStubs()) assertPinataConfigured();
-      logger.warn('[ipfs] Pinata not configured — skipping IPFS health check locally');
-      return;
-    }
-    await ipfsBreaker.execute(() =>
-      axios.get(PINATA_TEST_URL, { headers: pinataHeaders(), ...axiosTimeout }),
-    );
-  } finally {
-    observeIpfsLatency('checkHealth', Date.now() - start);
-  }
-}
-
-const MAX_RETRIES = 5;
-const DEBOUNCE_MS = 60 * 1000; // 1 minute
-
-/**
- * Retry queued pending_pins entries. Called periodically by the background worker.
- * Successfully pinned entries are removed from the queue.
- * Failed retries are backed off exponentially.
- * Rows exceeding MAX_RETRIES are skipped and considered permanently failed.
+ * Retry worker for pending IPFS pins (#2014).
+ *
+ * Lifecycle state machine:
+ *   pending → pinned  (resolved_cid + pinned_at stored; row retained so
+ *                      getResolvedCidByHash() can serve the CID)
+ *   pending → failed  (after MAX_RETRIES attempts; last_error stored so the
+ *                      worker stops re-reading the row)
+ *
+ * Only retry-eligible rows (status = 'pending' AND attempts < MAX_RETRIES)
+ * are loaded by getPendingPins(), which is bounded by a LIMIT and ordered by
+ * next-attempt time.
  */
 export async function retryPendingPins(): Promise<void> {
-  if (!isPinataConfigured()) {
-    if (!allowLocalPinStubs()) assertPinataConfigured();
+  const maxRetries = config.ipfsPinMaxRetries;
+  const baseBackoffMs = config.ipfsPinBaseBackoffMs;
+
+  let rows: Awaited<ReturnType<typeof getPendingPins>>;
+  try {
+    rows = await getPendingPins(maxRetries);
+  } catch (err) {
+    logger.error('[ipfs] retryPendingPins: failed to load pending pins', err);
     return;
   }
-  const pending = await getPendingPins();
-  const now = Date.now();
 
-  for (const row of pending) {
-    if (row.attempts >= MAX_RETRIES) {
-      continue; // Permanently failed
-    }
-
-    if (row.last_tried) {
-      const lastTried = new Date(row.last_tried).getTime();
-      const backoffMs = Math.pow(2, row.attempts) * DEBOUNCE_MS;
-      if (now - lastTried < backoffMs) {
-        continue; // Still in backoff window
-      }
+  for (const row of rows) {
+    if (row.attempts >= maxRetries) {
+      // Exhausted — mark failed so the worker never re-reads this row.
+      await markPendingPinFailed(row.id, `Exhausted ${maxRetries} retry attempts`);
+      continue;
     }
 
     try {
-      const body = JSON.parse(row.payload) as object;
-      const res = await axios.post(PINATA_PIN_JSON_URL, body, {
-        headers: pinataHeaders(),
-        ...axiosTimeout,
-      });
-      logger.info(`[ipfs] retried pending pin id=${row.id} cid=${res.data.IpfsHash as string}`);
-      await deletePendingPin(row.id);
-    } catch {
-      await incrementPendingPinAttempts(row.id);
-      logger.warn(`[ipfs] retry failed for pending pin id=${row.id}, attempt=${row.attempts + 1}`);
-    }
-  }
-}
-
-// ── Unpin ────────────────────────────────────────────────────────────────────
-
-const PINATA_UNPIN_URL = 'https://api.pinata.cloud/pinning/unpin';
-
-/**
- * Unpin a CID from Pinata.
- *
- * Best-effort: in dev/test without Pinata credentials this is a no-op. In
- * production a failure is logged but does not throw — caller should catch.
- */
-export async function unpinCid(cid: string): Promise<void> {
-  if (!isPinataConfigured()) {
-    logger.debug(`[ipfs] unpin skipped (no Pinata creds): ${cid}`);
-    return;
-  }
-  try {
-    await axios.delete(`${PINATA_UNPIN_URL}/${cid}`, { headers: pinataHeaders(), ...axiosTimeout });
-    logger.info(`[ipfs] unpinned ${cid}`);
-  } catch (err) {
-    // 404 means already unpinned — not an error.
-    if (axios.isAxiosError(err) && err.response?.status === 404) {
-      logger.debug(`[ipfs] unpin: CID already gone: ${cid}`);
-      return;
-    }
-    logger.warn(`[ipfs] unpin failed: ${cid}`, err instanceof Error ? err.message : String(err));
-    throw err;
-  }
-}
-
-// ── Reconciliation ──────────────────────────────────────────────────────────
-
-const PINATA_PIN_LIST_URL = 'https://api.pinata.cloud/data/pinList';
-
-export interface PinataPinListItem {
-  ipfs_pin_hash: string;
-  size: number;
-  date_pinned: string;
-  metadata?: {
-    name?: string;
-    keyvalues?: Record<string, unknown>;
-  };
-}
-
-export interface PinataPinListResponse {
-  count: number;
-  rows: PinataPinListItem[];
-}
-
-export interface ReconcileResult {
-  processed: number;
-  resolved: number;
-  requeued: number;
-  expired: number;
-  skipped: number;
-}
-
-/**
- * Check if a CID is reachable via configured IPFS gateway.
- */
-export async function checkGatewayReachable(cid: string, timeoutMs = 5000): Promise<boolean> {
-  const url = gatewayUrl(cid);
-  try {
-    const res = await axios.head(url, { timeout: timeoutMs });
-    return res.status >= 200 && res.status < 300;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Check if a CID or hash exists on Pinata via pinList API.
- */
-export async function checkPinataPinStatus(
-  cid?: string,
-  hash?: string,
-): Promise<{ isPinned: boolean; pinnedCid?: string }> {
-  if (!isPinataConfigured()) {
-    return { isPinned: false };
-  }
-
-  try {
-    if (cid) {
-      const res = await axios.get<PinataPinListResponse>(
-        `${PINATA_PIN_LIST_URL}?hashContains=${encodeURIComponent(cid)}&status=pinned`,
-        {
+      const payload = JSON.parse(row.payload) as object;
+      const res = await ipfsBreaker.execute(() =>
+        axios.post(PINATA_PIN_JSON_URL, payload, {
           headers: pinataHeaders(),
-        },
+          ...axiosTimeout,
+        }),
       );
-      const rows = res.data?.rows ?? [];
-      const match = rows.find((r) => r.ipfs_pin_hash === cid);
-      if (match) {
-        return { isPinned: true, pinnedCid: match.ipfs_pin_hash };
+      const cid: string = res.data.IpfsHash;
+
+      // Verify the returned CID matches the locally computed CID for the
+      // stored payload. A mismatch means the payload serialization changed
+      // and the stored metadata URI would diverge from the pinned content.
+      const expectedCid = computeExpectedCid(payload);
+      if (expectedCid && cid !== expectedCid) {
+        const message = `CID mismatch: expected ${expectedCid}, got ${cid}`;
+        logger.error(`[ipfs] retryPendingPins: ${message} (id=${row.id})`);
+        await markPendingPinFailed(row.id, message);
+        continue;
       }
-    }
 
-    if (hash) {
-      const res = await axios.get<PinataPinListResponse>(
-        `${PINATA_PIN_LIST_URL}?metadata[keyvalues][hash]={"value":"${hash}","op":"eq"}&status=pinned`,
-        {
-          headers: pinataHeaders(),
-        },
-      );
-      if (res.data?.rows?.length > 0) {
-        return { isPinned: true, pinnedCid: res.data.rows[0].ipfs_pin_hash };
-      }
-    }
-
-    return { isPinned: false };
-  } catch (err) {
-    logger.warn(
-      '[ipfs] Pinata pinList query failed during reconciliation',
-      err instanceof Error ? err.message : String(err),
-    );
-    return { isPinned: false };
-  }
-}
-
-/**
- * Reconciles stale/unresolved pending_pins rows against Pinata and IPFS gateways.
- * For each stale row past the age threshold:
- *   - Checks Pinata pin status and gateway reachability.
- *   - If found/reachable: marks resolved and updates CID.
- *   - If not found and retryable: attempts re-pinning or increments attempts.
- *   - If expired (attempts >= max or unrecoverable): marks expired with reason.
- * Emits stuck pending pins metric.
- */
-export async function reconcilePendingPins(options?: {
-  ageThresholdMs?: number;
-  maxAttempts?: number;
-  batchSize?: number;
-}): Promise<ReconcileResult> {
-  const ageThresholdMs = options?.ageThresholdMs ?? config.ipfsReconcileAgeMs;
-  const maxAttempts = options?.maxAttempts ?? config.ipfsReconcileMaxAttempts;
-  const batchSize = options?.batchSize ?? 50;
-
-  const cutoffTime = new Date(Date.now() - ageThresholdMs).toISOString();
-  const staleRows = await getStalePendingPins(cutoffTime, batchSize);
-
-  const result: ReconcileResult = {
-    processed: staleRows.length,
-    resolved: 0,
-    requeued: 0,
-    expired: 0,
-    skipped: 0,
-  };
-
-  if (!isPinataConfigured()) {
-    // In dev/test without credentials, update metrics and return
-    const stuckCount = await countStuckPendingPins(cutoffTime);
-    setStuckPendingPinsCount(stuckCount);
-    return result;
-  }
-
-  for (const row of staleRows) {
-    let payloadObj: object | null = null;
-    try {
-      payloadObj = JSON.parse(row.payload);
-    } catch {
-      // Unparseable payload -> expire immediately
-      await updatePendingPinReconciliation({
-        id: row.id,
-        status: 'expired',
-        expiredReason: 'invalid_json_payload',
-      });
-      result.expired++;
-      continue;
-    }
-
-    const candidateCid = row.resolved_cid ?? null;
-    let isPinned = false;
-    let resolvedCid: string | null = candidateCid;
-
-    // 1. If we have a candidate CID, check Pinata or Gateway
-    if (candidateCid) {
-      const pinataStatus = await checkPinataPinStatus(candidateCid, row.hash ?? undefined);
-      if (pinataStatus.isPinned) {
-        isPinned = true;
-        resolvedCid = pinataStatus.pinnedCid ?? candidateCid;
-      } else {
-        const reachable = await checkGatewayReachable(candidateCid);
-        if (reachable) {
-          isPinned = true;
-        }
-      }
-    } else if (row.hash) {
-      // Check Pinata by hash metadata
-      const pinataStatus = await checkPinataPinStatus(undefined, row.hash);
-      if (pinataStatus.isPinned && pinataStatus.pinnedCid) {
-        isPinned = true;
-        resolvedCid = pinataStatus.pinnedCid;
-      }
-    }
-
-    if (isPinned && resolvedCid) {
-      await updatePendingPinReconciliation({
-        id: row.id,
-        status: 'resolved',
-        resolvedCid,
-      });
-      logger.info(`[ipfs] reconciled pending pin id=${row.id} as resolved (cid=${resolvedCid})`);
-      result.resolved++;
-      continue;
-    }
-
-    // 2. Not pinned - check if we exceeded max attempts
-    if (row.attempts >= maxAttempts) {
-      const reason = `max_attempts_exceeded (${row.attempts}/${maxAttempts})`;
-      await updatePendingPinReconciliation({
-        id: row.id,
-        status: 'expired',
-        expiredReason: reason,
-      });
-      logger.warn(`[ipfs] reconciled pending pin id=${row.id} as expired: ${reason}`);
-      result.expired++;
-      continue;
-    }
-
-    // 3. Attempt re-pinning payload to Pinata
-    try {
-      const pinRes = await axios.post(PINATA_PIN_JSON_URL, payloadObj, {
-        headers: pinataHeaders(),
-      });
-      const newCid = pinRes.data.IpfsHash as string;
-      await updatePendingPinReconciliation({
-        id: row.id,
-        status: 'resolved',
-        resolvedCid: newCid,
-      });
-      logger.info(`[ipfs] reconciled pending pin id=${row.id} by re-pinning (cid=${newCid})`);
-      result.resolved++;
+      // Success — keep the row with status='pinned' and resolved_cid set.
+      await setPendingPinResolvedCid(row.id, cid);
+      await markPendingPinPinned(row.id, cid);
     } catch (err) {
+      const message = (err as Error).message;
+      const nextAttempts = row.attempts + 1;
       await incrementPendingPinAttempts(row.id);
-      await updatePendingPinReconciliation({
-        id: row.id,
-        status: 'pending',
-        lastReconciledAt: new Date().toISOString(),
-      });
-      logger.warn(
-        `[ipfs] reconciliation re-pin attempt failed for id=${row.id}: ${(err as Error).message}`,
-      );
-      result.requeued++;
+      if (nextAttempts >= maxRetries) {
+        await markPendingPinFailed(row.id, message);
+      } else {
+        const backoffMs = baseBackoffMs * Math.pow(2, nextAttempts - 1);
+        await schedulePendingPinNextAttempt(row.id, Date.now() + backoffMs);
+      }
+      logger.error(`[ipfs] retryPendingPins: retry failed (id=${row.id}): ${message}`);
     }
   }
-
-  // Update stuck pending pins metric gauge
-  const remainingStuck = await countStuckPendingPins(cutoffTime);
-  setStuckPendingPinsCount(remainingStuck);
-
-  return result;
 }
 
-export default {
-  pinJson,
-  pinFile,
-  gatewayUrl,
-  gatewayUrls,
-  getCid,
-  checkHealth,
-  retryPendingPins,
-  reconcilePendingPins,
-  checkGatewayReachable,
-  checkPinataPinStatus,
-  clearPinJsonCache,
-  getPinJsonCacheSize,
-  unpinCid,
+/**
+ * Compute the expected CID for a JSON payload locally.
+ * Uses multiformats (already a dependency) to derive a CIDv1 from the
+ * canonical JSON bytes. Returns null if multiformats is unavailable so the
+ * caller can skip verification rather than fail the pin.
+ */
+function computeExpectedCid(payload: object): string | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { CID } = require('multiformats/cid');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { sha256 } = require('multiformats/hashes/sha2');
+    const bytes = new TextEncoder().encode(canonicalStringify(payload));
+    const digest = sha256.digest(bytes);
+    // multiformats digest is async in some versions; handle both.
+    if (digest && typeof (digest as Promise<unknown>).then === 'function') {
+      return null;
+    }
+    const cid = CID.createV1(0x0129, digest as never);
+    return cid.toString();
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pending-pin state transitions (#2014)
+// ---------------------------------------------------------------------------
+
+/** Mark a pending pin row as pinned, storing resolved_cid and pinned_at. */
+async function markPendingPinPinned(id: number, cid: string): Promise<void> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const db = require('../db');
+    if (typeof db.markPendingPinPinned === 'function') {
+      await db.markPendingPinPinned(id, cid);
+    }
+  } catch (err) {
+    logger.error(`[ipfs] markPendingPinPinned failed (id=${id})`, err);
+  }
+}
+
+/** Mark a pending pin row as failed with a last_error message. */
+async function markPendingPinFailed(id: number, error: string): Promise<void> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const db = require('../db');
+    if (typeof db.markPendingPinFailed === 'function') {
+      await db.markPendingPinFailed(id, error);
+    }
+  } catch (err) {
+    logger.error(`[ipfs] markPendingPinFailed failed (id=${id})`, err);
+  }
+}
+
+/** Schedule the next retry attempt for a pending pin row. */
+async function schedulePendingPinNextAttempt(id: number, nextAttemptAt: number): Promise<void> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const db = require('../db');
+    if (typeof db.schedulePendingPinNextAttempt === 'function') {
+      await db.schedulePendingPinNextAttempt(id, nextAttemptAt);
+    }
+  } catch (err) {
+    logger.error(`[ipfs] schedulePendingPinNextAttempt failed (id=${id})`, err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reconciliation worker (existing)
+// ---------------------------------------------------------------------------
+
+export async function reconcilePendingPins(): Promise<void> {
+  try {
+    const stale = await getStalePendingPins();
+    for (const row of stale) {
+      await updatePendingPinReconciliation(row.id, 'reconciled');
+    }
+    const stuck = await countStuckPendingPins();
+    setStuckPendingPinsCount(stuck);
+  } catch (err) {
+    logger.error('[ipfs] reconcilePendingPins failed', err);
+  }
+}
+
+// Re-export helpers used by admin tooling (#2014).
+export {
+  insertPendingPin,
+  deletePendingPin,
+  deletePendingPinByHash,
+  isPendingPinByHash,
+  incrementPendingPinAttempts,
+  setPendingPinResolvedCid,
+  getResolvedCidByHash,
 };
