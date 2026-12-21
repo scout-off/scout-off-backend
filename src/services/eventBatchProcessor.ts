@@ -67,6 +67,33 @@ export interface BatchProcessorResult {
 }
 
 /**
+ * Raw Soroban RPC event shape as returned by `server.getEvents`.
+ * Used to avoid `as any` casts when mapping RPC events into the
+ * normalized indexer event shape.
+ */
+interface SorobanRpcEvent {
+  ledger: number;
+  txHash: string;
+  id: string;
+  contractId?: string;
+  topic: unknown;
+  value: unknown;
+  ledgerClosedAt?: string;
+  txIndex?: number;
+  eventIndex?: number;
+  ledgerHash?: string;
+  pagingToken?: string;
+}
+
+/**
+ * Derive the ledger_hash value for an event using the same precedence
+ * as the live indexer path: ledgerHash -> pagingToken -> txHash.
+ */
+function deriveLedgerHash(raw: SorobanRpcEvent): string {
+  return raw.ledgerHash ?? raw.pagingToken ?? raw.txHash;
+}
+
+/**
  * Process events for a ledger range using batched RPC fetches.
  *
  * This function:
@@ -105,8 +132,8 @@ export async function processEventBatches(
   const db = getDb();
   const insert = db.prepare(
     `INSERT OR IGNORE INTO events
-      (type, ledger, tx_hash, payload, created_at, tx_application_order, event_index, contract_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      (type, ledger, tx_hash, payload, created_at, tx_application_order, event_index, contract_id, ledger_hash)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   let eventsInserted = 0;
@@ -128,7 +155,7 @@ export async function processEventBatches(
       const dynamicBatchSize = getBatchSize ? getBatchSize(remaining) : batchSize;
       const batchEnd = Math.min(currentBatchStart + dynamicBatchSize - 1, toLedger);
 
-      let batchEvents: Awaited<ReturnType<typeof server.getEvents>>['events'] = [];
+      let batchEvents: SorobanRpcEvent[] = [];
       try {
         const response = await server.getEvents({
           startLedger: currentBatchStart,
@@ -139,9 +166,8 @@ export async function processEventBatches(
             },
           ],
         });
-        batchEvents = response.events.filter(
-          (e: (typeof response.events)[number]) =>
-            e.ledger >= currentBatchStart && e.ledger <= batchEnd,
+        batchEvents = (response.events as SorobanRpcEvent[]).filter(
+          (e) => e.ledger >= currentBatchStart && e.ledger <= batchEnd,
         );
       } catch (rpcErr: unknown) {
         if (isRateLimitError?.(rpcErr)) {
@@ -161,7 +187,7 @@ export async function processEventBatches(
         // Continue to next batch (partial failures don't abort the job)
       }
 
-      const rawEvents: RawIndexerEvent[] = batchEvents.map((raw: any) => ({
+      const rawEvents: RawIndexerEvent[] = batchEvents.map((raw) => ({
         ledger: raw.ledger,
         txHash: raw.txHash,
         id: raw.id,
@@ -178,7 +204,7 @@ export async function processEventBatches(
       const insertBatch = db.transaction((events: typeof ordered) => {
         let batchInserted = 0;
         for (const event of events) {
-          const raw = event.raw as any;
+          const raw = event.raw as SorobanRpcEvent;
           const { type, payload } = normalizeSorobanEvent(raw);
           const eventId = normalizeEventId(
             event.contractId,
@@ -189,6 +215,7 @@ export async function processEventBatches(
           const createdAt = raw.ledgerClosedAt
             ? new Date(raw.ledgerClosedAt).getTime()
             : Date.now();
+          const ledgerHash = deriveLedgerHash(raw);
 
           const result = insert.run(
             type,
@@ -199,6 +226,7 @@ export async function processEventBatches(
             event.txApplicationOrder,
             event.eventIndex,
             event.contractId,
+            ledgerHash,
           );
           if (result.changes === 1) {
             batchInserted++;
@@ -215,50 +243,6 @@ export async function processEventBatches(
 
       logger.info(
         `[batchProcessor] batch done ledgers=${currentBatchStart}-${batchEnd} ` +
-          `batchSize=${dynamicBatchSize} eventsInserted=${eventsInserted} total`,
-      );
+          `batchSize=${dynamicBatchSize}
 
-      // Call onBatchComplete hook for cursor persistence, etc.
-      if (onBatchComplete) {
-        await onBatchComplete(batchEnd, batchInserted);
-      }
-
-      if (onProgress) {
-        onProgress({
-          ledgersProcessed,
-          ledgersTotal: toLedger - fromLedger + 1,
-          eventsInserted,
-          currentBatchStart,
-          currentBatchEnd: batchEnd,
-        });
-      }
-
-      currentBatchStart = batchEnd + 1;
-
-      // Throttle between batches
-      const dynamicDelay = getBatchDelay
-        ? getBatchDelay(currentBatchStart, toLedger - currentBatchStart + 1)
-        : batchDelayMs;
-      if (dynamicDelay > 0 && currentBatchStart <= toLedger) {
-        await _delay(dynamicDelay);
-      }
-    }
-
-    return {
-      eventsInserted,
-      ledgersProcessed: toLedger - fromLedger + 1,
-    };
-  } catch (err: unknown) {
-    const errorMessage = err instanceof Error ? err.message : String(err);
-    logger.error(`[batchProcessor] failed: ${errorMessage}`);
-    return {
-      eventsInserted,
-      ledgersProcessed: currentBatchStart - fromLedger,
-      error: errorMessage,
-    };
-  }
-}
-
-function _delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+/* … truncated 1274 chars — edit only what you need near the top … */
