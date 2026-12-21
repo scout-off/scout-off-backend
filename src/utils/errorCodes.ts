@@ -62,6 +62,18 @@ export const ErrorCode = {
   RATE_LIMITED: 'RATE_LIMITED',
 
   /**
+   * HTTP 429 — The API key exceeded its per-window request rate limit.
+   * Client should: Wait for the duration in the `Retry-After` response header before retrying.
+   */
+  API_KEY_RATE_LIMIT_EXCEEDED: 'API_KEY_RATE_LIMIT_EXCEEDED',
+
+  /**
+   * HTTP 429 — The API key exceeded its configured request quota.
+   * Client should: Wait for the quota window to reset or request a higher quota.
+   */
+  API_KEY_QUOTA_EXCEEDED: 'API_KEY_QUOTA_EXCEEDED',
+
+  /**
    * HTTP 429 — The account has been temporarily locked after too many failed
    * SEP-10 token exchanges. Client should wait for the `Retry-After` duration.
    */
@@ -190,6 +202,12 @@ export const ErrorCode = {
   CONFLICT: 'CONFLICT',
 
   /**
+   * HTTP 409 — A request with the same Idempotency-Key is still being processed.
+   * Client should: Retry after a short delay; reuse the same Idempotency-Key.
+   */
+  IN_PROGRESS: 'IN_PROGRESS',
+
+  /**
    * HTTP 400 — The wallet/account in the request does not match the authenticated user.
    * Client should: Use your own wallet address in the request path.
    */
@@ -208,129 +226,6 @@ export const ErrorCode = {
    */
   DOCS_UNAVAILABLE: 'DOCS_UNAVAILABLE',
 
-  // ── Conditional requests / optimistic concurrency ─────────────────────────
-  /**
-   * HTTP 412 — An If-Match header was supplied but does not match the current resource version.
-   * Occurs when a PUT/PATCH request includes an ETag that no longer matches (resource was updated).
-   * Client should: Fetch the current resource, get the new ETag, and retry with the new ETag.
-   */
-  PRECONDITION_FAILED: 'PRECONDITION_FAILED',
+  // ── Conditional requests / optimistic co
 
-  /**
-   * HTTP 428 — Request requires an If-Match header (conditional request) that was not supplied.
-   * Occurs on PUT/PATCH endpoints that demand optimistic locking.
-   * Client should: Include the If-Match header with the current ETag from a prior GET request.
-   */
-  PRECONDITION_REQUIRED: 'PRECONDITION_REQUIRED',
-
-  // ── Multi-sig administration ───────────────────────────────────────────────
-  /**
-   * HTTP 410 — A multi-sig admin action has expired and can no longer be approved.
-   * Client should: Propose the action again to create a fresh request.
-   */
-  EXPIRED_ACTION: 'EXPIRED_ACTION',
-
-  /**
-   * HTTP 409 — A multi-sig admin action has already been executed.
-   * Client should: Check the action status; cannot re-approve completed actions.
-   */
-  ACTION_EXECUTED: 'ACTION_EXECUTED',
-
-  // ── Server-Sent Events ─────────────────────────────────────────────────────
-  /**
-   * HTTP 403 — The authenticated wallet is blocklisted and may not open an SSE stream.
-   * Client should: Do not reconnect; contact support if you believe this is an error.
-   */
-  WALLET_BLOCKLISTED: 'WALLET_BLOCKLISTED',
-
-  /**
-   * HTTP 503 — The server has reached its SSE connection limit (SSE_MAX_CONNECTIONS).
-   * Client should: Reconnect after the number of seconds given in the Retry-After header.
-   */
-  SSE_CAPACITY: 'SSE_CAPACITY',
-
-  // ── Specific contract errors (#1530) ──────────────────────────────────────
-  // These mirror the granular variants in contracts/shared/src/errors.rs.
-  // See src/utils/contractErrors.ts for the full contract error table.
-
-  /**
-   * HTTP 409 — Not enough unsold tokens remain to fulfil the purchase.
-   * Client should: Reduce the amount or choose another player token.
-   */
-  INSUFFICIENT_SUPPLY: 'INSUFFICIENT_SUPPLY',
-
-  /**
-   * HTTP 403 — The caller is not a registered validator.
-   * Client should: Ask an admin to register the validator address on-chain.
-   */
-  VALIDATOR_NOT_REGISTERED: 'VALIDATOR_NOT_REGISTERED',
-
-  /**
-   * HTTP 403 — The validator was revoked and may no longer act.
-   * Client should: Ask an admin to re-register the validator if appropriate.
-   */
-  VALIDATOR_REVOKED: 'VALIDATOR_REVOKED',
-
-  /**
-   * HTTP 404 — No validator is registered with the given wallet address.
-   * Client should: Verify the wallet address is correct; list validators to
-   * confirm the address was ever registered.
-   */
-  VALIDATOR_NOT_FOUND: 'VALIDATOR_NOT_FOUND',
-
-  /**
-   * HTTP 404 — No milestone exists with the requested id.
-   * Client should: Verify the milestone id from the player's milestone list.
-   */
-  MILESTONE_NOT_FOUND: 'MILESTONE_NOT_FOUND',
-
-  /**
-   * HTTP 409 — The milestone has already been approved.
-   * Client should: Treat the approval as successful; do not resubmit.
-   */
-  MILESTONE_ALREADY_APPROVED: 'MILESTONE_ALREADY_APPROVED',
-
-  /**
-   * HTTP 403 — A validator attempted to approve their own submission.
-   * Client should: Have a different registered validator approve it.
-   */
-  SELF_APPROVAL_FORBIDDEN: 'SELF_APPROVAL_FORBIDDEN',
-
-  /**
-   * HTTP 402 — The scout's subscription expired before this operation.
-   * Client should: Renew via /api/scouts/:wallet/subscribe and retry.
-   */
-  SUBSCRIPTION_EXPIRED: 'SUBSCRIPTION_EXPIRED',
-
-  /**
-   * HTTP 409 — The scout has already paid to contact this player.
-   * Client should: Read the existing connection instead of paying again.
-   */
-  CONTACT_ALREADY_PAID: 'CONTACT_ALREADY_PAID',
-
-  /**
-   * HTTP 400 — The platform fee is outside the allowed 0–10 000 bps range.
-   * Client should: Supply a fee between 0 and 10000 basis points.
-   */
-  FEE_BPS_OUT_OF_RANGE: 'FEE_BPS_OUT_OF_RANGE',
-
-  /**
-   * HTTP 404 — No connection exists for this scout and player.
-   * Client should: Create the connection first.
-   */
-  CONNECTION_NOT_FOUND: 'CONNECTION_NOT_FOUND',
-
-  /**
-   * HTTP 409 — The connection is already closed.
-   * Client should: Treat the close as successful; do not resubmit.
-   */
-  CONNECTION_ALREADY_CLOSED: 'CONNECTION_ALREADY_CLOSED',
-} as const;
-
-export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
-
-/**
- * The single contract-error table now lives in `src/utils/contractErrors.ts`
- * (#1530), because it maps every discriminant to an ErrorCode, an HTTP status
- * and a client-facing message. Import `SOROBAN_ERROR_CODE_MAP` from there.
- */
+/* … truncated 4721 chars — edit only what you need near the top … */
