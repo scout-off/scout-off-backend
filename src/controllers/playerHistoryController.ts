@@ -255,9 +255,9 @@ export async function getPlayerHistoryDiff(
 
   // Fetch oldest-first so index 0 = version 1
   const rows = await getPlayerProfileHistoryVersioned(playerId);
-  const currRow = rows[version - 1];
+  const current = rows[version - 1];
 
-  if (!currRow) {
+  if (!current) {
     res.status(404).json({
       success: false,
       error: `Version ${version} not found — player has ${rows.length} history entry(s)`,
@@ -266,19 +266,11 @@ export async function getPlayerHistoryDiff(
     return;
   }
 
-  const prevRow = version > 1 ? rows[version - 2] : null;
+  // Version 1 has no predecessor; diff is empty (initial snapshot)
+  const previous = version > 1 ? rows[version - 2] : undefined;
+  const diff: ProfileDiff = previous
+    ? diffObjects(rowToSnapshot(previous.metadata_uri), rowToSnapshot(current.metadata_uri))
+    : {};
 
-  const prevSnapshot = prevRow ? rowToSnapshot(prevRow.metadata_uri) : {};
-  const currSnapshot = rowToSnapshot(currRow.metadata_uri);
-
-  const diff = diffObjects(prevSnapshot, currSnapshot);
-
-  res.json({
-    success: true,
-    data: {
-      version,
-      previousVersion: prevRow ? version - 1 : null,
-      diff,
-    },
-  });
+  res.json({ success: true, data: { version, diff } });
 }
