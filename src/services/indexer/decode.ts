@@ -206,50 +206,16 @@ export function serializeEventForReplay(raw: { topic?: unknown[]; value?: unknow
   const toXdr = (sv: unknown): string | null => {
     try {
       if (sv && typeof (sv as { toXdr?: unknown }).toXdr === 'function') {
-        return (sv as { toXdr(fmt?: string): string }).toXdr('base64');
+        return (sv as { toXdr: (encoding: string) => string }).toXdr('base64');
       }
+      if (sv instanceof xdr.ScVal) return sv.toXdr('base64');
       return null;
     } catch {
       return null;
     }
   };
-
-  const topicArr = raw.topic ?? [];
-  const topicXdrs = topicArr.map(toXdr);
-  const topicJson = topicArr.length > 0 ? JSON.stringify(topicXdrs) : null;
-  const valueXdr = toXdr(raw.value);
-  return { topicJson, valueXdr };
-}
-
-/**
- * Rebuild a raw event ({ topic, value }) from the XDR persisted in
- * indexer_unprocessed_events, so a stored event can be replayed through
- * normalizeSorobanEvent after a decoder fix.
- */
-export function deserializeEventFromReplay(
-  topicJson: string | null,
-  valueXdr: string | null,
-): {
-  topic?: xdr.ScVal[];
-  value?: xdr.ScVal;
-} {
-  const out: { topic?: xdr.ScVal[]; value?: xdr.ScVal } = {};
-  if (topicJson) {
-    try {
-      const arr = JSON.parse(topicJson) as (string | null)[];
-      out.topic = arr
-        .filter((x): x is string => typeof x === 'string')
-        .map((x) => xdr.ScVal.fromXdr(x, 'base64'));
-    } catch {
-      /* leave topic undefined */
-    }
-  }
-  if (valueXdr) {
-    try {
-      out.value = xdr.ScVal.fromXdr(valueXdr, 'base64');
-    } catch {
-      /* leave value undefined */
-    }
-  }
-  return out;
+  return {
+    topicJson: raw.topic ? JSON.stringify(raw.topic.map(toXdr)) : null,
+    valueXdr: toXdr(raw.value),
+  };
 }
