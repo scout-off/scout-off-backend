@@ -1204,3 +1204,6 @@ Please see [CONTRIBUTING.md](CONTRIBUTING.md) for additional guidelines.
 <!-- handsoff-issue-1392 -->
 
 - #1392: Add a Mermaid sequence diagram of the full SEP-10 + refresh/logout lifecycle to docs/auth.md
+
+<!-- handsoff-issue-2001 -->
+- #2001: Add a test that keeps the BACKEND_API_DOCS error code table in sync with ErrorCode
