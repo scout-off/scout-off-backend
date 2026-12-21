@@ -19,11 +19,17 @@ const CSV_FORMULA_TRIGGER = /^[=+\-@\t\r]/;
  * internal double quotes doubled.
  *
  * Additionally neutralizes CSV formula injection (OWASP) by prefixing any
- * field whose first character is a spreadsheet formula trigger (=, +, -, @)
- * with a tab character. The tab causes spreadsheet applications to treat the
- * field as a string literal rather than evaluating it as a formula, while
- * remaining invisible in most display contexts. The resulting field is then
- * quoted per RFC 4180 so the tab is preserved correctly by all CSV parsers.
+ * field whose first character is a spreadsheet formula trigger (=, +, -, @,
+ * tab, or carriage return) with a tab character. The tab causes spreadsheet
+ * applications to treat the field as a string literal rather than evaluating
+ * it as a formula, while remaining invisible in most display contexts. The
+ * resulting field is then quoted per RFC 4180 so the tab is preserved
+ * correctly by all CSV parsers.
+ *
+ * Note: negative numbers such as `-5` also start with `-` and are therefore
+ * escaped (prefixed with a tab) like any other `-`-leading value; this is
+ * intentional, since distinguishing numeric literals from formula payloads
+ * is not reliably possible from the raw string alone.
  */
 export function csvEscapeField(value: string): string {
   // Neutralize formula-injection triggers before quoting so the sanitized
