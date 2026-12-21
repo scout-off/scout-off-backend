@@ -11,6 +11,7 @@ import {
 } from '../db';
 import { sanitizeInput } from '../utils/sanitizer';
 import { logger } from '../utils/logger';
+import { config } from '../config';
 
 // ─── Validation ────────────────────────────────────────────────────────────────
 
@@ -130,22 +131,21 @@ export async function listScoutNotesHandler(
 
 // ─── Multi-note CRUD (#488 v2) ────────────────────────────────────────────────
 
-const MAX_NOTE_CONTENT_LENGTH = 2_000;
-
 /**
  * Zod schema for the note content field used by POST and PUT.
+ * Built lazily so it reflects the configured SCOUT_NOTE_MAX_LENGTH.
  */
-export const noteContentSchema = z
-  .object({
-    content: z
-      .string()
-      .min(1, 'content is required')
-      .max(
-        MAX_NOTE_CONTENT_LENGTH,
-        `content must be ${MAX_NOTE_CONTENT_LENGTH} characters or fewer`,
-      ),
-  })
-  .strict();
+export function getNoteContentSchema() {
+  const maxLength = config.SCOUT_NOTE_MAX_LENGTH;
+  return z
+    .object({
+      content: z
+        .string()
+        .min(1, 'content is required')
+        .max(maxLength, `content must be ${maxLength} characters or fewer`),
+    })
+    .strict();
+}
 
 /**
  * POST /api/scouts/:wallet/players/:playerId/notes
@@ -153,7 +153,7 @@ export const noteContentSchema = z
  * Create a new private note for the authenticated scout on the given player.
  * Content is sanitised (HTML stripped, whitespace trimmed) before storage.
  *
- * @body { content: string } – max 2 000 characters
+ * @body { content: string } – max SCOUT_NOTE_MAX_LENGTH characters (default 2 000)
  * @response 201 { success: true, data: { id, scout_wallet, player_id, content, created_at, updated_at } }
  * @response 400 Invalid or missing content / content too long
  * @response 403 Wallet mismatch
@@ -164,7 +164,7 @@ export async function createPlayerNote(
   res: Response,
   _next: NextFunction,
 ): Promise<void> {
-  const parsed = noteContentSchema.safeParse(req.body);
+  const parsed = getNoteContentSchema().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
       success: false,
@@ -242,7 +242,7 @@ export async function listPlayerNotes(
  * Update an existing note's content.
  * Returns 404 when the note doesn't exist or belongs to another scout.
  *
- * @body { content: string } – max 2 000 characters
+ * @body { content: string } – max SCOUT_NOTE_MAX_LENGTH characters (default 2 000)
  * @response 200 { success: true, data: { id, scout_wallet, player_id, content, updated_at } }
  * @response 400 Invalid or missing content / content too long
  * @response 403 Wallet mismatch
@@ -261,7 +261,7 @@ export async function updatePlayerNote(
     return;
   }
 
-  const parsed = noteContentSchema.safeParse(req.body);
+  const parsed = getNoteContentSchema().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
       success: false,
@@ -307,10 +307,11 @@ export async function updatePlayerNote(
 /**
  * DELETE /api/scouts/:wallet/players/:playerId/notes/:noteId
  *
- * Delete a note by id.
- * Returns 404 when the note doesn't exist or belongs to another scout.
+ * Delete an existing note. Returns 404 when the note doesn't exist or belongs
+ * to another scout.
  *
- * @response 200 { success: true, data: { removed: true, id } }
+ * @response 200 { success: true, data: { deleted: true } }
+ * @response 400 Invalid note id
  * @response 403 Wallet mismatch
  * @response 404 Note not found
  * @auth Bearer (scout role required; wallet must match authenticated account)
@@ -327,9 +328,8 @@ export async function deletePlayerNote(
     return;
   }
 
-  const removed = await deleteScoutPlayerNote(id, req.params.wallet as string);
-
-  if (!removed) {
+  const deleted = await deleteScoutPlayerNote(id, req.params.wallet as string);
+  if (!deleted) {
     res.status(404).json({ success: false, error: 'Note not found' });
     return;
   }
@@ -341,5 +341,5 @@ export async function deletePlayerNote(
     action: 'player_note_deleted',
   });
 
-  res.json({ success: true, data: { removed: true, id } });
+  res.json({ success: true, data: { deleted: true } });
 }
