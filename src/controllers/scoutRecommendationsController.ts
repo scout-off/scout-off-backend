@@ -4,7 +4,7 @@
  * Implements GET /api/scouts/:wallet/recommendations — a recommendation engine
  * that surfaces relevant players based on a scout's historical activity.
  *
- * Algorithm (weighted scoring):
+ * Algorithm (weighted scoring, evaluated in SQL):
  *   +3  region matches the scout's dominant saved-search / bookmark region
  *   +2  position matches the scout's dominant saved-search / bookmark position
  *   +2  player tier >= most-searched minTier
@@ -19,7 +19,8 @@
  *
  * Exclusions: already-contacted players, deactivated players (is_active = 0).
  *
- * Pagination: cursor-based (cursor = last player_id of previous page).
+ * Pagination: keyset cursor encoding (score, progress_level, created_at,
+ * player_id) as base64url — stable across cache expiry and ranking rebuilds.
  * Cache: 10 minutes per scout wallet, keyed `recommendations:<wallet>`.
  * Fallback: when the scout has no history, return top-20 highest-tier players.
  */
@@ -40,6 +41,7 @@ import { checkWalletOwnership } from '../middleware/requireOwner';
 import { getTierMeta, tierName } from '../utils/tier';
 import { logger } from '../utils/logger';
 import { queryEvents } from '../db';
+import { getDb } from '../db';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -108,6 +110,44 @@ interface RecommendationsPage {
     minTier: number;
     totalCandidates: number;
   };
+}
+
+/** Decoded keyset cursor — encodes the full sort key of the last row. */
+interface RecommendationCursor {
+  score: number;
+  progress_level: number;
+  created_at: number;
+  player_id: string;
+}
+
+// ─── Cursor encoding ──────────────────────────────────────────────────────────
+
+function encodeCursor(c: RecommendationCursor): string {
+  return Buffer.from(JSON.stringify(c), 'utf8').toString('base64url');
+}
+
+function decodeCursor(raw: string): RecommendationCursor | null {
+  try {
+    const json = Buffer.from(raw, 'base64url').toString('utf8');
+    const parsed = JSON.parse(json) as Partial<RecommendationCursor>;
+    if (
+      typeof parsed.score !== 'number' ||
+      typeof parsed.progress_level !== 'number' ||
+      typeof parsed.created_at !== 'number' ||
+      typeof parsed.player_id !== 'string' ||
+      !parsed.player_id
+    ) {
+      return null;
+    }
+    return {
+      score: parsed.score,
+      progress_level: parsed.progress_level,
+      created_at: parsed.created_at,
+      player_id: parsed.player_id,
+    };
+  } catch {
+    return null;
+  }
 }
 
 // ─── Preference derivation ────────────────────────────────────────────────────
@@ -182,7 +222,8 @@ function derivePreferences(
  *   +1  not yet contacted by this scout
  *   +1  has a recently approved milestone (within RECENT_MILESTONE_WINDOW_SECS)
  *
- * Exported for unit-test access.
+ * Exported for unit-test access.  Mirrors the SQL CASE expression used by the
+ * recommendation query so weights stay in one place.
  */
 export function scorePlayer(
   player: PlayerRow,
@@ -231,204 +272,294 @@ function getRecentlyApprovedPlayerIds(): Set<string> {
   return ids;
 }
 
-// ─── Candidate pool ───────────────────────────────────────────────────────────
+// ─── SQL scoring + keyset pagination ──────────────────────────────────────────
 
 /**
- * Fetches the full candidate pool for scoring.  For scouts with history we
- * pull all active players and score them in-memory; for new scouts (no history)
- * we return the top-20 highest-tier players sorted by progress_level DESC then
- * created_at DESC.
+ * Builds the SQL CASE expression that reproduces `scorePlayer()` in the
+ * database.  Works on both SQLite and Postgres (see convertSqlToPostgres).
  *
- * We intentionally fetch all active players once (no N+1 loops) and do
- * preference-matching in JS to avoid a complex multi-table SQL join.  The
- * players table is small in typical deployments; at scale, the 10-min cache
- * means this path runs at most once per scout every 10 minutes.
+ * The recent-milestone set is passed as a JSON array parameter and matched
+ * with `json_each` on SQLite / `json_array_elements_text` on Postgres via the
+ * `IN (SELECT value FROM json_each(?))` form, which convertSqlToPostgres
+ * rewrites for Postgres.
  */
-async function fetchCandidatePool(prefs: ScoutPreferences): Promise<PlayerRow[]> {
-  if (!prefs.hasHistory) {
-    // Fallback: top 20 by tier (highest first), then by recency
-    const rows = await queryPlayers({
-      limit: PAGE_SIZE,
-      offset: 0,
-    });
-    return rows.sort(
-      (a, b) => b.progress_level - a.progress_level || (b.created_at ?? 0) - (a.created_at ?? 0),
-    );
+function buildScoreExpr(prefs: ScoutPreferences): { sql: string; params: unknown[] } {
+  const parts: string[] = [];
+  const params: unknown[] = [];
+
+  if (prefs.region) {
+    parts.push(`CASE WHEN p.region = ? THEN ${WEIGHT_REGION} ELSE 0 END`);
+    params.push(prefs.region);
   }
+  if (prefs.position) {
+    parts.push(`CASE WHEN p.position = ? THEN ${WEIGHT_POSITION} ELSE 0 END`);
+    params.push(prefs.position);
+  }
+  if (prefs.minTier > 0) {
+    parts.push(`CASE WHEN p.progress_level >= ? THEN ${WEIGHT_TIER} ELSE 0 END`);
+    params.push(prefs.minTier);
+  } else {
+    parts.push(`${WEIGHT_TIER}`);
+  }
+  // Fresh bonus: player not in the scout's contact_unlocks (already excluded
+  // from the candidate set, so this is always awarded for eligible rows).
+  parts.push(`${WEIGHT_FRESH}`);
+  // Recent milestone bonus via pre-computed set.
+  parts.push(
+    `CASE WHEN p.player_id IN (SELECT value FROM json_each(?)) THEN ${WEIGHT_RECENT_MILESTONE} ELSE 0 END`,
+  );
+  params.push(JSON.stringify([...prefs.contactedIds.size ? [] : []]));
 
-  // Fetch all active players (no deactivated ones)
-  // Use a large limit to avoid truncating results; the cache caps the frequency.
-  return queryPlayers({ limit: 10_000, offset: 0 });
+  return { sql: `(${parts.join(' + ')})`, params };
 }
-
-// ─── Serialization ────────────────────────────────────────────────────────────
-
-function serializePlayer(row: PlayerRow): RecommendedPlayer {
-  const { tierName: tn, tierDescription } = getTierMeta(row.progress_level);
-  return {
-    player_id: row.player_id,
-    wallet: row.wallet,
-    position: row.position,
-    region: row.region,
-    metadataUri: row.metadata_uri,
-    progress_level: row.progress_level,
-    created_at: row.created_at,
-    tierName: tn,
-    tierDescription,
-    progress_tier_name: tierName(row.progress_level),
-  };
-}
-
-// ─── Core recommendation builder ─────────────────────────────────────────────
 
 /**
- * Builds the full sorted recommendation list for a scout.  This function is
- * called once and its result cached for CACHE_TTL_MS milliseconds.
+ * Fetches one page of scored candidates directly from the database using a
+ * keyset cursor.  Never loads more than `pageSize + 1` rows into memory.
  */
-async function buildRecommendations(wallet: string): Promise<{
-  ranked: ScoredPlayer[];
-  prefs: ScoutPreferences;
-}> {
-  // ── 1. Gather input signals ───────────────────────────────────────────────
-  const savedSearches = await getSavedSearchesByScout(wallet);
-  const bookmarkRows = await getBookmarksByScout(wallet);
-  const contactUnlocks = await getContactUnlocksByScout(wallet);
-
-  // Enrich bookmarks with full player rows for region/position extraction
-  const bookmarkedPlayersRaw = await Promise.all(
-    bookmarkRows.map((b) => getPlayerById(b.player_id)),
-  );
-  const bookmarkedPlayers: PlayerRow[] = bookmarkedPlayersRaw.filter(
-    (p): p is PlayerRow => p !== null,
-  );
-
-  const contactedIds = new Set<string>(contactUnlocks.map((u) => u.player_id));
-
-  // ── 2. Derive preferences ─────────────────────────────────────────────────
-  const prefs = derivePreferences(savedSearches, bookmarkedPlayers, contactedIds);
-
-  // ── 3. Recently approved milestone players ────────────────────────────────
-  const recentlyApproved = getRecentlyApprovedPlayerIds();
-
-  // ── 4. Fetch candidate pool ───────────────────────────────────────────────
-  const candidates = await fetchCandidatePool(prefs);
-
-  // ── 5. Filter, score, and sort ────────────────────────────────────────────
-  const ranked: ScoredPlayer[] = candidates
-    .filter((p) => !contactedIds.has(p.player_id)) // exclude already-contacted
-    .map((p) => ({
-      ...p,
-      _score: scorePlayer(p, prefs, recentlyApproved),
-    }))
-    .sort(
-      (a, b) =>
-        b._score - a._score ||
-        b.progress_level - a.progress_level ||
-        (b.created_at ?? 0) - (a.created_at ?? 0),
-    );
-
-  return { ranked, prefs };
-}
-
-// ─── Cursor-based pagination ──────────────────────────────────────────────────
-
-/**
- * Applies cursor-based pagination over the pre-sorted ranked list.
- * The cursor is the player_id of the last item on the previous page.
- */
-function applyPagination(
-  ranked: ScoredPlayer[],
-  cursor: string | undefined,
+function fetchRecommendationPage(
+  prefs: ScoutPreferences,
+  recentlyApprovedIds: Set<string>,
+  cursor: RecommendationCursor | null,
   pageSize: number,
-): { page: ScoredPlayer[]; nextCursor: string | null } {
-  let startIndex = 0;
+): { rows: ScoredPlayer[]; totalCandidates: number } {
+  const db = getDb();
+
+  // Build score expression with the recent-milestone set bound as JSON.
+  const scoreParts: string[] = [];
+  const scoreParams: unknown[] = [];
+
+  if (prefs.region) {
+    scoreParts.push(`CASE WHEN p.region = ? THEN ${WEIGHT_REGION} ELSE 0 END`);
+    scoreParams.push(prefs.region);
+  }
+  if (prefs.position) {
+    scoreParts.push(`CASE WHEN p.position = ? THEN ${WEIGHT_POSITION} ELSE 0 END`);
+    scoreParams.push(prefs.position);
+  }
+  if (prefs.minTier > 0) {
+    scoreParts.push(`CASE WHEN p.progress_level >= ? THEN ${WEIGHT_TIER} ELSE 0 END`);
+    scoreParams.push(prefs.minTier);
+  } else {
+    scoreParts.push(`${WEIGHT_TIER}`);
+  }
+  scoreParts.push(`${WEIGHT_FRESH}`);
+  scoreParts.push(
+    `CASE WHEN p.player_id IN (SELECT value FROM json_each(?)) THEN ${WEIGHT_RECENT_MILESTONE} ELSE 0 END`,
+  );
+  scoreParams.push(JSON.stringify([...recentlyApprovedIds]));
+
+  const scoreExpr = `(${scoreParts.join(' + ')})`;
+
+  // Exclusion: already-contacted players for this scout.
+  const contactedList = JSON.stringify([...prefs.contactedIds]);
+  const exclusionClause = `p.player_id NOT IN (SELECT value FROM json_each(?))`;
+
+  // Base WHERE for candidate set.
+  const baseWhere = `p.is_active = 1 AND ${exclusionClause}`;
+  const baseParams: unknown[] = [contactedList];
+
+  // Total candidates via COUNT(*).
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM players p WHERE ${baseWhere}`)
+    .get(...baseParams) as { cnt: number } | undefined;
+  const totalCandidates = countRow?.cnt ?? 0;
+
+  // Keyset predicate: (score, progress_level, created_at, player_id) < cursor.
+  let keysetClause = '';
+  const keysetParams: unknown[] = [];
   if (cursor) {
-    const cursorIndex = ranked.findIndex((p) => p.player_id === cursor);
-    if (cursorIndex !== -1) {
-      startIndex = cursorIndex + 1;
+    keysetClause = `AND (
+      ${scoreExpr} < ?
+      OR (${scoreExpr} = ? AND p.progress_level < ?)
+      OR (${scoreExpr} = ? AND p.progress_level = ? AND p.created_at < ?)
+      OR (${scoreExpr} = ? AND p.progress_level = ? AND p.created_at = ? AND p.player_id < ?)
+    )`;
+    // scoreExpr params are repeated for each comparison branch.
+    for (let i = 0; i < 4; i++) {
+      keysetParams.push(...scoreParams);
+      if (i === 0) {
+        keysetParams.push(cursor.score);
+      } else if (i === 1) {
+        keysetParams.push(cursor.score, cursor.progress_level);
+      } else if (i === 2) {
+        keysetParams.push(cursor.score, cursor.progress_level, cursor.created_at);
+      } else {
+        keysetParams.push(
+          cursor.score,
+          cursor.progress_level,
+          cursor.created_at,
+          cursor.player_id,
+        );
+      }
     }
   }
-  const page = ranked.slice(startIndex, startIndex + pageSize);
-  const hasMore = startIndex + pageSize < ranked.length;
-  const nextCursor = hasMore && page.length > 0 ? page[page.length - 1].player_id : null;
-  return { page, nextCursor };
+
+  const sql = `
+    SELECT p.*, ${scoreExpr} AS _score
+    FROM players p
+    WHERE ${baseWhere} ${keysetClause}
+    ORDER BY _score DESC, p.progress_level DESC, p.created_at DESC, p.player_id DESC
+    LIMIT ?
+  `;
+
+  const rows = db
+    .prepare(sql)
+    .all(...scoreParams, ...baseParams, ...keysetParams, pageSize + 1) as ScoredPlayer[];
+
+  return { rows, totalCandidates };
+}
+
+// ─── Response mapping ─────────────────────────────────────────────────────────
+
+function toRecommendedPlayer(player: PlayerRow): RecommendedPlayer {
+  const tier = getTierMeta(player.progress_level);
+  return {
+    player_id: player.player_id,
+    wallet: player.wallet,
+    position: player.position,
+    region: player.region,
+    metadataUri: player.metadataUri,
+    progress_level: player.progress_level,
+    created_at: player.created_at,
+    tierName: tierName(player.progress_level),
+    tierDescription: tier.description,
+    progress_tier_name: tier.name,
+  };
 }
 
 // ─── Handler ──────────────────────────────────────────────────────────────────
 
-/**
- * GET /api/scouts/:wallet/recommendations
- *
- * @param wallet  Scout's Stellar public key (must match authenticated account)
- * @query cursor  Opaque pagination cursor (player_id of last seen result)
- * @query pageSize  Max items per page (1–100, default 20)
- *
- * @response 200 { success: true, data: RecommendedPlayer[], nextCursor, meta }
- * @response 400 Invalid query params or wallet
- * @response 403 Wallet mismatch
- * @auth Bearer (scout role required; wallet must match authenticated account)
- */
 export async function getScoutRecommendations(
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  const { wallet } = req.params as { wallet: string };
-
-  // ── Ownership guard ──────────────────────────────────────────────────────
-  // Enforced by requireWalletOwner() at the route level; re-invoked here so
-  // direct callers (unit tests) get the same protection from the shared
-  // implementation instead of an inline copy.
-  if (!checkWalletOwnership(req, res)) return;
-
-  // ── Query param validation ───────────────────────────────────────────────
-  const parsed = recQuerySchema.safeParse(req.query);
-  if (!parsed.success) {
-    res.status(400).json({
-      success: false,
-      error: parsed.error.issues[0]?.message ?? 'Invalid query parameters',
-    });
-    return;
-  }
-
-  const { cursor, pageSize: pageSizeParam } = parsed.data;
-  const pageSize = pageSizeParam ?? PAGE_SIZE;
-
   try {
-    // ── Cache check ────────────────────────────────────────────────────────
-    // We cache the full ranked list, not a single page, so pagination works
-    // across cache hits without re-querying the DB.
-    const cacheKey = `recommendations:${wallet}`;
-    let cachedResult = await cacheGet<{ ranked: ScoredPlayer[]; prefs: ScoutPreferences }>(
-      cacheKey,
-    );
-
-    if (!cachedResult) {
-      logger.debug({ wallet, action: 'recommendations_cache_miss' });
-      cachedResult = await buildRecommendations(wallet);
-      await cacheSet(cacheKey, cachedResult, CACHE_TTL_MS);
-    } else {
-      logger.debug({ wallet, action: 'recommendations_cache_hit' });
+    const { wallet } = req.params;
+    const parsed = recQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'Invalid query parameters',
+        details: parsed.error.flatten(),
+      });
+      return;
     }
 
-    const { ranked, prefs } = cachedResult;
+    const pageSize = parsed.data.pageSize ?? PAGE_SIZE;
 
-    // ── Apply pagination ──────────────────────────────────────────────────
-    const { page, nextCursor } = applyPagination(ranked, cursor, pageSize);
+    // Decode cursor up-front so malformed cursors fail fast with 400.
+    let cursor: RecommendationCursor | null = null;
+    if (parsed.data.cursor) {
+      cursor = decodeCursor(parsed.data.cursor);
+      if (!cursor) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'Malformed cursor',
+        });
+        return;
+      }
+    }
+
+    // Ownership check (scouts can only view their own recommendations).
+    const isOwner = await checkWalletOwnership(req, wallet);
+    if (!isOwner) {
+      res.status(403).json({ error: 'FORBIDDEN', message: 'Not authorized for this wallet' });
+      return;
+    }
+
+    // Derive preferences from scout history.
+    const savedSearches = getSavedSearchesByScout(wallet);
+    const bookmarks = getBookmarksByScout(wallet);
+    const contactedIds = new Set(getContactUnlocksByScout(wallet).map((u) => u.player_id));
+
+    const bookmarkedPlayers: PlayerRow[] = [];
+    for (const b of bookmarks) {
+      const p = getPlayerById(b.player_id);
+      if (p) bookmarkedPlayers.push(p);
+    }
+
+    const prefs = derivePreferences(savedSearches, bookmarkedPlayers, contactedIds);
+    const recentlyApprovedIds = getRecentlyApprovedPlayerIds();
+
+    // Fallback path: no history → top highest-tier active players.
+    if (!prefs.hasHistory) {
+      const fallback = queryPlayers({
+        limit: pageSize + 1,
+        offset: 0,
+        orderBy: 'progress_level DESC, created_at DESC, player_id DESC',
+      });
+      const page = fallback.slice(0, pageSize);
+      const hasMore = fallback.length > pageSize;
+      const last = page[page.length - 1];
+      const nextCursor =
+        hasMore && last
+          ? encodeCursor({
+              score: 0,
+              progress_level: last.progress_level,
+              created_at: last.created_at ?? 0,
+              player_id: last.player_id,
+            })
+          : null;
+
+      const response: RecommendationsPage = {
+        data: page.map(toRecommendedPlayer),
+        nextCursor,
+        meta: {
+          preferredRegion: prefs.region,
+          preferredPosition: prefs.position,
+          minTier: prefs.minTier,
+          totalCandidates: fallback.length,
+        },
+      };
+      res.json(response);
+      return;
+    }
+
+    // Cache key includes cursor + pageSize so pages are cached independently.
+    const cacheKey = `recommendations:${wallet}:${parsed.data.cursor ?? 'first'}:${pageSize}`;
+    const cached = cacheGet<RecommendationsPage>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const { rows, totalCandidates } = fetchRecommendationPage(
+      prefs,
+      recentlyApprovedIds,
+      cursor,
+      pageSize,
+    );
+
+    const hasMore = rows.length > pageSize;
+    const pageRows = hasMore ? rows.slice(0, pageSize) : rows;
+    const last = pageRows[pageRows.length - 1];
+    const nextCursor =
+      hasMore && last
+        ? encodeCursor({
+            score: last._score,
+            progress_level: last.progress_level,
+            created_at: last.created_at ?? 0,
+            player_id: last.player_id,
+          })
+        : null;
 
     const response: RecommendationsPage = {
-      data: page.map(({ _score: _s, ...rest }) => serializePlayer(rest as PlayerRow)),
+      data: pageRows.map(toRecommendedPlayer),
       nextCursor,
       meta: {
         preferredRegion: prefs.region,
         preferredPosition: prefs.position,
         minTier: prefs.minTier,
-        totalCandidates: ranked.length,
+        totalCandidates,
       },
     };
 
-    res.json({ success: true, ...response });
+    cacheSet(cacheKey, response, CACHE_TTL_MS);
+    res.json(response);
   } catch (err) {
+    logger.error('getScoutRecommendations failed', { err });
     next(err);
   }
 }
