@@ -1204,3 +1204,6 @@ Please see [CONTRIBUTING.md](CONTRIBUTING.md) for additional guidelines.
 <!-- handsoff-issue-1392 -->
 
 - #1392: Add a Mermaid sequence diagram of the full SEP-10 + refresh/logout lifecycle to docs/auth.md
+
+<!-- handsoff-issue-1976 -->
+- #1976: Make SEP-10 challenge TTL and clock grace window configurable
