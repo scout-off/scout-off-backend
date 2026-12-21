@@ -62,6 +62,7 @@
     "validate:openapi": "node scripts/validate-openapi.js",
     "lint:openapi": "node scripts/lint-openapi.js",
     "docs:check": "node scripts/check-route-docs.js",
+    "check:openapi-errors": "node scripts/check-openapi-error-responses.js",
     "check:sql-injection": "node scripts/check-sql-injection.js",
     "loadtest": "ts-node --project tsconfig.scripts.json scripts/loadtest.ts",
     "bench:metrics": "ts-node --project tsconfig.scripts.json scripts/benchmark-metrics.ts",
@@ -216,28 +217,12 @@
           "^.+\\.tsx?$": [
             "ts-jest",
             {
-              "diagnostics": false
+              "diagnostics": false,
+              "tsconfig": "<rootDir>/tsconfig.eslint.json"
             }
-          ],
-          "^.+\\.js$": "ts-jest"
-        },
-        "transformIgnorePatterns": [
-          "/node_modules/(?!(@stellar/stellar-sdk|uint8array-extras|@exodus/bytes|@noble/ed25519|@noble/hashes)/)"
-        ],
-        "globals": {
-          "ts-jest": {
-            "diagnostics": false
-          }
+          ]
         }
       }
     ]
-  },
-  "overrides": {
-    "brace-expansion": "2.1.7",
-    "@graphql-tools/utils": "12.0.3",
-    "axios": "$axios"
-  },
-  "allowScripts": {
-    "better-sqlite3": true
   }
 }
