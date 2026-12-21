@@ -127,6 +127,7 @@ Filterable `eventType` values (validated against this exact list):
 - `contact_unlocked`
 - `trial_offer_logged`
 - `fees_withdrawn`
+- `tier_price_updated`
 
 > **Note:** the stream can also carry `player_deactivated`, `player_reactivated`,
 > `trial_offer_accepted`, and `trial_offer_rejected` frames (they pass the
@@ -151,7 +152,8 @@ with `400` **before** the stream opens:
     "scout_subscribed",
     "contact_unlocked",
     "trial_offer_logged",
-    "fees_withdrawn"
+    "fees_withdrawn",
+    "tier_price_updated"
   ]
 }
 ```
@@ -174,6 +176,26 @@ data: {"type":"milestone_approved","payload":{"player_id":"player-001","wallet":
 
 ```
 
+### `tier_price_updated`
+
+Emitted by the subscription contract whenever the `FEE_MANAGER` role changes a
+tier's price or active flag via `set_tier_price` / `set_tier_active`. Backends
+and indexers use it to invalidate cached tier tables (see
+`GET /api/subscriptions/tiers`).
+
+```
+event: tier_price_updated
+data: {"type":"tier_price_updated","payload":{"tier":2,"price_per_day":"1500000","active":true,"caller":"GFEEMANAGER..."}}
+
+```
+
+| Field           | Type    | Description                                                              |
+| --------------- | ------- | ------------------------------------------------------------------------ |
+| `tier`          | number  | Tier identifier (u32) whose price/active flag changed                    |
+| `price_per_day` | string  | New price in stroops per day (i128 serialized as a decimal string)       |
+| `active`        | boolean | Whether the tier is currently purchasable                                |
+| `caller`        | string  | Address of the `FEE_MANAGER` that submitted the update                   |
+
 Other frames you may see:
 
 | Frame type      | When                                                                | Payload                                                         |
@@ -188,125 +210,6 @@ Other frames you may see:
 When the server terminates a stream, it sends a final `session_ended` event with a machine-readable reason:
 
 | Reason                 | HTTP status | Trigger                                                              |
-| ---------------------- | ----------- | -------------------------------------------------------------------- |
-| `token_revoked`        | —           | JWT was revoked (logout or admin revocation) while stream was open   |
-| `wallet_blocklisted`   | —           | Wallet was blocklisted while stream was open                         |
-| `token_expired`        | —           | JWT expiry was reached while stream was open                         |
-| `api_key_revoked`      | —           | API key was revoked or rotated while stream was open                 |
-| `api_key_expired`      | —           | API key's `expires_at` timestamp was reached while stream was open   |
-| `max_session_exceeded` | —           | Stream exceeded `SSE_MAX_SESSION_MS` (default 24 hours) lifetime cap |
-| `server_shutdown`      | —           | Server is shutting down and draining all connections                 |
+| ---------------------- | ----------- | -----------------------------------------------
 
-Clients should treat any `session_ended` event as terminal and not attempt to
-reconnect with the same credentials. Reconnection should use fresh authentication
-(verified JWT or a new API key) and, if applicable, fetch any missed events from
-the REST API.
-
-The `data` field is JSON; parse it with `JSON.parse(e.data)`.
-
-## Wallet-relevance rules
-
-Every event is checked against the authenticated wallet before delivery — this
-is the tenant-isolation boundary and **cannot be disabled or overridden with
-query parameters**. The rules (from `isEventRelevantToWallet` in
-`src/services/eventBroadcaster.ts`) are:
-
-| Event type             | Delivered to the wallet when…                                                       |
-| ---------------------- | ----------------------------------------------------------------------------------- |
-| `milestone_approved`   | `payload.player_id`, `payload.wallet`, or `payload.scout` matches                   |
-| `scout_subscribed`     | `payload.scout` or `payload.wallet` matches                                         |
-| `contact_unlocked`     | `payload.scout` or `payload.wallet` matches                                         |
-| `trial_offer_logged`   | `payload.scout` matches (scout) or `payload.player_id` matches (player)             |
-| `trial_offer_accepted` | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
-| `trial_offer_rejected` | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
-| `player_registered`    | `payload.wallet` or `payload.player_id` matches                                     |
-| `milestone_submitted`  | `payload.player_id` matches (player) or `payload.validator` matches (validator)     |
-| `fees_withdrawn`       | `payload.recipient` or `payload.wallet` matches (admin)                             |
-| `player_deactivated`   | `payload.player_id`, `payload.wallet`, or `payload.scout_wallet` matches            |
-| `player_reactivated`   | `payload.player_id` or `payload.wallet` matches                                     |
-
-In practice most clients only need `milestone_approved`, `scout_subscribed`, and
-`contact_unlocked`, but all event types are handled so the stream is
-self-documenting and future-proof.
-
-### How filters interact with relevance
-
-The two filter layers compose with **AND** semantics:
-
-1. `isEventRelevantToWallet` — wallet isolation, always enforced.
-2. `isEventMatchingFilter` — the optional `eventType`
-3. `isEventMatchingFilter` — the optional `eventType` / `playerId` narrowing.
-
-A `playerId` filter matches if any payload field that carries a player identity
-(`player_id`, `wallet`, `scout`, `recipient`, `validator`) equals the value.
-With no filter at all, the client receives every event that passes the
-relevance check (wildcard behaviour).
-
-## Keep-alive and compression
-
-- **Keep-alive:** a `: ping` comment frame is written every
-  `SSE_KEEPALIVE_INTERVAL_MS` (default `15000` ms) so proxies and load balancers
-  don't time out idle connections. The comment is ignored by `EventSource`.
-- **Compression:** gzip/br compression is **disabled** for the SSE paths
-  (`/api/events/stream`, `/api/v1/events/stream`, `/api/v2/events/stream`) —
-  SSE responses are written incrementally and compression would buffer them.
-- **Connection limits:** `SSE_MAX_CONNECTIONS_PER_WALLET` caps concurrent
-  streams per wallet (default `5`; `0` = unlimited, exceeded limit returns
-  `429`). `SSE_MAX_CONNECTIONS` caps total process-wide streams (default `0` =
-  unlimited, exceeded limit returns `503`).
-
-## Reconnection and replay behaviour (known limitations)
-
-- **Reconnection delay (`retry:` hint):** On connect, the server sends a `retry: <ms>`
-  hint (configured by `SSE_RETRY_MS`, default `5000` ms, plus up to 20% random jitter per
-  connection). Standard SSE clients (including `EventSource`) honour this hint to avoid
-  synchronized reconnect storms across clients.
-- There is **no `id:` field in event frames and no `Last-Event-ID` replay**.
-  If the connection drops, the server does not buffer missed events and cannot
-  resume the stream from a client-supplied offset.
-- When a client reconnects it simply opens a **fresh stream from "now"** —
-  events indexed while the client was disconnected are not replayed.
-- Therefore a reconnecting client must rebuild any state it might have missed
-  from the REST API (e.g. `GET /api/players/:playerId/milestones`,
-  `GET /api/admin/events`, or the webhook archive) rather than relying on the
-  stream for backfill.
-
-## Live authorization enforcement
-
-Once a stream is open, authorization is re-checked continuously (issue #1019):
-
-- If the JWT is revoked (`POST /auth/logout` or admin token revocation), the
-  server sends a terminal `session_ended` frame with reason `token_revoked` and
-  closes the connection.
-- If the wallet is blocklisted, the same happens with reason
-  `wallet_blocklisted`.
-- When the access JWT expires, the stream emits `session_ended` with reason
-  `token_expired` and closes. Clients must reconnect with a fresh token.
-- Detection is immediate for revocations/blocklists processed in the same
-  process, and within `SSE_AUTH_SWEEP_INTERVAL_MS` (default 30 s) for changes
-  persisted by another backend instance. A blocklisted wallet also cannot open
-  a new connection (403).
-
-See [docs/auth.md § SSE live revocation & wallet blocklisting](auth.md#sse-live-revocation--wallet-blocklisting-1019)
-for the full model.
-
-## Related configuration
-
-| Variable                         | Default | Description                                           |
-| -------------------------------- | ------- | ----------------------------------------------------- |
-| `SSE_RETRY_MS`                   | `5000`  | Base reconnect delay hint sent in `retry:` frame (ms) |
-| `SSE_KEEPALIVE_INTERVAL_MS`      | `15000` | Interval between keep-alive `: ping` comments (ms)    |
-| `SSE_MAX_CONNECTIONS_PER_WALLET` | `5`     | Max concurrent streams per wallet; `0` = unlimited    |
-| `SSE_MAX_CONNECTIONS`            | `0`     | Max concurrent streams; `0` = unlimited               |
-| `SSE_AUTH_SWEEP_INTERVAL_MS`     | `30000` | Cross-process auth sweep interval (ms)                |
-
-## Troubleshooting
-
-| Symptom                              | Likely cause / check                                                              |
-| ------------------------------------ | --------------------------------------------------------------------------------- |
-| `401` on connect                     | Missing/expired `Authorization: Bearer` header                                    |
-| `403` on connect                     | Wallet is blocklisted                                                             |
-| `503` on connect                     | `SSE_MAX_CONNECTIONS` reached — raise it or check for leaked connections          |
-| Stream opens but no events arrive    | Filter too narrow, or the events simply aren't relevant to your wallet            |
-| Events missed after a reconnect      | Expected — there is no `Last-Event-ID` replay; re-fetch state from REST           |
-| Keep-alives stop and connection dies | Proxy buffering — ensure `X-Accel-Buffering: no` is honoured (set by the backend) |
+/* … truncated 8049 chars — edit only what you need near the top … */
