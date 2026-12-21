@@ -14,11 +14,11 @@ export const typeDefs = /* GraphQL */ `
     metadataUri: String
     progress_level: Int!
     created_at: Int
-    is_active: Int!
+    is_active: Int
     tierName: String!
     tierDescription: String!
     progress_tier_name: String!
-    milestones: [Milestone!]!
+    milestones(page: Int, pageSize: Int): [Milestone!]!
   }
 
   type PageInfo {
@@ -42,6 +42,11 @@ export const typeDefs = /* GraphQL */ `
     approvedBy: String
     submittedAt: Int
     approvedAt: Int
+  }
+
+  type MilestoneConnection {
+    nodes: [Milestone!]!
+    pageInfo: PageInfo!
   }
 
   type ScoutSubscription {
@@ -89,9 +94,10 @@ export const typeDefs = /* GraphQL */ `
     ): PlayerConnection!
 
     """
-    All approved and pending milestones for a player.
+    Paginated approved and pending milestones for a player.
+    Mirrors GET /api/players/:id/milestones.
     """
-    milestones(playerId: ID!): [Milestone!]!
+    milestones(playerId: ID!, page: Int, pageSize: Int): MilestoneConnection!
 
     """
     Active subscription status for a scout wallet.
