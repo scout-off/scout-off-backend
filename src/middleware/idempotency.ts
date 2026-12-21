@@ -7,12 +7,15 @@ import {
 } from '../db';
 import { inFlightLock } from '../utils/inflightLock';
 import { logger } from '../utils/logger';
+import { config } from '../config';
 
 /**
  * How long (ms) to wait for an in-progress duplicate to complete before
  * giving up and returning a 409 to the second caller.
+ *
+ * Configurable via IDEMPOTENCY_IN_PROGRESS_WAIT_MS (default 5_000 ms).
  */
-const IN_PROGRESS_WAIT_MS = 5_000;
+const IN_PROGRESS_WAIT_MS = config.IDEMPOTENCY_IN_PROGRESS_WAIT_MS;
 const MAX_IDEMPOTENCY_KEY_BYTES = 255;
 /**
  * Set to `true` on responses served from the idempotency store instead of a
@@ -203,150 +206,3 @@ async function handleIdempotency(
   // share the result rather than polling the DB.
   //
   // We use a "deferred" pattern: create the resolution handles up-front so
-  // that res.json (which fires inside the handler, not here) can resolve the
-  // lock promise.
-  let resolveInFlight!: (value: { statusCode: number; body: unknown }) => void;
-  let rejectInFlight!: (reason: unknown) => void;
-
-  const inFlightPromise = new Promise<{ statusCode: number; body: unknown }>((resolve, reject) => {
-    resolveInFlight = resolve;
-    rejectInFlight = reject;
-  });
-
-  // Register the promise under this key so concurrent losers can await it.
-  // inFlightLock.withLock() is designed for async coalescing; we prime it by
-  // running a no-op fn that returns our pre-created promise.
-  void inFlightLock.withLock(trimmedKey, () => inFlightPromise);
-
-  // Intercept res.json to persist the response and resolve the in-flight promise.
-  const originalJson = res.json.bind(res);
-  let jsonCalled = false;
-
-  res.json = function (body: unknown): Response {
-    jsonCalled = true;
-    // Persist the response before sending; ignore errors (best-effort). This
-    // stays fire-and-forget rather than awaited: res.json must return
-    // synchronously to preserve Express's response contract. Wrapped in
-    // Promise.resolve() so this can never throw synchronously or reject
-    // unhandled even if updateIdempotencyRecord doesn't return a genuine
-    // Promise (e.g. an incomplete test mock).
-    Promise.resolve(updateIdempotencyRecord(trimmedKey, res.statusCode, body))
-      .then(() =>
-        logger.info(`[idempotency] cache_stored key=${trimmedKey} status=${res.statusCode}`),
-      )
-      .catch((err: unknown) =>
-        logger.warn(
-          `[idempotency] cache_store_error key=${trimmedKey} err=${(err as Error).message}`,
-        ),
-      );
-    // Resolve the in-flight promise so concurrent waiters unblock.
-    resolveInFlight({ statusCode: res.statusCode, body });
-    return originalJson(body);
-  };
-
-  // Also handle the case where the handler calls next(err) or never calls res.json
-  // (e.g. streams, redirects). Release the claim so the key can be reused.
-  const originalEnd = res.end.bind(res) as (...args: unknown[]) => Response;
-  (res as unknown as { end: (...args: unknown[]) => Response }).end = function (
-    ...args: unknown[]
-  ): Response {
-    // Express's res.json() itself calls res.end(), so only release when json
-    // was never called; otherwise this would race updateIdempotencyRecord()
-    // and could delete the record before it is marked completed.
-    if (!jsonCalled) {
-      // Release the pending claim so the key becomes reusable immediately
-      // instead of waiting for the lease to expire. Wrapped in
-      // Promise.resolve() for the same reason as updateIdempotencyRecord above.
-      Promise.resolve(releaseIdempotencyKey(trimmedKey))
-        .then(() => logger.info(`[idempotency] claim_released key=${trimmedKey}`))
-        .catch((err: unknown) =>
-          logger.warn(
-            `[idempotency] claim_release_error key=${trimmedKey} err=${(err as Error).message}`,
-          ),
-        );
-      // Reject the in-flight promise so waiters get a 409 instead of hanging.
-      rejectInFlight(new Error('response ended without res.json'));
-    }
-    return originalEnd(...args);
-  };
-
-  next();
-}
-
-function containsControlCharacters(value: string): boolean {
-  return [...value].some((character) => {
-    const code = character.charCodeAt(0);
-    return code <= 0x1f || code === 0x7f;
-  });
-}
-
-/**
- * Returns true when a stored request fingerprint conflicts with the current
- * request's fingerprint (i.e. the same idempotency key was used with a
- * materially different request). Fingerprint checks only apply when the
- * middleware was configured with a requestFingerprint function; otherwise
- * no conflict is ever reported (legacy key-only behaviour).
- */
-function fingerprintConflicts(
-  requestFingerprint: string | null,
-  storedFingerprint: string | null | undefined,
-): boolean {
-  return (
-    requestFingerprint !== null &&
-    storedFingerprint != null &&
-    storedFingerprint !== requestFingerprint
-  );
-}
-
-/**
- * Wait for the in-flight owner to finish, then serve the cached response.
- * Falls back to a 409 if the owner doesn't complete within IN_PROGRESS_WAIT_MS.
- */
-function waitForCompletion(key: string, res: Response, requestFingerprint: string | null): void {
-  const timeout = new Promise<never>((_, reject) =>
-    setTimeout(() => reject(new Error('in-progress timeout')), IN_PROGRESS_WAIT_MS),
-  );
-
-  Promise.race([
-    inFlightLock.withLock(key, () =>
-      // If the lock resolves it means the owner finished; we don't need to
-      // run any fn — return a sentinel value.
-      Promise.resolve({ statusCode: 0, body: null }),
-    ),
-    timeout,
-  ])
-    .then(async () => {
-      // Owner finished — read the completed record from the DB.
-      const record = await getIdempotencyRecord(key);
-      if (record && record.status === 'complete') {
-        if (fingerprintConflicts(requestFingerprint, record.request_fingerprint)) {
-          logger.warn(`[idempotency] fingerprint_conflict_after_wait key=${key}`);
-          res.status(409).json({
-            success: false,
-            error: 'Idempotency key was already used with a different request',
-            code: 'CONFLICT',
-          });
-          return;
-        }
-        logger.info(`[idempotency] served_after_wait key=${key}`);
-        res.set(REPLAYED_HEADER, 'true');
-        res.status(record.status_code).json(JSON.parse(record.response));
-      } else {
-        // Record is still pending or gone — return 409.
-        logger.warn(`[idempotency] still_pending_after_wait key=${key}`);
-        res.status(409).json({
-          success: false,
-          error: 'Request already in progress for this idempotency key',
-          code: 'IN_PROGRESS',
-        });
-      }
-    })
-    .catch((err: Error) => {
-      logger.warn(`[idempotency] wait_timeout key=${key} err=${err.message}`);
-      res.status(409).json({
-        success: false,
-        error: 'Request already in progress for this idempotency key',
-        code: 'IN_PROGRESS',
-      });
-    });
-}
