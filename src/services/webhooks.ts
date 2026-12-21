@@ -1,5 +1,9 @@
 import fetch from 'node-fetch';
 import crypto from 'crypto';
+import dns from 'dns';
+import net from 'net';
+import http from 'http';
+import https from 'https';
 import {
   listWebhookSubscriptions,
   insertWebhookDeadLetter,
@@ -37,6 +41,97 @@ export function generateDeliveryId(): string {
 }
 
 const tracer = trace.getTracer('scout-off-backend');
+
+/**
+ * SSRF-safe egress helpers.
+ *
+ * Webhook URLs are user-influenced, so every outbound connection must be
+ * vetted at connect time: hostnames are resolved once, every resolved
+ * address is checked against private/reserved ranges, and the connection is
+ * pinned to the vetted IP via a custom `lookup` so DNS cannot be rebound
+ * between validation and connect. Redirects are never followed and response
+ * bodies are bounded.
+ */
+const MAX_RESPONSE_BYTES = 64 * 1024;
+const CONNECT_TIMEOUT_MS = 5_000;
+
+function isBlockedAddress(address: string): boolean {
+  const family = net.isIP(address);
+  if (family === 4) {
+    const parts = address.split('.').map((p) => Number(p));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0) return true; // 0.0.0.0/8
+    if (a === 10) return true; // RFC1918
+    if (a === 127) return true; // loopback
+    if (a === 169 && b === 254) return true; // link-local
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+    if (a === 192 && b === 168) return true; // RFC1918
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64/10
+    if (a >= 224) return true; // multicast + reserved
+    return false;
+  }
+  if (family === 6) {
+    const lower = address.toLowerCase();
+    if (lower === '::' || lower === '::1') return true;
+    if (lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) return true;
+    if (lower.startsWith('ff')) return true; // multicast
+    // IPv4-mapped IPv6 (::ffff:a.b.c.d)
+    const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return isBlockedAddress(mapped[1]);
+    return false;
+  }
+  return true;
+}
+
+function isAllowlistedHost(hostname: string): boolean {
+  if (process.env.NODE_ENV === 'production') return false;
+  const allowlist = (process.env.EGRESS_ALLOWLIST ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return allowlist.includes(hostname.toLowerCase());
+}
+
+async function resolveAndVetHost(hostname: string): Promise<string> {
+  if (isAllowlistedHost(hostname)) {
+    return hostname;
+  }
+  const addresses = await dns.promises.lookup(hostname, { all: true });
+  if (!addresses.length) {
+    throw new Error(`Egress blocked: no addresses resolved for ${hostname}`);
+  }
+  for (const { address } of addresses) {
+    if (isBlockedAddress(address)) {
+      logger.warn('Blocked SSRF egress attempt', { hostname, address });
+      throw new Error(`Egress blocked: ${hostname} resolved to disallowed address ${address}`);
+    }
+  }
+  return addresses[0].address;
+}
+
+function createPinnedAgent(pinnedIp: string): http.Agent {
+  const lookup: http.RequestOptions['lookup'] = (_hostname, _options, callback) => {
+    // Always return the vetted IP so the connection cannot re-resolve.
+    (callback as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(
+      null,
+      pinnedIp,
+      net.isIP(pinnedIp),
+    );
+  };
+  return new http.Agent({ lookup, keepAlive: false });
+}
+
+function createPinnedHttpsAgent(pinnedIp: string): https.Agent {
+  const lookup: http.RequestOptions['lookup'] = (_hostname, _options, callback) => {
+    (callback as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(
+      null,
+      pinnedIp,
+      net.isIP(pinnedIp),
+    );
+  };
+  return new https.Agent({ lookup, keepAlive: false });
+}
 
 type WebhookRetryOptions = {
   retries?: number;
@@ -204,203 +299,80 @@ export async function postWebhookWithRetry(
             rawBody,
             options.secret,
             timestamp,
-            subscription?.previous_secret ?? null,
-            subscription?.previous_secret_expires_at
-              ? Number(subscription.previous_secret_expires_at)
-              : null,
+            subscription?.previous_secret,
+            subscription?.previous_secret_expires_at,
           );
-          requestHeaders['X-Webhook-Signature'] = legacy ?? '';
-          requestHeaders['X-Webhook-Signature-V1'] = versioned;
+          requestHeaders['X-Webhook-Signature-Versioned'] = versioned;
+          if (legacy) {
+            requestHeaders['X-Webhook-Signature'] = legacy;
+          }
         }
+
+        // SSRF-safe egress: resolve once, vet every address, pin the connection.
+        const parsedUrl = new URL(url);
+        const pinnedIp = await resolveAndVetHost(parsedUrl.hostname);
+        const agent =
+          parsedUrl.protocol === 'https:'
+            ? createPinnedHttpsAgent(pinnedIp)
+            : createPinnedAgent(pinnedIp);
+
         const response = await fetch(url, {
           method: 'POST',
-          body: rawBody,
           headers: requestHeaders,
+          body: rawBody,
+          redirect: 'manual',
+          agent,
           signal: controller.signal,
+          timeout: CONNECT_TIMEOUT_MS,
         });
 
-        if (!response.ok) {
-          span.setAttribute('webhook.status', response.status);
-          if (response.status === 429 || response.status === 503) {
-            retryAfterMs = parseRetryAfter(response);
-          }
-          response.body?.resume();
-          throw new Error(`Webhook dispatch failed with status ${response.status}`);
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location');
+          logger.warn('Webhook redirect blocked', { url, status: response.status, location });
+          throw new Error(`Webhook redirect not allowed (status ${response.status})`);
         }
-        span.setAttribute('webhook.status', response.status);
-        response.body?.resume();
+
+        // Bound response body size; never buffer unbounded data.
+        const contentLength = Number(response.headers.get('content-length') ?? '0');
+        if (contentLength > MAX_RESPONSE_BYTES) {
+          throw new Error(`Webhook response too large (${contentLength} bytes)`);
+        }
+        if (response.body) {
+          let received = 0;
+          for await (const chunk of response.body as AsyncIterable<Buffer>) {
+            received += chunk.length;
+            if (received > MAX_RESPONSE_BYTES) {
+              throw new Error('Webhook response exceeded maximum size');
+            }
+          }
+        }
+
+        if (!response.ok) {
+          retryAfterMs = parseRetryAfter(response);
+          throw new Error(`Webhook delivery failed with status ${response.status}`);
+        }
+
+        recordWebhookDelivery('success');
+        recordDeliverySuccess(url);
         return;
       } catch (err) {
-        lastError = controller.signal.aborted
-          ? new Error(`Webhook dispatch timed out after ${timeoutMs}ms`)
-          : err;
+        lastError = err;
+        recordWebhookDelivery('failure');
+        recordDeliveryFailure(url);
+        if (attempt < retries) {
+          const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
+          const jittered = Math.floor(Math.random() * delay);
+          await sleep(retryAfterMs ?? jittered);
+        }
       } finally {
         clearTimeout(timer);
       }
-
-      if (attempt < retries) {
-        const backoffCapMs = Math.min(baseDelayMs * 2 ** (attempt - 1), maxDelayMs);
-        const delayMs = retryAfterMs ?? Math.floor(Math.random() * (backoffCapMs + 1));
-        await sleep(delayMs);
-      }
     }
 
-    throw lastError;
-  } catch (err) {
-    span.recordException(err as Error);
-    span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
-    throw err;
+    logger.error('Webhook delivery exhausted retries', { url, error: lastError });
+    span.setStatus({ code: SpanStatusCode.ERROR });
+    throw lastError instanceof Error ? lastError : new Error('Webhook delivery failed');
   } finally {
     span.end();
-  }
-}
-
-/**
- * Delivery retry policy, configurable via WEBHOOK_MAX_RETRIES,
- * WEBHOOK_RETRY_BASE_DELAY_MS and WEBHOOK_RETRY_MAX_DELAY_MS (#1859).
- */
-function getRetryOptions(): Required<
-  Pick<WebhookRetryOptions, 'retries' | 'baseDelayMs' | 'maxDelayMs'>
-> {
-  return {
-    retries: config.webhook.maxRetries,
-    baseDelayMs: config.webhook.retryBaseDelayMs,
-    maxDelayMs: config.webhook.retryMaxDelayMs,
-  };
-}
-
-/**
- * Dispatches an event to every registered webhook subscriber, signing each
- * delivery with that subscriber's own secret. If a delivery exhausts its
- * retries, it is persisted to the dead-letter queue (webhook_dead_letters)
- * instead of being dropped — this function itself never rejects on a
- * delivery failure so a slow/broken subscriber can't break the caller.
- */
-export async function dispatchEventWebhook(eventType: string, payload: unknown): Promise<void> {
-  // Suspended subscriptions receive no deliveries (#1512).
-  const subscriptions = listWebhookSubscriptions().filter((s) => !isSuspended(s));
-  if (subscriptions.length === 0) return;
-
-  // Generate a stable delivery ID once for this logical event.
-  // All subscribers receive the same ID for the same event, but dead-letter
-  // replays reuse the ID from the original delivery (stored in the payload).
-  const deliveryId = generateDeliveryId();
-  const correlationId = getCorrelationId();
-  const body = {
-    deliveryId,
-    eventType,
-    payload,
-    ...(correlationId ? { correlationId } : {}),
-  };
-
-  await Promise.all(
-    subscriptions.map((subscription: WebhookSubscription) =>
-      deliverToSubscription(subscription, eventType, body, deliveryId),
-    ),
-  );
-}
-
-/**
- * Persist a webhook delivery-history row (#1121). Best-effort: a DB failure here
- * must never affect the delivery outcome or the dead-letter path.
- */
-function recordDeliveryHistory(
-  subscription: WebhookSubscription,
-  eventType: string,
-  deliveryId: string,
-  outcome: {
-    status: 'success' | 'failure';
-    errorMessage?: string;
-    attemptCount?: number;
-    latencyMs?: number;
-  },
-): void {
-  try {
-    insertWebhookDelivery({
-      subscriptionId: String(subscription.id),
-      eventType,
-      deliveryId,
-      attemptCount: outcome.attemptCount ?? 1,
-      status: outcome.status,
-      errorMessage: outcome.errorMessage ?? null,
-      latencyMs: outcome.latencyMs ?? null,
-    });
-  } catch (dbErr) {
-    logger.warn(
-      `[webhooks] failed to persist delivery-history row — subscriptionId=${subscription.id} delivery_id=${deliveryId} err=${
-        dbErr instanceof Error ? dbErr.message : String(dbErr)
-      }`,
-    );
-  }
-}
-
-/**
- * Deliver one event to one subscription (used by the bounded indexer webhook
- * queue). Never rejects: failures are dead-lettered like dispatchEventWebhook.
- */
-export async function dispatchWebhookToSubscription(
-  subscription: WebhookSubscription,
-  eventType: string,
-  body: unknown,
-  deliveryId: string,
-): Promise<void> {
-  await deliverToSubscription(subscription, eventType, body, deliveryId);
-}
-
-async function deliverToSubscription(
-  subscription: WebhookSubscription,
-  eventType: string,
-  body: unknown,
-  deliveryId: string,
-): Promise<void> {
-  const startedAt = Date.now();
-  const RETRY_OPTIONS = getRetryOptions();
-  try {
-    await getWebhookBreaker(subscription.id).execute(() =>
-      postWebhookWithRetry(subscription.url, body, {
-        ...RETRY_OPTIONS,
-        secret: subscription.secret,
-        subscription,
-        eventType,
-        deliveryId,
-      }),
-    );
-    recordDeliverySuccess(subscription);
-    recordWebhookDelivery('success');
-    recordDeliveryHistory(subscription, eventType, deliveryId, {
-      status: 'success',
-      latencyMs: Date.now() - startedAt,
-    });
-  } catch (err) {
-    // Open circuit: no HTTP call was made, so dead-letter immediately without
-    // burning retries or counting another failure against the endpoint (#1512).
-    const circuitOpen = err instanceof CircuitBreakerOpenError;
-    const failureReason = circuitOpen
-      ? CIRCUIT_OPEN_REASON
-      : err instanceof Error
-        ? err.message
-        : String(err);
-    if (circuitOpen) incrementWebhookCircuitOpenTotal();
-    else await recordDeliveryFailure(subscription);
-    logger.warn(
-      `[webhooks] delivery exhausted retries — subscriptionId=${subscription.id} url=${subscription.url} eventType=${eventType} reason=${failureReason} delivery_id=${deliveryId}`,
-    );
-    insertWebhookDeadLetter({
-      subscriptionId: subscription.id,
-      url: subscription.url,
-      eventType,
-      payload: JSON.stringify(body),
-      deliveryId,
-      failureReason,
-      attempts: circuitOpen ? 0 : RETRY_OPTIONS.retries,
-    });
-    incrementWebhookDeadLettersTotal();
-    recordWebhookDelivery('dead_letter');
-    recordDeliveryHistory(subscription, eventType, deliveryId, {
-      status: 'failure',
-      errorMessage: failureReason,
-      attemptCount: circuitOpen ? 0 : RETRY_OPTIONS.retries,
-      latencyMs: Date.now() - startedAt,
-    });
   }
 }

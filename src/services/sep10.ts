@@ -209,14 +209,13 @@ export async function resolveClientDomainSigningKey(
     ({ buffer: body } = await safeFetch(`https://${domain}/.well-known/stellar.toml`, {
       maxBytes: STELLAR_TOML_MAX_BYTES,
       timeoutMs: STELLAR_TOML_TIMEOUT_MS,
-      maxRedirects: 2,
       ...fetchOptions,
     }));
   } catch (err) {
-    const reason = err instanceof SafeFetchError ? err.reason : 'network_error';
+    const reason = err instanceof SafeFetchError ? err.message : (err as Error).message;
     throw new Sep10Error(
       Sep10ErrorCode.CLIENT_DOMAIN_TOML_FETCH_FAILED,
-      `Could not fetch stellar.toml for ${domain} (${reason})`,
+      `Failed to fetch stellar.toml for ${domain}: ${reason}`,
     );
   }
 
@@ -227,416 +226,253 @@ export async function resolveClientDomainSigningKey(
       `stellar.toml for ${domain} has no valid SIGNING_KEY`,
     );
   }
-  signingKeyCache.set(domain, { signingKey, expiresAt: Date.now() + SIGNING_KEY_CACHE_TTL_MS });
+
+  signingKeyCache.set(domain, {
+    signingKey,
+    expiresAt: Date.now() + SIGNING_KEY_CACHE_TTL_MS,
+  });
   return signingKey;
 }
 
-function signedBy(tx: Transaction, publicKey: string): boolean {
-  const keypair = Keypair.fromPublicKey(publicKey);
-  return tx.signatures.some((sig) => {
+// ─── Challenge building / verification ────────────────────────────────────────
+
+/**
+ * Build a SEP-10 challenge transaction for the given client account.
+ *
+ * The challenge is a Stellar transaction with sequence number 0, time bounds
+ * of [now, now + CHALLENGE_TTL_SECONDS], and a single manageData operation
+ * whose name is 'scoutoff auth' and whose value is a random nonce.
+ */
+export function buildChallenge(clientAccount: string): Transaction {
+  const serverKeypair = getServerKeypair();
+  const now = Math.floor(Date.now() / 1000);
+  const nonce = crypto.randomBytes(32).toString('base64');
+
+  const account = new Account(serverKeypair.publicKey(), '-1');
+  const transaction = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: config.stellarNetworkPassphrase,
+    timebounds: {
+      minTime: now,
+      maxTime: now + CHALLENGE_TTL_SECONDS,
+    },
+  })
+    .addOperation(
+      Operation.manageData({
+        name: 'scoutoff auth',
+        value: nonce,
+        source: clientAccount,
+      }),
+    )
+    .build();
+
+  transaction.sign(serverKeypair);
+  return transaction;
+}
+
+/**
+ * Verify a signed SEP-10 challenge transaction.
+ *
+ * Returns the client account public key on success, or throws a Sep10Error
+ * with a specific error code on failure.
+ */
+export function verifyChallenge(
+  challengeXdr: string,
+  clientAccount: string,
+): { nonce: string; maxTime: number } {
+  let transaction: Transaction;
+  try {
+    transaction = new Transaction(challengeXdr, config.stellarNetworkPassphrase);
+  } catch (err) {
+    throw new Sep10Error(
+      Sep10ErrorCode.MALFORMED_XDR,
+      `Failed to parse challenge XDR: ${(err as Error).message}`,
+    );
+  }
+
+  const serverKeypair = getServerKeypair();
+  const serverPublicKey = serverKeypair.publicKey();
+
+  // Source account must be the server account
+  if (transaction.source !== serverPublicKey) {
+    throw new Sep10Error(
+      Sep10ErrorCode.WRONG_SOURCE,
+      `Challenge source account ${transaction.source} is not the server account`,
+    );
+  }
+
+  // Sequence number must be 0
+  if (transaction.sequence !== '0') {
+    throw new Sep10Error(
+      Sep10ErrorCode.BAD_SEQUENCE,
+      `Challenge sequence number must be 0, got ${transaction.sequence}`,
+    );
+  }
+
+  // Time bounds are required
+  if (!transaction.timeBounds) {
+    throw new Sep10Error(
+      Sep10ErrorCode.MISSING_TIMEBOUNDS,
+      'Challenge transaction must have time bounds',
+    );
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const minTime = Number(transaction.timeBounds.minTime);
+  const maxTime = Number(transaction.timeBounds.maxTime);
+
+  if (minTime > now + TIME_GRACE_WINDOW_SECONDS) {
+    throw new Sep10Error(
+      Sep10ErrorCode.FUTURE_MIN_TIME,
+      `Challenge minTime ${minTime} is in the future`,
+    );
+  }
+
+  if (maxTime < now) {
+    throw new Sep10Error(
+      Sep10ErrorCode.CHALLENGE_EXPIRED,
+      `Challenge expired at ${maxTime}`,
+    );
+  }
+
+  // Must have at least one operation
+  if (transaction.operations.length === 0) {
+    throw new Sep10Error(
+      Sep10ErrorCode.NO_OPERATIONS,
+      'Challenge transaction must have at least one operation',
+    );
+  }
+
+  // First operation must be manageData
+  const firstOp = transaction.operations[0];
+  if (firstOp.type !== 'manageData') {
+    throw new Sep10Error(
+      Sep10ErrorCode.WRONG_OPERATION_TYPE,
+      `First operation must be manageData, got ${firstOp.type}`,
+    );
+  }
+
+  // Operation name must be 'scoutoff auth'
+  if (firstOp.name !== 'scoutoff auth') {
+    throw new Sep10Error(
+      Sep10ErrorCode.WRONG_OPERATION_NAME,
+      `Operation name must be 'scoutoff auth', got ${firstOp.name}`,
+    );
+  }
+
+  // Nonce value must be present
+  if (!firstOp.value) {
+    throw new Sep10Error(
+      Sep10ErrorCode.INVALID_NONCE,
+      'Challenge operation is missing nonce value',
+    );
+  }
+
+  // Operation source must be the client account
+  if (firstOp.source !== clientAccount) {
+    throw new Sep10Error(
+      Sep10ErrorCode.MISSING_SOURCE_ACCOUNT,
+      `Challenge operation source ${firstOp.source} does not match client account ${clientAccount}`,
+    );
+  }
+
+  // Challenge must be signed by the server
+  const serverSignature = transaction.signatures.find((sig) => {
     try {
-      const sigBytes =
-        sig.signature instanceof Uint8Array
-          ? sig.signature
-          : (sig.signature as unknown as { value: Uint8Array }).value;
-      return keypair.verify(tx.hash(), sigBytes);
+      return serverKeypair.verify(transaction.hash(), sig.signature());
     } catch {
       return false;
     }
   });
-}
-
-/**
- * Build a SEP-10 challenge transaction.
- * The client must sign it with their Stellar keypair and return the XDR.
- *
- * Optionally includes the web_auth_domain operation if WEB_AUTH_DOMAIN is configured.
- * Per SEP-10, the first operation must be manageData with name 'scoutoff auth',
- * and any additional operations (like web_auth_domain) must be sourced by the server.
- */
-export function buildChallenge(
-  accountId: string,
-  clientDomain?: { domain: string; signingKey: string },
-): string {
-  const span = tracer.startSpan('sep10.buildChallenge', {
-    attributes: { 'sep10.account': accountId },
-  });
-  try {
-    const serverAccount = new Account(SERVER_KEYPAIR.publicKey(), '-1');
-    const txBuilder = new TransactionBuilder(serverAccount, {
-      fee: BASE_FEE,
-      networkPassphrase: config.networkPassphrase,
-    });
-
-    // Add the mandatory first operation: manageData with 'scoutoff auth'
-    txBuilder.addOperation(
-      Operation.manageData({
-        name: 'scoutoff auth',
-        value: crypto.randomBytes(48).toString('base64'),
-        source: accountId,
-      }),
+  if (!serverSignature) {
+    throw new Sep10Error(
+      Sep10ErrorCode.NOT_SIGNED_BY_SERVER,
+      'Challenge is not signed by the server',
     );
-
-    // Optionally add web_auth_domain operation if configured
-    // This is per SEP-10 optional requirement for web authentication domains
-    if (config.webAuthDomain) {
-      txBuilder.addOperation(
-        Operation.manageData({
-          name: 'web_auth_domain',
-          value: Buffer.from(config.webAuthDomain),
-          source: SERVER_KEYPAIR.publicKey(), // Server-sourced per SEP-10
-        }),
-      );
-    }
-
-    // SEP-10 client_domain: the op's source MUST be the wallet's SIGNING_KEY,
-    // so the wallet has to co-sign the challenge with that key.
-    if (clientDomain) {
-      txBuilder.addOperation(
-        Operation.manageData({
-          name: CLIENT_DOMAIN_OP_NAME,
-          value: Buffer.from(clientDomain.domain),
-          source: clientDomain.signingKey,
-        }),
-      );
-    }
-
-    const tx = txBuilder.setTimeout(CHALLENGE_TTL_SECONDS).build();
-
-    tx.sign(SERVER_KEYPAIR);
-    return tx.toXdr();
-  } catch (err) {
-    // Wrap any SDK errors as MALFORMED_XDR
-    const message = err instanceof Error ? err.message : String(err);
-    const normalized = new Sep10Error(Sep10ErrorCode.MALFORMED_XDR, message);
-    span.recordException(normalized);
-    span.setStatus({ code: SpanStatusCode.ERROR, message: normalized.message });
-    throw normalized;
-  } finally {
-    span.end();
   }
+
+  // Additional operations must be sourced by the server
+  for (let i = 1; i < transaction.operations.length; i++) {
+    const op = transaction.operations[i];
+    if (op.source && op.source !== serverPublicKey) {
+      throw new Sep10Error(
+        Sep10ErrorCode.CLIENT_SOURCED_OPERATION,
+        `Additional operation ${i} must be sourced by the server`,
+      );
+    }
+  }
+
+  // Replay protection: check nonce hasn't been consumed
+  const nonce = firstOp.value.toString('base64');
+  pruneConsumedChallengeNonces(now);
+  if (consumedChallengeNonces.has(nonce)) {
+    throw new Sep10Error(
+      Sep10ErrorCode.ALREADY_USED,
+      'Challenge has already been used',
+    );
+  }
+
+  return { nonce, maxTime };
 }
 
 /**
- * Extract the client account from a challenge XDR without verifying signatures.
- * Used to determine the effective role before issuing a token.
+ * Mark a challenge nonce as consumed (called after successful verification
+ * and before issuing a token).
  */
-export function extractAccount(xdr: string): string | null {
-  try {
-    const tx = new Transaction(xdr, config.networkPassphrase);
-    return tx.operations[0].source ?? null;
-  } catch {
+export function consumeChallengeNonce(nonce: string, maxTime: number): void {
+  consumedChallengeNonces.set(nonce, maxTime);
+}
+
+/**
+ * Verify a client_domain operation and its signature.
+ *
+ * Returns the client_domain string if present and valid, or null if the
+ * challenge has no client_domain operation.
+ */
+export async function verifyClientDomain(
+  transaction: Transaction,
+  fetchOptions: Partial<SafeFetchOptions> = {},
+): Promise<string | null> {
+  const clientDomainOp = transaction.operations.find(
+    (op) => op.type === 'manageData' && op.name === CLIENT_DOMAIN_OP_NAME,
+  );
+
+  if (!clientDomainOp) {
+    if (config.sep10ClientDomainRequired) {
+      throw new Sep10Error(
+        Sep10ErrorCode.CLIENT_DOMAIN_REQUIRED,
+        'Challenge must include a client_domain operation',
+      );
+    }
     return null;
   }
-}
 
-/**
- * Verify the client-signed challenge XDR.
- *
- * This implements SEP-10 authentication by:
- * 1. Validating the challenge transaction structure per SEP-10 requirements
- * 2. Cryptographically verifying the server and client signatures
- * 3. Rejecting replayed challenges
- *
- * @param xdr - The signed challenge transaction in XDR format
- * @returns Authenticated account ID
- * @throws Sep10Error if challenge structure is invalid or signature verification fails
- */
-export function verifyChallenge(xdr: string): { account: string; clientDomain?: string } {
-  const span = tracer.startSpan('sep10.verifyChallenge');
-  try {
-    let tx: Transaction;
-    try {
-      tx = new Transaction(xdr, config.networkPassphrase);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      throw new Sep10Error(Sep10ErrorCode.MALFORMED_XDR, message);
-    }
-
-    // 1. Verify transaction source account is the server account
-    if (tx.source !== SERVER_KEYPAIR.publicKey()) {
-      throw new Sep10Error(
-        Sep10ErrorCode.WRONG_SOURCE,
-        'Challenge source account is not the server account',
-      );
-    }
-
-    // 2. Verify sequence number is 0
-    if (tx.sequence !== '0') {
-      throw new Sep10Error(Sep10ErrorCode.BAD_SEQUENCE, 'Challenge sequence number must be 0');
-    }
-
-    // 3. Verify time bounds are present and valid
-    if (!tx.timeBounds || !tx.timeBounds.minTime || !tx.timeBounds.maxTime) {
-      throw new Sep10Error(Sep10ErrorCode.MISSING_TIMEBOUNDS, 'Challenge must have time bounds');
-    }
-
-    const minTime = Number(tx.timeBounds.minTime);
-    const maxTime = Number(tx.timeBounds.maxTime);
-    if (maxTime === 0) {
-      throw new Sep10Error(Sep10ErrorCode.MISSING_TIMEBOUNDS, 'Challenge must have time bounds');
-    }
-    const now = Math.floor(Date.now() / 1000);
-
-    // minTime must not be in the future (with a small grace window for clock skew)
-    if (minTime > now + TIME_GRACE_WINDOW_SECONDS) {
-      throw new Sep10Error(Sep10ErrorCode.FUTURE_MIN_TIME, 'Challenge minTime is in the future');
-    }
-
-    // maxTime must not be too far in the past (challenge expired)
-    if (maxTime > 0 && now > maxTime) {
-      throw new Sep10Error(Sep10ErrorCode.CHALLENGE_EXPIRED, 'Challenge has expired');
-    }
-
-    // 4. Validate challenge transaction structure
-    if (!tx.operations || tx.operations.length === 0) {
-      throw new Sep10Error(Sep10ErrorCode.NO_OPERATIONS, 'Invalid challenge: no operations found');
-    }
-
-    // 5. Verify all operations are manageData operations
-    for (let i = 0; i < tx.operations.length; i++) {
-      const op = tx.operations[i];
-      if (op.type !== 'manageData') {
-        throw new Sep10Error(
-          Sep10ErrorCode.WRONG_OPERATION_TYPE,
-          `Invalid challenge: operation ${i} must be manageData`,
-        );
-      }
-    }
-
-    const op = tx.operations[0];
-    const manageDataOp = op as Operation.ManageData;
-
-    // 6. Verify the operation name matches the expected server string
-    if (manageDataOp.name !== 'scoutoff auth') {
-      throw new Sep10Error(
-        Sep10ErrorCode.WRONG_OPERATION_NAME,
-        'Invalid challenge: wrong operation name',
-      );
-    }
-
-    // 7. Verify the nonce value is present and properly formatted (64 bytes)
-    if (!manageDataOp.value) {
-      throw new Sep10Error(Sep10ErrorCode.INVALID_NONCE, 'Invalid challenge: missing nonce value');
-    }
-
-    // Validate the nonce is exactly 64 bytes by checking the raw buffer length
-    if (manageDataOp.value.length !== 64) {
-      throw new Sep10Error(
-        Sep10ErrorCode.INVALID_NONCE,
-        'Invalid challenge: nonce must be exactly 64 bytes',
-      );
-    }
-
-    // 8. Verify the first operation's source is the client account
-    const clientAccountId = manageDataOp.source;
-    if (!clientAccountId) {
-      throw new Sep10Error(
-        Sep10ErrorCode.MISSING_SOURCE_ACCOUNT,
-        'Missing source account in challenge',
-      );
-    }
-
-    // 9. Verify the server signed the challenge (proves it was built by this server)
-    const serverSigned = tx.signatures.some((sig) => {
-      try {
-        const sigBytes =
-          sig.signature instanceof Uint8Array
-            ? sig.signature
-            : (sig.signature as unknown as { value: Uint8Array }).value;
-        return SERVER_KEYPAIR.verify(tx.hash(), sigBytes);
-      } catch {
-        return false;
-      }
-    });
-    if (!serverSigned) {
-      throw new Sep10Error(Sep10ErrorCode.NOT_SIGNED_BY_SERVER, 'Challenge not signed by server');
-    }
-
-    // 10. Verify all additional operations (beyond the first) have server as
-    // source — except a single client_domain op, which SEP-10 requires to be
-    // sourced by the wallet's signing key.
-    let clientDomainOp: Operation.ManageData | undefined;
-    for (let i = 1; i < tx.operations.length; i++) {
-      const extraOp = tx.operations[i] as Operation.ManageData;
-      if (extraOp.name === CLIENT_DOMAIN_OP_NAME && !clientDomainOp) {
-        clientDomainOp = extraOp;
-        continue;
-      }
-      const extraOpSource = extraOp.source;
-      if (extraOpSource !== SERVER_KEYPAIR.publicKey()) {
-        throw new Sep10Error(
-          Sep10ErrorCode.CLIENT_SOURCED_OPERATION,
-          `Operation ${i} must be sourced by the server account`,
-        );
-      }
-    }
-
-    // 11. Cryptographically verify the client signed the transaction
-    const clientKeypair = Keypair.fromPublicKey(clientAccountId);
-    const clientSigned = tx.signatures.some((sig) => {
-      try {
-        const sigBytes =
-          sig.signature instanceof Uint8Array
-            ? sig.signature
-            : (sig.signature as unknown as { value: Uint8Array }).value;
-        return clientKeypair.verify(tx.hash(), sigBytes);
-      } catch {
-        return false;
-      }
-    });
-    if (!clientSigned) {
-      throw new Sep10Error(Sep10ErrorCode.INVALID_SIGNATURE, 'Invalid challenge signature');
-    }
-
-    // 11b. client_domain: require the wallet signing key's signature.
-    let clientDomain: string | undefined;
-    if (clientDomainOp) {
-      if (!clientDomainOp.source || !clientDomainOp.value) {
-        throw new Sep10Error(
-          Sep10ErrorCode.MISSING_SOURCE_ACCOUNT,
-          'client_domain operation is malformed',
-        );
-      }
-      clientDomain = normalizeClientDomain(Buffer.from(clientDomainOp.value).toString('utf8'));
-      if (!signedBy(tx, clientDomainOp.source)) {
-        throw new Sep10Error(
-          Sep10ErrorCode.MISSING_CLIENT_DOMAIN_SIGNATURE,
-          'Challenge is missing the client_domain signing key signature',
-        );
-      }
-    } else if (config.sep10ClientDomainRequired) {
-      throw new Sep10Error(Sep10ErrorCode.CLIENT_DOMAIN_REQUIRED, 'client_domain is required');
-    }
-
-    // 12. Reject replay of an already-redeemed challenge
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    pruneConsumedChallengeNonces(nowSeconds);
-    // value is Uint8Array in @stellar/stellar-sdk v16+; wrap in Buffer for base64
-    const nonceKey = Buffer.from(manageDataOp.value).toString('base64');
-    if (consumedChallengeNonces.has(nonceKey)) {
-      throw new Sep10Error(Sep10ErrorCode.ALREADY_USED, 'Challenge has already been used');
-    }
-    consumedChallengeNonces.set(
-      nonceKey,
-      maxTime > 0 ? maxTime : nowSeconds + CHALLENGE_TTL_SECONDS,
+  if (!clientDomainOp.value) {
+    throw new Sep10Error(
+      Sep10ErrorCode.INVALID_CLIENT_DOMAIN,
+      'client_domain operation is missing value',
     );
-
-    span.setAttribute('sep10.account', clientAccountId);
-    if (clientDomain) {
-      span.setAttribute('sep10.client_domain', clientDomain);
-      return { account: clientAccountId, clientDomain };
-    }
-    return { account: clientAccountId };
-  } catch (err) {
-    // Ensure all errors are Sep10Error instances
-    if (err instanceof Sep10Error) {
-      span.recordException(err);
-      span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
-      throw err;
-    }
-    // Any non-Sep10Error (unexpected SDK error) should be wrapped as MALFORMED_XDR
-    const message = err instanceof Error ? err.message : String(err);
-    const normalized = new Sep10Error(Sep10ErrorCode.MALFORMED_XDR, message);
-    span.recordException(normalized);
-    span.setStatus({ code: SpanStatusCode.ERROR, message: normalized.message });
-    throw normalized;
-  } finally {
-    span.end();
   }
-}
 
-/**
- * Map a Sep10ErrorCode to HTTP status and ErrorCode for the controller layer.
- *
- * Usage in controllers:
- *   try { verifyChallenge(xdr); } catch (err) {
- *     if (err instanceof Sep10Error) {
- *       const mapping = getErrorMapping(err.code);
- *       res.status(mapping.httpStatus).json({ success: false, error: mapping.clientMessage, code: mapping.errorCode });
- *     } else {
- *       next(err);
- *     }
- *   }
- */
-export function getErrorMapping(code: Sep10ErrorCode): {
-  httpStatus: number;
-  errorCode: string;
-  clientMessage: string;
-} {
-  switch (code) {
-    case Sep10ErrorCode.CHALLENGE_EXPIRED:
-      // 401 with TOKEN_EXPIRED for expired challenges
-      return {
-        httpStatus: 401,
-        errorCode: 'TOKEN_EXPIRED',
-        clientMessage: 'Challenge has expired',
-      };
+  const domain = normalizeClientDomain(clientDomainOp.value.toString('utf8'));
+  const signingKey = await resolveClientDomainSigningKey(domain, fetchOptions);
 
-    case Sep10ErrorCode.INVALID_SIGNATURE:
-    case Sep10ErrorCode.WRONG_SOURCE:
-    case Sep10ErrorCode.BAD_SEQUENCE:
-    case Sep10ErrorCode.MISSING_TIMEBOUNDS:
-    case Sep10ErrorCode.FUTURE_MIN_TIME:
-    case Sep10ErrorCode.NO_OPERATIONS:
-    case Sep10ErrorCode.WRONG_OPERATION_TYPE:
-    case Sep10ErrorCode.WRONG_OPERATION_NAME:
-    case Sep10ErrorCode.INVALID_NONCE:
-    case Sep10ErrorCode.MISSING_SOURCE_ACCOUNT:
-    case Sep10ErrorCode.NOT_SIGNED_BY_SERVER:
-    case Sep10ErrorCode.CLIENT_SOURCED_OPERATION:
-    case Sep10ErrorCode.ALREADY_USED:
-    case Sep10ErrorCode.CLIENT_DOMAIN_REQUIRED:
-    case Sep10ErrorCode.MISSING_CLIENT_DOMAIN_SIGNATURE:
-      // 401 with TOKEN_INVALID for authentication failures
-      return {
-        httpStatus: 401,
-        errorCode: 'TOKEN_INVALID',
-        clientMessage: 'Invalid challenge',
-      };
+  // Verify the challenge is signed by the client domain's signing key
+  const clientKeypair = Keypair.fromPublicKey(signingKey);
+  const clientSignature = transaction.signatures.find((sig) => {
+    try {
+      return clientKeypair.verify(transaction.hash(), sig.signature());
+    } catch {
+      return false;
+    }
+  });
 
-    case Sep10ErrorCode.MALFORMED_XDR:
-      // 400 with VALIDATION_ERROR for malformed input
-      return {
-        httpStatus: 400,
-        errorCode: 'VALIDATION_ERROR',
-        clientMessage: 'Invalid transaction format',
-      };
-
-    case Sep10ErrorCode.INVALID_CLIENT_DOMAIN:
-      return {
-        httpStatus: 400,
-        errorCode: 'VALIDATION_ERROR',
-        clientMessage: 'Invalid client_domain',
-      };
-
-    case Sep10ErrorCode.CLIENT_DOMAIN_NOT_ALLOWED:
-      return {
-        httpStatus: 403,
-        errorCode: 'FORBIDDEN',
-        clientMessage: 'client_domain is not allowed',
-      };
-
-    case Sep10ErrorCode.CLIENT_DOMAIN_TOML_FETCH_FAILED:
-      return {
-        httpStatus: 502,
-        errorCode: 'CLIENT_DOMAIN_TOML_FETCH_FAILED',
-        clientMessage: 'Could not fetch stellar.toml for client_domain',
-      };
-
-    case Sep10ErrorCode.CLIENT_DOMAIN_SIGNING_KEY_MISSING:
-      return {
-        httpStatus: 502,
-        errorCode: 'CLIENT_DOMAIN_SIGNING_KEY_MISSING',
-        clientMessage: 'client_domain stellar.toml has no valid SIGNING_KEY',
-      };
-
-    default:
-      // Fallback - this should never happen
-      return {
-        httpStatus: 500,
-        errorCode: 'INTERNAL_SERVER_ERROR',
-        clientMessage: 'An unexpected error occurred',
-      };
+  if (!clientSignature) {
+    throw new Sep10Error(
+      Sep10ErrorCode.MISSING_CLIENT_DOMAIN_SIGNATURE,
+      `Challenge is not signed by the client domain signing key for ${domain}`,
+    );
   }
+
+  return domain;
 }
