@@ -1207,3 +1207,6 @@ Please see [CONTRIBUTING.md](CONTRIBUTING.md) for additional guidelines.
 
 <!-- handsoff-issue-1995 -->
 - #1995: Document the scout recommendations endpoint and algorithm in BACKEND_API_DOCS.md
+
+<!-- handsoff-issue-1996 -->
+- #1996: Document the bookmark folders API
