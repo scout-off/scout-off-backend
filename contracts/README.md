@@ -13,6 +13,73 @@ This directory contains the Soroban smart contracts powering the ScoutOff decent
 
 ---
 
+## Contract Event Catalogue
+
+The backend indexer depends on the exact topic layout and data shape of every `env.events().publish(...)` call. Any change to an event below is a breaking change for the indexer. For the backend view of these events (decoding, persistence, and handling), see [`docs/events.md`](../docs/events.md).
+
+Backend type names refer to the `CONTRACT_EVENT_TYPES` mapping used by the indexer. "Handled" indicates whether the backend currently processes the event; unhandled events are emitted on-chain but ignored by the indexer.
+
+### `register`
+
+| Event symbol | Topics (position: type) | Data shape | Emitting function | Backend type (`CONTRACT_EVENT_TYPES`) | Handled |
+| --- | --- | --- | --- | --- | --- |
+| `player_reg` | 0: `Symbol` (`player_reg`), 1: `Address` (player) | Tuple: `(player_id: u64, position: Symbol, region: Symbol)` | `register_player` | `PlayerRegistered` | Yes |
+| `profile_upd` | 0: `Symbol` (`profile_upd`), 1: `Address` (player) | Tuple: `(player_id: u64, field: Symbol)` | `update_profile` | `PlayerProfileUpdated` | Yes |
+| `progress_lvl` | 0: `Symbol` (`progress_lvl`), 1: `Address` (player) | Tuple: `(player_id: u64, level: u32)` | `update_progress_level` | `PlayerProgressLevelUpdated` | Yes |
+| `scout_reg` | 0: `Symbol` (`scout_reg`), 1: `Address` (scout) | Tuple: `(scout_id: u64, region: Symbol)` | `register_scout` | `ScoutRegistered` | Yes |
+
+### `progress`
+
+| Event symbol | Topics (position: type) | Data shape | Emitting function | Backend type (`CONTRACT_EVENT_TYPES`) | Handled |
+| --- | --- | --- | --- | --- | --- |
+| `milestone_sub` | 0: `Symbol` (`milestone_sub`), 1: `Address` (player) | Tuple: `(milestone_id: u64, player_id: u64, kind: Symbol)` | `submit_milestone` | `MilestoneSubmitted` | Yes |
+| `milestone_appr` | 0: `Symbol` (`milestone_appr`), 1: `Address` (validator) | Tuple: `(milestone_id: u64, player_id: u64, approved: bool)` | `approve_milestone` | `MilestoneApproved` | Yes |
+| `milestone_rej` | 0: `Symbol` (`milestone_rej`), 1: `Address` (validator) | Tuple: `(milestone_id: u64, player_id: u64, reason: Symbol)` | `reject_milestone` | `MilestoneRejected` | Yes |
+
+### `connection`
+
+| Event symbol | Topics (position: type) | Data shape | Emitting function | Backend type (`CONTRACT_EVENT_TYPES`) | Handled |
+| --- | --- | --- | --- | --- | --- |
+| `conn_req` | 0: `Symbol` (`conn_req`), 1: `Address` (scout) | Tuple: `(connection_id: u64, player_id: u64, scout_id: u64)` | `request_connection` | `ConnectionRequested` | Yes |
+| `conn_acc` | 0: `Symbol` (`conn_acc`), 1: `Address` (player) | Tuple: `(connection_id: u64, player_id: u64, scout_id: u64)` | `accept_connection` | `ConnectionAccepted` | Yes |
+| `conn_closed` | 0: `Symbol` (`conn_closed`), 1: `Address` (caller) | Tuple: `(connection_id: u64, player_id: u64, scout_id: u64)` | `close_connection` | `ConnectionClosed` | Yes |
+| `trial_offer` | 0: `Symbol` (`trial_offer`), 1: `Address` (scout) | Tuple: `(connection_id: u64, player_id: u64, terms: Symbol)` | `offer_trial` | `TrialOffered` | Yes |
+| `agreement` | 0: `Symbol` (`agreement`), 1: `Address` (scout) | Tuple: `(connection_id: u64, player_id: u64, scout_id: u64)` | `sign_agreement` | `AgreementSigned` | Yes |
+
+### `subscription`
+
+| Event symbol | Topics (position: type) | Data shape | Emitting function | Backend type (`CONTRACT_EVENT_TYPES`) | Handled |
+| --- | --- | --- | --- | --- | --- |
+| `subscribed` | 0: `Symbol` (`subscribed`), 1: `Address` (scout) | Tuple: `(scout_id: u64, tier: Symbol, expires_at: u64)` | `subscribe` | `SubscriptionCreated` | Yes |
+| `sub_cancel` | 0: `Symbol` (`sub_cancel`), 1: `Address` (scout) | Tuple: `(scout_id: u64)` | `cancel_subscription` | `SubscriptionCancelled` | Yes |
+| `fee_upd` | 0: `Symbol` (`fee_upd`), 1: `Address` (admin) | Tuple: `(old_fee: i128, new_fee: i128)` | `set_fee` | `FeeUpdated` | Yes |
+| `fee_withdrawn` | 0: `Symbol` (`fee_withdrawn`), 1: `Address` (admin) | Tuple: `(recipient: Address, amount: i128)` | `withdraw_fees` | `FeesWithdrawn` | Yes |
+| `paid_contact` | 0: `Symbol` (`paid_contact`), 1: `Address` (scout) | Tuple: `(scout_id: u64, player_id: u64, amount: i128)` | `pay_to_contact` | `PaidToContact` | Yes |
+
+> **Alias:** `fee_upd` is the on-chain symbol for the fee-update event; the backend maps it to `FeeUpdated` in `CONTRACT_EVENT_TYPES`. Keep the symbol unchanged when editing the emitter.
+
+### `player_token`
+
+| Event symbol | Topics (position: type) | Data shape | Emitting function | Backend type (`CONTRACT_EVENT_TYPES`) | Handled |
+| --- | --- | --- | --- | --- | --- |
+| `tokens_issued` | 0: `Symbol` (`tokens_issued`), 1: `Address` (admin) | Tuple: `(player_id: u64, amount: i128)` | `issue_tokens` | `TokensIssued` | Yes |
+| `token_bought` | 0: `Symbol` (`token_bought`), 1: `Address` (buyer) | Tuple: `(player_id: u64, amount: i128, price: i128)` | `buy_token` | `TokenBought` | Yes |
+| `fee_dist` | 0: `Symbol` (`fee_dist`), 1: `Address` (admin) | Tuple: `(player_id: u64, recipient: Address, amount: i128)` | `distribute_fee` | `FeeDistributed` | Yes |
+| `token_transfer` | 0: `Symbol` (`token_transfer`), 1: `Address` (from) | Tuple: `(from: Address, to: Address, player_id: u64, amount: i128)` | `transfer_token` | `TokenTransferred` | Yes |
+
+### Events currently ignored by the backend
+
+The following events are emitted on-chain but are **not** handled by the indexer today (no entry in `CONTRACT_EVENT_TYPES`). They are listed here so contract authors know the backend does not consume them:
+
+| Contract | Event symbol | Emitting function | Notes |
+| --- | --- | --- | --- |
+| `register` | `admin_upd` | `set_admin` | Admin rotation; ignored by indexer. |
+| `progress` | `validator_upd` | `add_validator` / `remove_validator` | Validator allowlist changes; ignored by indexer. |
+| `subscription` | `paused` | `pause` / `unpause` | Pause state changes; ignored by indexer. |
+| `player_token` | `paused` | `pause` / `unpause` | Pause state changes; ignored by indexer. |
+
+---
+
 ## Error Codes
 
 All contracts return the shared `Error` enum defined in [`shared/src/errors.rs`](shared/src/errors.rs). A failed invocation surfaces the numeric code below. These values are part of the ABI and never change.
@@ -121,70 +188,4 @@ Soroban contracts are limited to **65 KB (65536 bytes)** per contract at deploym
 
 - **Budget file**: [`contracts/wasm-size-budgets.json`](wasm-size-budgets.json)
   - Defines maximum WASM size (in bytes) for each contract.
-  - Includes a `_default` fallback (set to 65000 bytes) for any contract not explicitly listed.
-- **CI check**: [`scripts/check-contract-wasm-size.js`](../scripts/check-contract-wasm-size.js)
-  - Runs during the **contract-ci** workflow after building WASM binaries.
-  - Compares each built `.wasm` file size against its budget.
-  - Reports sizes to the GitHub Step Summary with a markdown table.
-  - **Fails CI** if any contract exceeds its budget.
-  - On pull requests, displays size delta (change) vs. the base branch.
-
-### Current Budgets
-
-| Contract                      | Budget |
-| ----------------------------- | -----: |
-| `scout_off_register.wasm`     |  60 KB |
-| `scout_off_progress.wasm`     |  58 KB |
-| `scout_off_subscription.wasm` |  62 KB |
-| `scout_off_connection.wasm`   |  61 KB |
-| `scout_off_player_token.wasm` |  64 KB |
-| `_default`                    |  65 KB |
-
-Initial budgets are set with **15% headroom** below the Soroban 65 KB limit to provide room for code growth while keeping sizes within safe operating bounds.
-
-### Raising a Budget
-
-If a contract legitimately needs a larger budget (e.g., due to new features or refactoring), follow this process:
-
-1. **Edit the budget file**:
-
-   ```bash
-   # contracts/wasm-size-budgets.json
-   {
-     "scout_off_register.wasm": 60000,
-     "scout_off_progress.wasm": 58000,
-     …
-   }
-   ```
-
-2. **Commit and push** your changes (both code and budget update) to your branch.
-
-3. **Create a pull request** with:
-   - Explanation of why the size increase is necessary (new feature, refactoring, etc.).
-   - Before and after WASM size comparison (shown automatically in the PR via the CI step summary).
-
-4. **Request reviewer approval**:
-   - Reviewers should verify the size increase is justified and not due to inefficient code or unnecessary dependencies.
-   - Only merge if the increase is approved and necessary.
-
-### Monitoring Size Over Time
-
-The CI step summary on each PR shows:
-
-- Current contract size
-- Budget for that contract
-- Percentage of budget used
-- ✓ / ✗ indicator (pass/fail)
-- **Delta vs. base branch** (how many bytes the contract grew or shrank on this PR)
-
-Consistently reviewing deltas helps catch unintended bloat early.
-
-### Optimization Strategies
-
-If a contract is approaching its budget, consider:
-
-1. **Review dependencies** – Unused crates add significant WASM bloat; audit `Cargo.toml`.
-2. **Inline vs. helper functions** – Small helper functions can sometimes be inlined by the compiler to reduce code size.
-3. **Feature flags** – Use Cargo feature flags to conditionally compile code.
-4. **Code deduplication** – Move repeated logic into shared utility functions in the `shared` contract.
-5. **Compiler optimizations** – `.cargo/config.toml` already sets `opt-level = "z"` for release builds; ensure this is not accidentally overridden.
+  - Includes a `_de
