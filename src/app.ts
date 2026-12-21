@@ -8,6 +8,8 @@ import playerRoutes from './routes/player';
 import scoutRoutes from './routes/scout';
 import validatorRoutes from './routes/validator';
 import adminRoutes from './routes/admin';
+import chatRoutes from './routes/chat';
+import moderationRoutes from './routes/moderation';
 import { errorHandler } from './middleware/errorHandler';
 import { requestLogger } from './middleware/requestLogger';
 import { securityHeaders } from './middleware/securityHeaders';
@@ -147,6 +149,8 @@ for (const prefix of prefixes) {
   app.use(`${prefix}/scouts`, scoutRoutes);
   app.use(`${prefix}/validators`, validatorRoutes);
   app.use(`${prefix}/admin`, adminRoutes);
+  app.use(`${prefix}/threads`, chatRoutes);
+  app.use(`${prefix}/moderation`, moderationRoutes);
 }
 
 // Catch-all 404 handler for unmatched routes

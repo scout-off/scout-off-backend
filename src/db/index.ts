@@ -660,3 +660,156 @@ export function incrementPendingPinAttempts(id: number): void {
   const sql = 'UPDATE pending_pins SET attempts = attempts + 1, last_tried = ? WHERE id = ?';
   timedQuery(sql, () => getDb().prepare(sql).run(new Date().toISOString(), id));
 }
+
+// ─── Chat thread helpers ──────────────────────────────────────────────────────
+
+export interface ChatThreadRow {
+  id: string;
+  scout_wallet: string;
+  player_id: string;
+  created_at: number;
+}
+
+export function getChatThread(id: string): ChatThreadRow | null {
+  const sql = 'SELECT * FROM chat_threads WHERE id = ?';
+  return timedQuery(sql, () =>
+    (getDb().prepare(sql).get(id) as ChatThreadRow | undefined) ?? null
+  );
+}
+
+export function getChatThreadByParticipants(scoutWallet: string, playerId: string): ChatThreadRow | null {
+  const sql = 'SELECT * FROM chat_threads WHERE scout_wallet = ? AND player_id = ?';
+  return timedQuery(sql, () =>
+    (getDb().prepare(sql).get(scoutWallet, playerId) as ChatThreadRow | undefined) ?? null
+  );
+}
+
+export function insertChatThread(id: string, scoutWallet: string, playerId: string, createdAt: number): ChatThreadRow {
+  const sql = `INSERT INTO chat_threads (id, scout_wallet, player_id, created_at) VALUES (?, ?, ?, ?)`;
+  timedQuery(sql, () => getDb().prepare(sql).run(id, scoutWallet, playerId, createdAt));
+  return { id, scout_wallet: scoutWallet, player_id: playerId, created_at: createdAt };
+}
+
+export function getOrCreateThread(scoutWallet: string, playerId: string, newId: string): { thread: ChatThreadRow; created: boolean } {
+  const existing = getChatThreadByParticipants(scoutWallet, playerId);
+  if (existing) return { thread: existing, created: false };
+  const thread = insertChatThread(newId, scoutWallet, playerId, Date.now());
+  return { thread, created: true };
+}
+
+// ─── Chat message helpers ─────────────────────────────────────────────────────
+
+export interface ChatMessageRow {
+  id: string;
+  thread_id: string;
+  sender_wallet: string;
+  body: string;
+  status: string;
+  created_at: number;
+}
+
+export function insertChatMessage(id: string, threadId: string, senderWallet: string, body: string): ChatMessageRow {
+  const now = Date.now();
+  const sql = `INSERT INTO chat_messages (id, thread_id, sender_wallet, body, status, created_at) VALUES (?, ?, ?, ?, 'sent', ?)`;
+  timedQuery(sql, () => getDb().prepare(sql).run(id, threadId, senderWallet, body, now));
+  return { id, thread_id: threadId, sender_wallet: senderWallet, body, status: 'sent', created_at: now };
+}
+
+export function getMessages(threadId: string, before?: number, limit = 30): ChatMessageRow[] {
+  const cap = Math.min(limit, 100);
+  if (before !== undefined) {
+    const sql = `SELECT * FROM chat_messages WHERE thread_id = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?`;
+    return timedQuery(sql, () => getDb().prepare(sql).all(threadId, before, cap) as ChatMessageRow[]);
+  }
+  const sql = `SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?`;
+  return timedQuery(sql, () => getDb().prepare(sql).all(threadId, cap) as ChatMessageRow[]);
+}
+
+export function markMessagesRead(threadId: string, readerWallet: string): void {
+  const sql = `UPDATE chat_messages SET status = 'read' WHERE thread_id = ? AND sender_wallet != ? AND status != 'read'`;
+  timedQuery(sql, () => getDb().prepare(sql).run(threadId, readerWallet));
+}
+
+// ─── Chat block helpers ───────────────────────────────────────────────────────
+
+export interface ChatBlockRow {
+  id: string;
+  blocker_wallet: string;
+  blocked_wallet: string;
+  created_at: number;
+}
+
+export function insertChatBlock(id: string, blockerWallet: string, blockedWallet: string): ChatBlockRow {
+  const now = Date.now();
+  const sql = `INSERT INTO chat_blocks (id, blocker_wallet, blocked_wallet, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(blocker_wallet, blocked_wallet) DO NOTHING`;
+  timedQuery(sql, () => getDb().prepare(sql).run(id, blockerWallet, blockedWallet, now));
+  return { id, blocker_wallet: blockerWallet, blocked_wallet: blockedWallet, created_at: now };
+}
+
+export function removeChatBlock(id: string): void {
+  const sql = 'DELETE FROM chat_blocks WHERE id = ?';
+  timedQuery(sql, () => getDb().prepare(sql).run(id));
+}
+
+export function getChatBlockById(id: string): ChatBlockRow | null {
+  const sql = 'SELECT * FROM chat_blocks WHERE id = ?';
+  return timedQuery(sql, () =>
+    (getDb().prepare(sql).get(id) as ChatBlockRow | undefined) ?? null
+  );
+}
+
+export function getChatBlock(blockerWallet: string, blockedWallet: string): ChatBlockRow | null {
+  const sql = 'SELECT * FROM chat_blocks WHERE blocker_wallet = ? AND blocked_wallet = ?';
+  return timedQuery(sql, () =>
+    (getDb().prepare(sql).get(blockerWallet, blockedWallet) as ChatBlockRow | undefined) ?? null
+  );
+}
+
+export function listChatBlocks(wallet: string): ChatBlockRow[] {
+  const sql = 'SELECT * FROM chat_blocks WHERE blocker_wallet = ? ORDER BY created_at DESC';
+  return timedQuery(sql, () => getDb().prepare(sql).all(wallet) as ChatBlockRow[]);
+}
+
+export function isChatBlocked(walletA: string, walletB: string): boolean {
+  const sql = `SELECT 1 FROM chat_blocks WHERE (blocker_wallet = ? AND blocked_wallet = ?) OR (blocker_wallet = ? AND blocked_wallet = ?) LIMIT 1`;
+  return timedQuery(sql, () => getDb().prepare(sql).get(walletA, walletB, walletB, walletA) !== undefined);
+}
+
+// ─── Chat report helpers ──────────────────────────────────────────────────────
+
+export interface ChatReportRow {
+  id: string;
+  reporter_wallet: string;
+  reported_wallet: string;
+  thread_id: string;
+  reason: string;
+  status: string;
+  created_at: number;
+}
+
+export function insertChatReport(
+  id: string,
+  reporterWallet: string,
+  reportedWallet: string,
+  threadId: string,
+  reason: string
+): ChatReportRow {
+  const now = Date.now();
+  const sql = `INSERT INTO chat_reports (id, reporter_wallet, reported_wallet, thread_id, reason, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)`;
+  timedQuery(sql, () => getDb().prepare(sql).run(id, reporterWallet, reportedWallet, threadId, reason, now));
+  return { id, reporter_wallet: reporterWallet, reported_wallet: reportedWallet, thread_id: threadId, reason, status: 'pending', created_at: now };
+}
+
+export function listChatReports(status?: string): ChatReportRow[] {
+  if (status) {
+    const sql = 'SELECT * FROM chat_reports WHERE status = ? ORDER BY created_at DESC';
+    return timedQuery(sql, () => getDb().prepare(sql).all(status) as ChatReportRow[]);
+  }
+  const sql = 'SELECT * FROM chat_reports ORDER BY created_at DESC';
+  return timedQuery(sql, () => getDb().prepare(sql).all() as ChatReportRow[]);
+}
+
+export function updateReportStatus(id: string, status: string): void {
+  const sql = 'UPDATE chat_reports SET status = ? WHERE id = ?';
+  timedQuery(sql, () => getDb().prepare(sql).run(status, id));
+}
