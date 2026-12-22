@@ -66,7 +66,8 @@ The k6 suite supersedes the autocannon harness for continuous performance regres
 ```
 scripts/k6/
 ├── config.js                     # Shared env-var config (BASE_URL, tokens, …)
-├── suite.js                      # Entry-point — runs all 7 scenarios
+├── suite.js                      # Entry-point — runs all 9 scenarios
+├── ci-budgets.json               # p95/p99/error-rate budgets enforced by CI
 └── scenarios/
     ├── auth-flow.js              # Scenario 1: SEP-10 challenge + token exchange
     ├── player-list.js            # Scenario 2: GET /api/players?region=…&minTier=…
@@ -74,7 +75,9 @@ scripts/k6/
     ├── subscription-status.js    # Scenario 4: GET /api/scouts/:wallet/subscription
     ├── sse-stream.js             # Scenario 5: SSE connect + 30s keepalive hold
     ├── admin-stats.js            # Scenario 6: GET /api/admin/stats
-    └── scout-writes.js           # Scenario 7: Bookmark/note/saved-search/webhook writes
+    ├── scout-writes.js           # Scenario 7: Bookmark/note/saved-search/webhook writes
+    ├── scout-recommendations.js  # Scenario 8: GET /api/scouts/:wallet/recommendations (warm + cold cache)
+    └── scout-dashboard.js        # Scenario 9: GET /api/scouts/:wallet/dashboard (warm + cold cache)
 ```
 
 ### SLO thresholds
@@ -88,8 +91,46 @@ scripts/k6/
 | SSE stream + keepalive   | 5      | 60 s     | —            | —          | < 1 %, ≥1 keepalive/VU |
 | Admin stats              | 5      | 30 s     | < 300 ms     | —          | < 1 %                  |
 | **Scout write paths**    | **20** | **60 s** | **< 300 ms** | —          | **< 1 %, 0 5xx**       |
+| **Scout recommendations**| **10** | **60 s** | **< 400 ms** | **< 800 ms** | **< 1 %**            |
+| **Scout dashboard**      | **10** | **60 s** | **< 500 ms** | **< 1000 ms** | **< 1 %**           |
 
 k6 exits with a **non-zero code** when any threshold is breached, making the CI step fail automatically.
+
+The exact p95/p99/error-rate budgets for every scenario live in
+`scripts/k6/ci-budgets.json`. `scripts/k6/run-ci-regression.sh` runs the suite
+and `scripts/k6/compare-ci-results.js` compares the produced `k6-results.json`
+against those budgets, failing the job when any metric exceeds its budget. The
+values in the table above are the documented summary of that file; update both
+together when a baseline changes.
+
+### Scout read scenarios (recommendations and dashboard)
+
+The two heaviest scout read endpoints are covered by dedicated scenarios:
+
+- **`scout_recommendations`** (`scenarios/scout-recommendations.js`) exercises
+  `GET /api/scouts/:wallet/recommendations`. On a cache miss the handler scores
+  up to 10,000 players in memory, so the scenario measures **both warm and cold
+  cache** behaviour. Warm requests reuse a single seeded scout wallet so the
+  10-minute cache is hit; cold requests rotate through a pool of seeded scout
+  wallets (and/or vary the query) so the cache misses and the full scoring path
+  is exercised. The scenario reports separate trends for warm and cold requests
+  so a regression in either path is visible.
+- **`scout_dashboard`** (`scenarios/scout-dashboard.js`) exercises
+  `GET /api/scouts/:wallet/dashboard`, which issues several unbounded queries
+  plus a Soroban RPC call. It likewise measures warm and cold cache by rotating
+  wallets across the seeded pool.
+
+Both scenarios authenticate as seeded scouts (see `scripts/seed.ts`, which is
+extended to create bookmarks, saved searches and contacts so that scout
+preferences exist and the recommendation scoring path is realistic). Soroban
+RPC is **stubbed/mocked** in the same way as the other scenarios so CI never
+hits testnet; the dashboard's RPC call resolves against the local stub.
+
+Budgets for both scenarios are recorded in `scripts/k6/ci-budgets.json` based on
+a baseline run against `main` (see the baseline notes below). A deliberate
+slowdown of either endpoint (for example, disabling the cache or adding an
+artificial delay) causes the corresponding budget to be breached and the CI job
+to fail.
 
 ### Running the suite locally
 
@@ -121,7 +162,7 @@ npx ts-node --project tsconfig.scripts.json scripts/seed.ts
 npm start
 ```
 
-#### 2. Run all 6 scenarios
+#### 2. Run all 9 scenarios
 
 ```bash
 k6 run scripts/k6/suite.js
@@ -133,7 +174,11 @@ k6 run scripts/k6/suite.js
 k6 run --env K6_SCENARIO=player_list scripts/k6/suite.js
 ```
 
-Valid scenario names: `auth_flow`, `player_list`, `player_profile`, `subscription_status`, `sse_stream`, `admin_stats`, `scout_writes`.
+Valid scenario names: `auth_flow`, `player_list`, `player_profile`, `subscription_status`, `sse_stream`, `admin_stats`, `scout_writes`, `scout_recommendations`, `scout_dashboard`.
+
+To exercise the cold-cache path of the scout read scenarios locally, run them
+against a freshly seeded database (or wait out the 10-minute cache TTL) so the
+wallet rotation in the scenario produces cache misses.
 
 #### 4. Run against staging
 
@@ -156,6 +201,7 @@ k6 run scripts/k6/suite.js
 | `K6_SCOUT_WALLET`     | _(see config.js)_                    | Scout wallet for subscription scenario                     |
 | `K6_AUTH_XDR`         | —                                    | Pre-signed SEP-10 XDR for auth-flow scenario               |
 | `K6_WEBHOOK_SINK_URL` | `http://localhost:9999/webhook-sink` | Local no-op sink URL for scout-writes webhook sub-scenario |
+| `K6_SCOUT_WALLETS`    | _(see config.js)_                    | Comma-separated seeded scout wallets rotated for cold-cache scout read scenarios |
 
 > **Test JWTs** — Auth tokens for k6 must be pre-generated (not live SEP-10 signed) so the suite can run offline in CI. Generate them with:
 >
@@ -183,7 +229,7 @@ The existing `scripts/loadtest.ts` (autocannon) is **preserved** for quick local
 | Tool                               | Use case                                                 | CI?           |
 | ---------------------------------- | -------------------------------------------------------- | ------------- |
 | `scripts/loadtest.ts` (autocannon) | Quick local smoke test (3 endpoints, 30 s)               | No            |
-| `scripts/k6/suite.js` (k6)         | Full regression suite with SLO enforcement (6 scenarios) | Yes — nightly |
+| `scripts/k6/suite.js` (k6)         | Full regression suite with SLO enforcement (9 scenarios) | Yes — nightly |
 
 ---
 
@@ -324,6 +370,10 @@ A baseline run has not yet been conducted. To record one:
 | `GET /api/players`           | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
 | `GET /api/players/:playerId` | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
 | `POST /auth/token`           | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
+| `GET /api/scouts/:wallet/recommendations` (warm) | — | — | — | — | _(not yet recorded)_ | _(not yet recorded)_ |
+| `GET /api/scouts/:wallet/recommendations` (cold) | — | — | — | — | _(not yet recorded)_ | _(not yet recorded)_ |
+| `GET /api/scouts/:wallet/dashboard` (warm)       | — | — | — | — | _(not yet recorded)_ | _(not yet recorded)_ |
+| `GET /api/scouts/:wallet/dashboard` (cold)       | — | — | — | — | _(not yet recorded)_ | _(not yet recorded)_ |
 
 **Command used to produce these results** _(fill in when recording)_:
 

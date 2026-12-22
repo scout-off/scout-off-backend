@@ -31,6 +31,14 @@ export interface CacheStore {
    * needing to track each exact key that was ever written.
    */
   deleteByPrefix(prefix: string): Promise<void>;
+
+  /**
+   * Atomically increment a numeric counter stored under `key`, returning the
+   * new value. Missing keys are treated as 0 (so the first call returns 1).
+   * Used for cache-key versioning (e.g. per-scout preference versions) so
+   * invalidation never races with a concurrent write.
+   */
+  incr(key: string): Promise<number>;
 }
 
 /**
@@ -100,6 +108,28 @@ export class InMemoryCacheStore implements CacheStore {
         this.cache.delete(key);
       }
     }
+  }
+
+  async incr(key: string): Promise<number> {
+    this.removeExpiredIfPresent(key);
+    const entry = this.cache.get(key);
+    const current =
+      entry && typeof entry.value === 'number' && Number.isFinite(entry.value)
+        ? entry.value
+        : 0;
+    const next = current + 1;
+    const now = Date.now();
+    if (entry) {
+      entry.value = next;
+      entry.expiresAt = null;
+      entry.lastAccess = now;
+    } else {
+      if (this.cache.size >= this.maxSize) {
+        this.evictLFU();
+      }
+      this.cache.set(key, { value: next, expiresAt: null, lastAccess: now });
+    }
+    return next;
   }
 
   private removeExpiredIfPresent(key: string): void {

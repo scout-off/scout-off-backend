@@ -61,6 +61,9 @@ function redisKey(jti: string): string {
 /** Prune interval — rows older than 24 hours beyond their expiry are also swept. */
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 
+/** Handle for the background prune interval, so shutdown/tests can clear it. */
+let pruneInterval: ReturnType<typeof setInterval> | null = null;
+
 /** Delete all DB rows that have already expired. */
 async function pruneExpiredTokens(): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
@@ -234,14 +237,33 @@ export async function warmRevocationsIntoRedis(
  */
 export function initBlocklist(): void {
   pruneExpiredTokens().catch((err) => logger.warn('[tokenBlocklist] initial prune failed:', err));
-  setInterval(() => {
-    pruneExpiredTokens().catch((err) =>
-      logger.warn('[tokenBlocklist] scheduled prune failed:', err),
-    );
-  }, PRUNE_INTERVAL_MS).unref();
+
+  // Idempotent: never start a second prune interval if one is already running.
+  if (pruneInterval === null) {
+    pruneInterval = setInterval(() => {
+      pruneExpiredTokens().catch((err) =>
+        logger.warn('[tokenBlocklist] scheduled prune failed:', err),
+      );
+    }, PRUNE_INTERVAL_MS);
+    // Don't block process exit for this timer
+    if (typeof (pruneInterval as NodeJS.Timeout).unref === 'function') {
+      (pruneInterval as NodeJS.Timeout).unref();
+    }
+  }
 
   // Kick off startup sync without blocking startup
   syncDbToRedis().catch((err) => logger.error('[tokenBlocklist] Startup sync error:', err));
+}
+
+/**
+ * Stop the background prune interval. Safe to call when not started.
+ * Called from the shutdown sequence and from test teardown.
+ */
+export function stopBlocklist(): void {
+  if (pruneInterval !== null) {
+    clearInterval(pruneInterval);
+    pruneInterval = null;
+  }
 }
 
 /**

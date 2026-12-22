@@ -75,30 +75,8 @@ function getMaxSseConnectionsPerWallet(): number {
 }
 
 /** Maximum SSE session lifetime in milliseconds (default 24 hours). */
-const MAX_SESSION_MS = parseNumericEnv(
-  'SSE_MAX_SESSION_MS',
-  process.env.SSE_MAX_SESSION_MS,
-  24 * 60 * 60 * 1000,
-  { min: 1, integer: true },
-);
-
-/** Parse a numeric environment variable with defaults and validation. */
-function parseNumericEnv(
-  name: string,
-  raw: string | undefined,
-  defaultValue: number,
-  options: { min?: number; integer?: boolean } = {},
-): number {
-  if (raw === undefined) return defaultValue;
-
-  const value = options.integer !== false ? parseInt(raw, 10) : parseFloat(raw);
-  if (Number.isNaN(value)) {
-    throw new Error(`${name} must be a valid number`);
-  }
-  if (options.min !== undefined && value < options.min) {
-    throw new Error(`${name} must be at least ${options.min}`);
-  }
-  return value;
+function getMaxSessionMs(): number {
+  return config.sse.maxSessionMs;
 }
 
 /** Reject a stream when either the process-wide or per-wallet cap is reached. */

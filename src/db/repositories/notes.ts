@@ -153,15 +153,28 @@ export async function updateScoutPlayerNote(p: {
   scout_wallet: string;
   content: string;
   updated_at: number;
+  /** Optimistic concurrency (#2072): when set, the UPDATE only applies if the
+   *  stored row still has this `updated_at` value. Atomic — no read-then-write. */
+  expected_updated_at?: number;
 }): Promise<boolean> {
-  const sql = `
+  const hasPrecondition = p.expected_updated_at !== undefined;
+  const sql = hasPrecondition
+    ? `
+    UPDATE scout_player_notes_v2
+    SET content = ?, updated_at = ?
+    WHERE id = ? AND scout_wallet = ? AND updated_at = ?
+  `
+    : `
     UPDATE scout_player_notes_v2
     SET content = ?, updated_at = ?
     WHERE id = ? AND scout_wallet = ?
   `;
   const encryptedContent = encryptScoutNoteContent(p.content);
+  const params = hasPrecondition
+    ? [encryptedContent, p.updated_at, p.id, p.scout_wallet, p.expected_updated_at as number]
+    : [encryptedContent, p.updated_at, p.id, p.scout_wallet];
   return timedQueryAsync(sql, async () => {
-    const info = await getDriver().run(sql, [encryptedContent, p.updated_at, p.id, p.scout_wallet]);
+    const info = await getDriver().run(sql, params);
     return info.changes > 0;
   });
 }
@@ -170,13 +183,24 @@ export async function updateScoutPlayerNote(p: {
  * Delete a note by id, scoped to the owning scout wallet.
  * Returns true when a row was deleted, false when not found.
  */
-export async function deleteScoutPlayerNote(id: number, scoutWallet: string): Promise<boolean> {
-  const sql = `
+export async function deleteScoutPlayerNote(
+  id: number,
+  scoutWallet: string,
+  expectedUpdatedAt?: number,
+): Promise<boolean> {
+  const hasPrecondition = expectedUpdatedAt !== undefined;
+  const sql = hasPrecondition
+    ? `
+    DELETE FROM scout_player_notes_v2
+    WHERE id = ? AND scout_wallet = ? AND updated_at = ?
+  `
+    : `
     DELETE FROM scout_player_notes_v2
     WHERE id = ? AND scout_wallet = ?
   `;
+  const params = hasPrecondition ? [id, scoutWallet, expectedUpdatedAt as number] : [id, scoutWallet];
   return timedQueryAsync(sql, async () => {
-    const info = await getDriver().run(sql, [id, scoutWallet]);
+    const info = await getDriver().run(sql, params);
     return info.changes > 0;
   });
 }

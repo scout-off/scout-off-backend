@@ -94,6 +94,13 @@ jobs:
       - name: Check for unsafe SQL string interpolation
         run: npm run check:sql-injection
 
+      # Fails when event symbols emitted by the contracts (Symbol::new /
+      # symbol_short! used as the first topic of env.events().publish) and the
+      # backend's CONTRACT_EVENT_TYPES / decoder aliases diverge without an
+      # explicit, reviewed entry in contracts/event-drift-allowlist.json.
+      - name: Check contract event symbol drift
+        run: node scripts/check-contract-event-drift.cjs
+
       # The Helm chart's defaults must stay internally consistent: SQLite is
       # single-process, so the default topology is one replica with HPA/PDB
       # disabled, and the SQLite + multi-replica combination must be loudly
@@ -126,6 +133,17 @@ jobs:
         # Invoke via the npm script which calls jest's own bin directly.
         run: npm run test:coverage -- --forceExit --coverageReporters=text --coverageReporters=lcov
         env:
+          CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4
+
+      # Golden-ledger replay harness (#2030) against SQLite. Kept as its own
+      # step (rather than folded into the coverage run) so it stays well under
+      # a minute and its snapshot diff is easy to spot in the job log. Only
+      # run once per matrix to avoid duplicate work.
+      - name: Golden-ledger replay (SQLite)
+        if: matrix.node-version == 22
+        run: npm run test:golden -- --ci
+        env:
+          DB_DRIVER: sqlite
           CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4
 
       # Coverage is only representative once, so upload it from the Node
@@ -190,6 +208,19 @@ jobs:
 
       - name: Run test suite against DB_DRIVER=postgres
         run: npm run test:postgres
+        env:
+          DB_DRIVER: postgres
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/scout_off_ci
+          POSTGRES_TEST_URL: postgres://postgres:postgres@localhost:5432/scout_off_ci
+          CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4
+
+      # Golden-ledger replay harness (#2030): replays recorded getEvents
+      # responses through indexEvents() and diffs the derived-table and
+      # webhook/SSE snapshots. Runs against Postgres here and against SQLite
+      # in the `test` job below. The snapshot diff is printed to the job log
+      # so a deliberate decoder change shows up as a readable diff in the PR.
+      - name: Golden-ledger replay (Postgres)
+        run: npm run test:golden -- --ci
         env:
           DB_DRIVER: postgres
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/scout_off_ci

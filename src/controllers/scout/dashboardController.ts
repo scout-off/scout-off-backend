@@ -15,8 +15,9 @@ import config from '../../config';
 /**
  * Bound applied to each section of the dashboard response.
  * Full lists are available via the dedicated paginated endpoints.
+ * Configurable via SCOUT_DASHBOARD_SECTION_LIMIT (default 10).
  */
-const DASHBOARD_SECTION_LIMIT = 10;
+const getDashboardSectionLimit = (): number => config.scoutDashboardSectionLimit;
 
 /**
  * GET /api/scouts/:wallet/dashboard
@@ -45,6 +46,8 @@ export async function getScoutDashboard(
     // Ownership enforced by requireWalletOwner() at the route level; also
     // checked here so direct callers (unit tests) get the same protection.
     if (!checkWalletOwnership(req, res)) return;
+
+    const sectionLimit = getDashboardSectionLimit();
 
     // ── 1. Subscription status (same logic as getSubscription) ───────────────
     const now = Math.floor(Date.now() / 1000);
@@ -113,14 +116,14 @@ export async function getScoutDashboard(
 
     // ── 2. Contacts (bounded) ─────────────────────────────────────────────────
     const allContacts = await getContactUnlocksByScout(wallet);
-    const contactsSlice = allContacts.slice(0, DASHBOARD_SECTION_LIMIT).map((c) => ({
+    const contactsSlice = allContacts.slice(0, sectionLimit).map((c) => ({
       playerId: c.player_id,
       unlockedAt: c.unlocked_at,
     }));
 
     // ── 3. Bookmarks (bounded) ────────────────────────────────────────────────
     const allBookmarks = await getBookmarksByScout(wallet);
-    const bookmarksSlice = allBookmarks.slice(0, DASHBOARD_SECTION_LIMIT).map((b) => ({
+    const bookmarksSlice = allBookmarks.slice(0, sectionLimit).map((b) => ({
       playerId: b.player_id,
       folderId: b.folder_id,
       note: b.note,
@@ -129,7 +132,7 @@ export async function getScoutDashboard(
 
     // ── 4. Saved searches (bounded) ───────────────────────────────────────────
     const allSavedSearches = await getSavedSearchesByScout(wallet);
-    const savedSearchesSlice = allSavedSearches.slice(0, DASHBOARD_SECTION_LIMIT).map((s) => ({
+    const savedSearchesSlice = allSavedSearches.slice(0, sectionLimit).map((s) => ({
       id: s.id,
       name: s.name,
       filters: (() => {
@@ -151,19 +154,19 @@ export async function getScoutDashboard(
         contacts: {
           items: contactsSlice,
           total: allContacts.length,
-          hasMore: allContacts.length > DASHBOARD_SECTION_LIMIT,
+          hasMore: allContacts.length > sectionLimit,
           _links: { full: `/api/scouts/${wallet}/contacts` },
         },
         bookmarks: {
           items: bookmarksSlice,
           total: allBookmarks.length,
-          hasMore: allBookmarks.length > DASHBOARD_SECTION_LIMIT,
+          hasMore: allBookmarks.length > sectionLimit,
           _links: { full: `/api/scouts/${wallet}/bookmarks` },
         },
         savedSearches: {
           items: savedSearchesSlice,
           total: allSavedSearches.length,
-          hasMore: allSavedSearches.length > DASHBOARD_SECTION_LIMIT,
+          hasMore: allSavedSearches.length > sectionLimit,
           _links: { full: `/api/scouts/${wallet}/saved-searches` },
         },
       },

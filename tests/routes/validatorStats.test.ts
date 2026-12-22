@@ -81,31 +81,32 @@ const VALIDATOR_WALLET = 'GA24WUMSI52FC5TNLQ2OX5T2C23S36YRSIS52ZOGHSYFA4SJS6PNP5
 const OTHER_VALIDATOR = 'GDDB5UXFFEKI4BEHPBAYD5E45L5ZJOF2ULPBK7F72ONHB33ZAVSDKLXK';
 const ADMIN_WALLET = 'GAWZFQBR2WTCZLVSU7HEY5ZPWSVDBUJCEFYOHNBELRFNENORNQSZOK5G';
 
-const nowSeconds = Math.floor(Date.now() / 1000);
+const DAY_MS = 24 * 60 * 60 * 1000;
+const nowMs = Date.now();
 
-/** A recent milestone_approved event for VALIDATOR_WALLET */
+/** A recent milestone_approved event for VALIDATOR_WALLET (created_at in ms) */
 const recentApprovedEvent = {
   type: 'milestone_approved',
   payload: { validator_wallet: VALIDATOR_WALLET, player_id: 'player-001', milestone_id: 'ms-001' },
-  created_at: nowSeconds - 1000,
+  created_at: nowMs - 1000,
   source: 'contract',
   contractAddress: 'contract',
 };
 
-/** An old milestone_approved event (>30 days ago) */
+/** An old milestone_approved event (>30 days ago, created_at in ms) */
 const oldApprovedEvent = {
   type: 'milestone_approved',
   payload: { validator_wallet: VALIDATOR_WALLET, player_id: 'player-002', milestone_id: 'ms-002' },
-  created_at: nowSeconds - 31 * 24 * 3600,
+  created_at: nowMs - 31 * DAY_MS,
   source: 'contract',
   contractAddress: 'contract',
 };
 
-/** A milestone_submitted event for VALIDATOR_WALLET */
+/** A milestone_submitted event for VALIDATOR_WALLET (created_at in ms) */
 const submittedEvent = {
   type: 'milestone_submitted',
   payload: { validator_wallet: VALIDATOR_WALLET, player_id: 'player-003', milestone_id: 'ms-003' },
-  created_at: nowSeconds - 500,
+  created_at: nowMs - 500,
   source: 'contract',
   contractAddress: 'contract',
 };
@@ -237,6 +238,56 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
     expect(res.body.data.approvedLast30d).toBe(1);
   });
 
+  it('regression #2035: approvedLast30d counts only the last 30 days while approvedTotal reflects all', async () => {
+    const fiveDaysAgo = Date.now() - 5 * DAY_MS;
+    const fortyFiveDaysAgo = Date.now() - 45 * DAY_MS;
+
+    mockGetValidatorStats.mockResolvedValue({
+      wallet: VALIDATOR_WALLET,
+      milestones_approved: 2,
+      milestones_rejected: 0,
+    });
+
+    mockQueryEvents.mockImplementation((type: string) => {
+      if (type === 'milestone_approved') {
+        return [
+          {
+            type: 'milestone_approved',
+            payload: {
+              validator_wallet: VALIDATOR_WALLET,
+              player_id: 'player-5d',
+              milestone_id: 'ms-5d',
+            },
+            created_at: fiveDaysAgo,
+            source: 'contract',
+            contractAddress: 'contract',
+          },
+          {
+            type: 'milestone_approved',
+            payload: {
+              validator_wallet: VALIDATOR_WALLET,
+              player_id: 'player-45d',
+              milestone_id: 'ms-45d',
+            },
+            created_at: fortyFiveDaysAgo,
+            source: 'contract',
+            contractAddress: 'contract',
+          },
+        ];
+      }
+      return [];
+    });
+
+    const token = makeToken(VALIDATOR_WALLET, 'validator');
+    const res = await request(app)
+      .get(`/api/validators/${VALIDATOR_WALLET}/stats`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.approvedLast30d).toBe(1);
+    expect(res.body.data.approvedTotal).toBe(2);
+  });
+
   it('returns recent activity sorted newest first, bounded to 20', async () => {
     // Generate 25 approved events for the validator
     const manyEvents = Array.from({ length: 25 }, (_, i) => ({
@@ -246,7 +297,7 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
         player_id: `player-${i}`,
         milestone_id: `ms-${i}`,
       },
-      created_at: nowSeconds - i * 100,
+      created_at: nowMs - i * 100,
       source: 'contract',
       contractAddress: 'contract',
     }));
@@ -265,6 +316,9 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
     expect(res.body.data.recent).toHaveLength(20);
     // First item should be newest (smallest offset from now)
     expect(res.body.data.recent[0].createdAt).toBeGreaterThan(res.body.data.recent[1].createdAt);
+    // createdAt is documented as an ISO-8601 string
+    expect(typeof res.body.data.recent[0].createdAt).toBe('string');
+    expect(Number.isNaN(Date.parse(res.body.data.recent[0].createdAt))).toBe(false);
   });
 
   it('includes submitted and approved events in recent activity', async () => {

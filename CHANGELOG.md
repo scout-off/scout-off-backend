@@ -1,16 +1,8 @@
 # Changelog
 
-All notable changes to the ScoutOff backend are documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
-
-### Added
-
-- `CHANGELOG.md` in Keep a Changelog format, replacing the one-off `CHANGES.md`
-  implementation notes.
 
 ### Changed
 
@@ -28,11 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bookmarks endpoints now return consistent status codes: creating a bookmark
   returns `201 Created`, and duplicate bookmarks return `409 Conflict` instead
   of `200`/`400`.
+- **Recommendations API (#1983):** `getScoutRecommendations` now serializes recommended players with the shared `serializePlayer` helper, so recommendation items share the same player schema as the player list/search endpoints. Recommendation-specific data (`score` and optional `reasons` indicating matched signals) is returned under a nested `recommendation` object.
 
-### Deprecated
+### Breaking Changes
 
 - `CHANGES.md` — historical implementation notes only; new user-facing changes
   belong in this file.
+- **Recommendations API (#1983):** Recommendation response items previously used hand-built, mixed-casing keys (`player_id`, `stellar_address`, `tier`, `score`, …). These are now replaced by the shared player schema plus a nested `recommendation` object. Clients consuming recommendation items must update to the shared player field names and read `score`/`reasons` from `recommendation`. The OpenAPI schema now `$ref`s the shared Player schema for recommendation items.
 
 ### Removed
 

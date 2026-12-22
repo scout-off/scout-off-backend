@@ -63,6 +63,9 @@ import {
   countStuckPendingPins,
 } from '../db';
 import { observeIpfsLatency, setStuckPendingPinsCount } from '../middleware/metrics';
+import { safeFetch } from '../utils/ssrfSafeFetch';
+import { cacheGet, cacheSet } from '../utils/cache';
+import { parseCid, verifyCidContent } from '../utils/cidValidator';
 
 const tracer = trace.getTracer('scout-off-backend');
 
@@ -689,6 +692,305 @@ export async function reconcilePendingPins(options?: {
   return result;
 }
 
+// ── Metadata resolution (history diff, #2054) ────────────────────────────────
+
+/** Maximum size of a metadata document we are willing to download. */
+export const MAX_METADATA_BYTES = 256 * 1024; // 256 KiB
+/** Timeout for a single metadata fetch attempt. */
+export const METADATA_FETCH_TIMEOUT_MS = 5000;
+/** How long resolved metadata is cached (IPFS content is immutable). */
+export const METADATA_CACHE_TTL_SECONDS = 24 * 60 * 60;
+
+export type MetadataResolveResult =
+  | { ok: true; cid: string; data: Record<string, unknown>; fromCache: boolean }
+  | { ok: false; cid: string | null; reason: string };
+
+const metadataMemoryCache = new Map<string, Record<string, unknown>>();
+
+/** Exposed for test teardown only — do not call in production code. */
+export function clearMetadataCache(): void {
+  metadataMemoryCache.clear();
+}
+
+/**
+ * Extract the CID from an `ipfs://` URI, or return null for non-IPFS URIs.
+ */
+function extractMetadataCidFromUri(uri: string): string | null {
+  if (!uri.startsWith('ipfs://')) return null;
+  const rest = uri.slice('ipfs://'.length).replace(/^ipfs\//, '');
+  const cid = rest.split(/[/?#]/)[0];
+  return cid || null;
+}
+
+/**
+ * Resolve a metadata URI (`ipfs://CID` or `https://…`) to its parsed JSON
+ * document. Results are cached by CID (or by URI for non-IPFS sources) since
+ * IPFS content is immutable.
+ *
+ * Never throws: failures are returned as `{ ok: false, reason }` so callers
+ * can degrade gracefully.
+ */
+export async function resolveMetadataUri(uri: string): Promise<MetadataResolveResult> {
+  if (!uri || typeof uri !== 'string') {
+    return { ok: false, cid: null, reason: 'missing_uri' };
+  }
+
+  const cid = extractMetadataCidFromUri(uri);
+  const cacheKey = cid ? `ipfs:metadata:${cid}` : `ipfs:metadata:uri:${uri}`;
+
+  const memCached = metadataMemoryCache.get(cacheKey);
+  if (memCached) {
+    return { ok: true, cid: cid ?? '', data: memCached, fromCache: true };
+  }
+
+  try {
+    const redisCached = await cacheGet(cacheKey);
+    if (redisCached) {
+      const parsed = JSON.parse(redisCached) as Record<string, unknown>;
+      metadataMemoryCache.set(cacheKey, parsed);
+      return { ok: true, cid: cid ?? '', data: parsed, fromCache: true };
+    }
+  } catch {
+    // Cache read failures are non-fatal — fall through to the network.
+  }
+
+  const candidates: string[] = cid ? gatewayUrls(cid) : [uri];
+
+  let lastReason = 'fetch_failed';
+  for (const url of candidates) {
+    try {
+      const res = await safeFetch(url, {
+        timeoutMs: METADATA_FETCH_TIMEOUT_MS,
+        maxBytes: MAX_METADATA_BYTES,
+        headers: { accept: 'application/json' },
+      });
+      if (!res.ok) {
+        lastReason = `http_${res.status}`;
+        continue;
+      }
+      const text = res.body;
+      if (Buffer.byteLength(text, 'utf8') > MAX_METADATA_BYTES) {
+        lastReason = 'response_too_large';
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        lastReason = 'invalid_json';
+        continue;
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        lastReason = 'invalid_json';
+        continue;
+      }
+      const data = parsed as Record<string, unknown>;
+      metadataMemoryCache.set(cacheKey, data);
+      try {
+        await cacheSet(cacheKey, JSON.stringify(data), METADATA_CACHE_TTL_SECONDS);
+      } catch {
+        // Cache write failures are non-fatal.
+      }
+      return { ok: true, cid: cid ?? '', data, fromCache: false };
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : 'fetch_failed';
+    }
+  }
+
+  return { ok: false, cid, reason: lastReason };
+}
+
+// ── Evidence fetch-and-hash (#2028) ─────────────────────────────────────────
+
+/** Default maximum evidence payload size accepted when fetching a referenced URI. */
+export const DEFAULT_EVIDENCE_MAX_BYTES = 10 * 1024 * 1024; // 10 MiB
+
+export class EvidenceFetchError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'EvidenceFetchError';
+    this.code = code;
+  }
+}
+
+export interface EvidenceDigest {
+  /** Lower-case hex SHA-256 of the fetched bytes. */
+  sha256Hex: string;
+  /** Raw 32-byte SHA-256 digest. */
+  sha256: Buffer;
+  /** Number of bytes fetched. */
+  byteLength: number;
+  /** CID extracted from an ipfs:// URI (or bare CID), when applicable. */
+  cid?: string;
+  /** True when the URI pointed at IPFS content. */
+  isIpfs: boolean;
+}
+
+export interface FetchEvidenceOptions {
+  /** Maximum accepted payload size in bytes (default DEFAULT_EVIDENCE_MAX_BYTES). */
+  maxBytes?: number;
+  /** Per-request timeout in milliseconds (default config.ipfsHttpTimeoutMs). */
+  timeoutMs?: number;
+}
+
+/**
+ * Extract the CID from an `ipfs://` URI or a bare CID string.
+ * Returns undefined for non-IPFS URIs (e.g. https://).
+ */
+export function extractCidFromUri(uri: string): string | undefined {
+  const trimmed = uri.trim();
+  if (trimmed.startsWith('ipfs://')) {
+    const rest = trimmed.slice('ipfs://'.length);
+    // Strip any path/query suffix: ipfs://<cid>/path?x=1
+    const cid = rest.split(/[/?#]/)[0];
+    return cid || undefined;
+  }
+  // Bare CID (no scheme) — only treat as CID if it parses as one.
+  if (!/^[a-zA-Z0-9]+$/.test(trimmed)) return undefined;
+  return parseCid(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * Resolve a referenced evidence URI to a fetchable HTTP(S) URL.
+ * IPFS URIs are mapped onto the configured gateway.
+ */
+export function resolveEvidenceUrl(uri: string): string {
+  const trimmed = uri.trim();
+  if (trimmed.startsWith('ipfs://')) {
+    const cid = extractCidFromUri(trimmed);
+    if (!cid) {
+      throw new EvidenceFetchError('INVALID_EVIDENCE_URI', 'Malformed ipfs:// URI');
+    }
+    return gatewayUrl(cid);
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  throw new EvidenceFetchError(
+    'UNSUPPORTED_EVIDENCE_URI',
+    'Evidence URI must be ipfs:// or https://',
+  );
+}
+
+/**
+ * Fetch the bytes referenced by an evidence URI, enforcing a size limit.
+ * Streams the response so oversized payloads are aborted before buffering
+ * the whole body in memory.
+ */
+export async function fetchEvidenceBytes(
+  uri: string,
+  options: FetchEvidenceOptions = {},
+): Promise<Buffer> {
+  const maxBytes = options.maxBytes ?? DEFAULT_EVIDENCE_MAX_BYTES;
+  const timeoutMs = options.timeoutMs ?? config.ipfsHttpTimeoutMs;
+  const url = resolveEvidenceUrl(uri);
+
+  let res;
+  try {
+    res = await axios.get<ArrayBuffer>(url, {
+      responseType: 'arraybuffer',
+      timeout: timeoutMs,
+      maxContentLength: maxBytes,
+      maxBodyLength: maxBytes,
+      signal: getRequestSignal(),
+    });
+  } catch (err) {
+    if (axios.isAxiosError(err)) {
+      const status = err.response?.status;
+      if (status && status >= 400) {
+        throw new EvidenceFetchError(
+          'EVIDENCE_FETCH_FAILED',
+          `Evidence fetch failed with HTTP ${status}`,
+        );
+      }
+      if (err.code === 'ERR_FR_MAX_BODY_LENGTH_EXCEEDED' || /maxContentLength/i.test(err.message)) {
+        throw new EvidenceFetchError(
+          'EVIDENCE_TOO_LARGE',
+          `Evidence exceeds maximum allowed size of ${maxBytes} bytes`,
+        );
+      }
+    }
+    throw new EvidenceFetchError(
+      'EVIDENCE_FETCH_FAILED',
+      `Evidence fetch failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  const data = res.data;
+  const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+  if (buffer.byteLength > maxBytes) {
+    throw new EvidenceFetchError(
+      'EVIDENCE_TOO_LARGE',
+      `Evidence exceeds maximum allowed size of ${maxBytes} bytes`,
+    );
+  }
+  return buffer;
+}
+
+/**
+ * Fetch referenced evidence content and compute its SHA-256 digest.
+ *
+ * For IPFS URIs the CID's multihash is verified against the fetched bytes;
+ * a mismatch throws EvidenceFetchError('CID_CONTENT_MISMATCH').
+ */
+export async function fetchAndHashEvidence(
+  uri: string,
+  options: FetchEvidenceOptions = {},
+): Promise<EvidenceDigest> {
+  const cid = extractCidFromUri(uri);
+  const isIpfs = uri.trim().startsWith('ipfs://') || cid !== undefined;
+  const bytes = await fetchEvidenceBytes(uri, options);
+
+  if (isIpfs && cid) {
+    const verification = await verifyCidContent(cid, new Uint8Array(bytes));
+    // Only a definite digest mismatch is fatal; CIDs using hashes we cannot
+    // recompute locally (unsupported_hash) are accepted unverified.
+    if (!verification.valid && verification.reason !== 'unsupported_hash') {
+      throw new EvidenceFetchError(
+        'CID_CONTENT_MISMATCH',
+        `IPFS CID ${cid} does not match the fetched evidence content`,
+      );
+    }
+  }
+
+  const sha256 = createHash('sha256').update(bytes).digest();
+  return {
+    sha256Hex: sha256.toString('hex'),
+    sha256,
+    byteLength: bytes.byteLength,
+    cid,
+    isIpfs,
+  };
+}
+
+/**
+ * Compute the SHA-256 digest of already-uploaded evidence bytes.
+ * Used by the submit flow when the evidence is uploaded directly.
+ */
+export function hashEvidenceBytes(bytes: Buffer): EvidenceDigest {
+  const sha256 = createHash('sha256').update(bytes).digest();
+  return {
+    sha256Hex: sha256.toString('hex'),
+    sha256,
+    byteLength: bytes.byteLength,
+    isIpfs: false,
+  };
+}
+
+/**
+ * Verify that the bytes currently served at `uri` still hash to `expectedSha256Hex`.
+ * Returns true on match, false on mismatch. Throws EvidenceFetchError on fetch failure.
+ */
+export async function verifyEvidenceHash(
+  uri: string,
+  expectedSha256Hex: string,
+  options: FetchEvidenceOptions = {},
+): Promise<boolean> {
+  const digest = await fetchAndHashEvidence(uri, options);
+  return digest.sha256Hex.toLowerCase() === expectedSha256Hex.toLowerCase();
+}
+
 export default {
   pinJson,
   pinFile,
@@ -703,4 +1005,12 @@ export default {
   clearPinJsonCache,
   getPinJsonCacheSize,
   unpinCid,
+  resolveMetadataUri,
+  clearMetadataCache,
+  fetchAndHashEvidence,
+  fetchEvidenceBytes,
+  hashEvidenceBytes,
+  verifyEvidenceHash,
+  extractCidFromUri,
+  resolveEvidenceUrl,
 };

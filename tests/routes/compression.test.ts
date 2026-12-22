@@ -114,3 +114,91 @@ describe('Response compression', () => {
     expect(res.headers['content-encoding']).toBe('gzip');
   });
 });
+
+describe('Vary header preservation with compression and CORS', () => {
+  const allowedOrigin = 'https://app.example.com';
+
+  function parseVary(header: string | string[] | undefined): string[] {
+    if (!header) return [];
+    const raw = Array.isArray(header) ? header.join(',') : header;
+    return raw
+      .split(',')
+      .map((token) => token.trim())
+      .filter((token) => token.length > 0);
+  }
+
+  function expectVaryHasOriginAndAcceptEncoding(header: string | string[] | undefined) {
+    const tokens = parseVary(header);
+    const lower = tokens.map((t) => t.toLowerCase());
+    expect(lower).toContain('origin');
+    expect(lower).toContain('accept-encoding');
+    // No duplicate tokens (case-insensitive).
+    expect(new Set(lower).size).toBe(lower.length);
+  }
+
+  it('keeps Vary: Origin alongside Accept-Encoding on compressed responses for allowed origins', async () => {
+    const res = await request(app)
+      .get('/api/players')
+      .set('Origin', allowedOrigin)
+      .set('Accept-Encoding', 'gzip')
+      .buffer(true)
+      .parse((res, callback) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => callback(null, Buffer.concat(chunks)));
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.headers['content-encoding']).toBe('gzip');
+    expectVaryHasOriginAndAcceptEncoding(res.headers['vary']);
+  });
+
+  it('keeps Vary: Origin on uncompressed responses for allowed origins', async () => {
+    const res = await request(app)
+      .get('/api/players')
+      .set('Origin', allowedOrigin)
+      .set('Accept-Encoding', 'identity');
+
+    expect(res.status).toBe(200);
+    expect(res.headers['content-encoding']).toBeUndefined();
+    const tokens = parseVary(res.headers['vary']).map((t) => t.toLowerCase());
+    expect(tokens).toContain('origin');
+    expect(new Set(tokens).size).toBe(tokens.length);
+  });
+
+  it('does not duplicate Vary tokens when compression and CORS both apply', async () => {
+    const res = await request(app)
+      .get('/api/players')
+      .set('Origin', allowedOrigin)
+      .set('Accept-Encoding', 'gzip')
+      .buffer(true)
+      .parse((res, callback) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => callback(null, Buffer.concat(chunks)));
+      });
+
+    expect(res.status).toBe(200);
+    const tokens = parseVary(res.headers['vary']).map((t) => t.toLowerCase());
+    expect(new Set(tokens).size).toBe(tokens.length);
+  });
+
+  it('does not break streaming CSV export responses when compression is requested', async () => {
+    const res = await request(app)
+      .get('/api/players/export')
+      .set('Origin', allowedOrigin)
+      .set('Accept-Encoding', 'gzip')
+      .buffer(true)
+      .parse((res, callback) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => callback(null, Buffer.concat(chunks)));
+      });
+
+    // Streaming responses must not throw ERR_HTTP_HEADERS_SENT; any status
+    // other than a 5xx is acceptable depending on route availability.
+    expect(res.status).toBeLessThan(500);
+    const tokens = parseVary(res.headers['vary']).map((t) => t.toLowerCase());
+    expect(new Set(tokens).size).toBe(tokens.length);
+  });
+});

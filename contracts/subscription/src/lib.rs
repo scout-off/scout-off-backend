@@ -11,6 +11,25 @@ use soroban_sdk::{
 };
 
 // ---------------------------------------------------------------------------
+// Register contract interface
+// ---------------------------------------------------------------------------
+
+/// Minimal view of the register contract's player record. Only the fields
+/// needed to validate a contact payment are declared; Soroban's XDR decoding
+/// ignores any additional fields returned by the real contract.
+#[contracttype]
+#[derive(Clone)]
+pub struct RegisterPlayer {
+    pub id: u64,
+    pub active: bool,
+}
+
+#[soroban_sdk::contractclient(name = "RegisterContractClient")]
+pub trait RegisterContractInterface {
+    fn get_player(env: Env, player_id: u64) -> Option<RegisterPlayer>;
+}
+
+// ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
@@ -39,12 +58,36 @@ pub const MAX_DURATION_DAYS: u32 = 365;
 // Data types
 // ---------------------------------------------------------------------------
 
+/// Legacy subscription record layout (v1).
+///
+/// Retained only so that records written before the rename can still be
+/// decoded. The `tx_hash` field never held a transaction hash — Soroban
+/// contracts cannot observe their own transaction hash — it stored
+/// `env.ledger().sequence()`. New writes always use [`SubscriptionRecordV2`]
+/// under [`DataKey::SubscriptionV2`]; legacy entries are lazily migrated on
+/// the next read/write (see `load_subscription`).
 #[contracttype]
 #[derive(Clone)]
 pub struct SubscriptionRecord {
     pub tier: u32,
     pub expires_at: u32,
-    pub tx_hash: u64, // Using u64 as a ledger-sequence proxy for the "tx reference"
+    /// Legacy mislabelled field: actually the ledger sequence at which the
+    /// subscription was started. Migrated into
+    /// [`SubscriptionRecordV2::started_ledger`].
+    pub tx_hash: u64,
+}
+
+/// Current subscription record layout (v2).
+///
+/// `started_ledger` is the ledger sequence at which the subscription was
+/// purchased or last renewed. It is a `u32` because Soroban ledger sequences
+/// are `u32`.
+#[contracttype]
+#[derive(Clone)]
+pub struct SubscriptionRecordV2 {
+    pub tier: u32,
+    pub expires_at: u32,
+    pub started_ledger: u32,
 }
 
 #[contracttype]
@@ -54,8 +97,14 @@ pub enum DataKey {
     Token,
     PlatformFeeBps,
     PlatformFeeBalance,
+    /// Legacy (v1) subscription key, read for migration only.
     Subscription(Address),
+    /// Current (v2) subscription key.
+    SubscriptionV2(Address),
     ContactFee(Address, u64),
+    /// Address of the register contract used to validate player IDs.
+    /// Appended last to preserve the encoding of existing keys.
+    RegisterContract,
 }
 
 // ---------------------------------------------------------------------------
@@ -148,12 +197,14 @@ impl SubscriptionContract {
         (0, 1, 0)
     }
 
-    /// One-time contract setup. Stores the admin, payment token, and platform fee config.
+    /// One-time contract setup. Stores the admin, payment token, platform fee
+    /// config, and the register contract used to validate player IDs.
     pub fn initialize(
         env: Env,
         admin: Address,
         token: Address,
         platform_fee_bps: u32,
+        register_contract: Address,
     ) -> Result<(), Error> {
         if is_initialized(&env) {
             return Err(Error::AlreadyInitialized);
@@ -168,6 +219,9 @@ impl SubscriptionContract {
         env.storage()
             .instance()
             .set(&DataKey::PlatformFeeBalance, &0i128);
+        env.storage()
+            .instance()
+            .set(&DataKey::RegisterContract, &register_contract);
         set_initialized(&env);
         bump_instance(&env);
         Ok(())
@@ -195,6 +249,36 @@ impl SubscriptionContract {
         Ok(())
     }
 
+    /// Configure (or migrate) the register contract address used by
+    /// [`pay_to_contact`] to validate player IDs.
+    ///
+    /// Gated by `DEFAULT_ADMIN` so existing deployments can be pointed at the
+    /// register contract after an upgrade.
+    pub fn set_register_contract(
+        env: Env,
+        caller: Address,
+        register_contract: Address,
+    ) -> Result<(), Error> {
+        if !is_initialized(&env) {
+            return Err(Error::NotInitialized);
+        }
+        access::require_role(
+            &env,
+            &soroban_sdk::Symbol::new(&env, access::DEFAULT_ADMIN),
+            &caller,
+        )?;
+        env.storage()
+            .instance()
+            .set(&DataKey::RegisterContract, &register_contract);
+        bump_instance(&env);
+        Ok(())
+    }
+
+    /// Return the configured register contract address, if any.
+    pub fn get_register_contract(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::RegisterContract)
+    }
+
     /// Calculate the subscription fee in stroops.
     ///
     /// fee = BASE_FEE * tier_multiplier * duration_days
@@ -215,6 +299,31 @@ impl SubscriptionContract {
             .checked_mul(tier_multiplier)
             .and_then(|v| v.checked_mul(duration))
             .ok_or(Error::Overflow)
+    }
+
+    /// Load the subscription record for `scout`, transparently migrating a
+    /// legacy v1 entry to the v2 layout on first access.
+    ///
+    /// Migration is lazy and idempotent: the v1 entry is removed once the v2
+    /// entry has been written, so subsequent reads hit the v2 key directly.
+    fn load_subscription(env: &Env, scout: &Address) -> Option<SubscriptionRecordV2> {
+        let v2_key = DataKey::SubscriptionV2(scout.clone());
+        if let Some(record) = env.storage().instance().get::<_, SubscriptionRecordV2>(&v2_key) {
+            return Some(record);
+        }
+
+        let v1_key = DataKey::Subscription(scout.clone());
+        let legacy: SubscriptionRecord = env.storage().instance().get(&v1_key)?;
+        let migrated = SubscriptionRecordV2 {
+            tier: legacy.tier,
+            expires_at: legacy.expires_at,
+            // Saturating cast: ledger sequences are u32, so this is lossless
+            // for any value the contract could have written.
+            started_ledger: u32::try_from(legacy.tx_hash).unwrap_or(u32::MAX),
+        };
+        env.storage().instance().set(&v2_key, &migrated);
+        env.storage().instance().remove(&v1_key);
+        Some(migrated)
     }
 
     /// Calculate the contact fee in stroops using PLATFORM_FEE_BPS.
@@ -291,14 +400,18 @@ impl SubscriptionContract {
             .checked_add(duration_ledgers)
             .ok_or(Error::Overflow)?;
 
-        let record = SubscriptionRecord {
+        let record = SubscriptionRecordV2 {
             tier,
             expires_at,
-            tx_hash: env.ledger().sequence() as u64,
+            started_ledger: env.ledger().sequence(),
         };
         env.storage()
             .instance()
-            .set(&DataKey::Subscription(scout.clone()), &record);
+            .set(&DataKey::SubscriptionV2(scout.clone()), &record);
+        // Drop any legacy v1 entry so the scout has a single source of truth.
+        env.storage()
+            .instance()
+            .remove(&DataKey::Subscription(scout.clone()));
 
         bump_instance(&env);
         emit_scout_subscribed(&env, &scout, tier, duration_ledgers, expires_at);
@@ -306,18 +419,27 @@ impl SubscriptionContract {
     }
 
     /// Return true if the scout has an active (non-expired) subscription.
+    ///
+    /// Reads the v2 record, lazily migrating a legacy v1 entry if present.
     pub fn is_subscribed(env: Env, scout: Address) -> bool {
-        let record: SubscriptionRecord =
-            match env.storage().instance().get(&DataKey::Subscription(scout)) {
-                Some(r) => r,
-                None => return false,
-            };
+        let record = match Self::load_subscription(&env, &scout) {
+            Some(r) => r,
+            None => return false,
+        };
         env.ledger().sequence() < record.expires_at
+    }
+
+    /// Return the scout's subscription record, if any.
+    ///
+    /// View-only (no auth required). Lazily migrates a legacy v1 record.
+    pub fn get_subscription(env: Env, scout: Address) -> Option<SubscriptionRecordV2> {
+        Self::load_subscription(&env, &scout)
     }
 
     /// Pay per-player contact fee and unlock direct contact with a specific player.
     ///
-    /// Verifies no existing contact record exists for (scout, player_id), transfers
+    /// Verifies the player exists in the register contract, then verifies no
+    /// existing contact record exists for (scout, player_id), transfers
     /// contact_fee_xlm from scout to platform, stores the ContactFee flag, and
     /// emits contact_unlocked.
     pub fn pay_to_contact(env: Env, scout: Address, player_id: u64) -> Result<(), Error> {
@@ -334,6 +456,20 @@ impl SubscriptionContract {
         if env.storage().instance().has(&contact_key) {
             bump_instance(&env);
             return Ok(());
+        }
+
+        // Validate the player exists in the register contract before charging.
+        let register_addr: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::RegisterContract)
+            .ok_or(Error::NotInitialized)?;
+        let register = RegisterContractClient::new(&env, &register_addr);
+        let player = register
+            .get_player(&player_id)
+            .ok_or(Error::PlayerNotFound)?;
+        if !player.active {
+            return Err(Error::PlayerNotFound);
         }
 
         // Calculate and transfer contact fee.
@@ -582,12 +718,7 @@ impl SubscriptionContract {
         }
         scout.require_auth();
 
-        let sub_key = DataKey::Subscription(scout.clone());
-        let record: SubscriptionRecord = env
-            .storage()
-            .instance()
-            .get(&sub_key)
-            .ok_or(Error::NotSubscribed)?;
+        let record = Self::load_subscription(&env, &scout).ok_or(Error::NotSubscribed)?;
 
         // Reject if the subscription is already expired or previously cancelled
         // (expires_at == 0 is the sentinel we write below).
@@ -596,12 +727,14 @@ impl SubscriptionContract {
         }
 
         // Mark as cancelled by setting expires_at to the current ledger (= expired now).
-        let cancelled = SubscriptionRecord {
+        let cancelled = SubscriptionRecordV2 {
             tier: record.tier,
             expires_at: env.ledger().sequence(),
-            tx_hash: record.tx_hash,
+            started_ledger: record.started_ledger,
         };
-        env.storage().instance().set(&sub_key, &cancelled);
+        env.storage()
+            .instance()
+            .set(&DataKey::SubscriptionV2(scout.clone()), &cancelled);
 
         env.events().publish(
             (Symbol::new(&env, "sub_cancelled"), scout.clone()),
@@ -626,6 +759,31 @@ mod tests {
         Env,
     };
 
+    /// Mock register contract used by unit tests. Players registered via
+    /// `register_player` are returned by `get_player`; everything else is
+    /// reported as missing.
+    #[contract]
+    pub struct MockRegisterContract;
+
+    #[contractimpl]
+    impl MockRegisterContract {
+        pub fn register_player(env: Env, player_id: u64, active: bool) {
+            env.storage()
+                .instance()
+                .set(&player_id, &active);
+        }
+
+        pub fn get_player(env: Env, player_id: u64) -> Option<RegisterPlayer> {
+            env.storage()
+                .instance()
+                .get::<u64, bool>(&player_id)
+                .map(|active| RegisterPlayer {
+                    id: player_id,
+                    active,
+                })
+        }
+    }
+
     /// Deploy a Stellar Asset Contract (native SAC) and mint tokens to `to`.
     fn create_token<'a>(env: &'a Env, admin: &Address) -> (TokenClient<'a>, Address) {
         let token_addr = env
@@ -648,6 +806,27 @@ mod tests {
         // Pre-fund any address that will call subscribe — done per test where needed.
         drop(sac);
         (client, admin, token_addr)
+    }
+
+    /// Deploy a mock register contract and register the given player IDs as active.
+    fn setup_register(env: &Env, player_ids: &[u64]) -> Address {
+        let reg_id = env.register_contract(None, MockRegisterContract);
+        let reg = MockRegisterContractClient::new(env, &reg_id);
+        for id in player_ids {
+            reg.register_player(id, &true);
+        }
+        reg_id
+    }
+
+    /// Convenience: initialize the subscription contract with a mock register
+    /// that has player 42 registered as active.
+    fn setup_with_register(
+        env: &Env,
+    ) -> (SubscriptionContractClient<'_>, Address, Address, Address) {
+        let (client, admin, token) = setup(env);
+        let register = setup_register(env, &[42u64]);
+        client.initialize(&admin, &token, &500u32, &register);
+        (client, admin, token, register)
     }
 
     /// Mint `amount` tokens to `to` from the SAC.
@@ -1112,6 +1291,71 @@ mod tests {
         client.initialize(&admin, &token, &500u32);
         let scout = Address::generate(&env);
         fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+    }
+
+    // ── legacy record migration ──────────────────────────────────────────────
+
+    /// Write a legacy v1 `SubscriptionRecord` (with the mislabelled `tx_hash`
+    /// field) directly into storage, simulating a record created before the
+    /// upgrade.
+    fn write_legacy_record(
+        env: &Env,
+        contract: &Address,
+        scout: &Address,
+        tier: u32,
+        expires_at: u32,
+        started_ledger: u32,
+    ) {
+        env.as_contract(contract, || {
+            let legacy = SubscriptionRecord {
+                tier,
+                expires_at,
+                tx_hash: started_ledger as u64,
+            };
+            env.storage()
+                .instance()
+                .set(&DataKey::Subscription(scout.clone()), &legacy);
+        });
+    }
+
+    #[test]
+    fn legacy_record_is_readable_and_migrated_on_read() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+
+        let start = env.ledger().sequence();
+        let expires_at = start + LEDGERS_PER_DAY * 30;
+        write_legacy_record(&env, &client.address, &scout, 2, expires_at, start);
+
+        // Readable through the public view.
+        assert!(client.is_subscribed(&scout));
+        let record = client.get_subscription(&scout).expect("record present");
+        assert_eq!(record.tier, 2);
+        assert_eq!(record.expires_at, expires_at);
+        assert_eq!(record.started_ledger, start);
+
+        // The lazy migration moved the entry to the v2 key and removed v1.
+        env.as_contract(&client.address, || {
+            assert!(env
+                .storage()
+                .instance()
+                .has(&DataKey::SubscriptionV2(scout.clone())));
+            assert!(!env
+                .storage()
+                .instance()
+                .has(&DataKey::Subscription(scout.clone())));
+        });
+    }
+
+    #[test]
+    fn legacy_record_can_be_renewed_after_upgrade() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
 
         for tier in [0u32, 3u32, u32::MAX] {
             assert_eq!(
@@ -1197,5 +1441,54 @@ mod tests {
             SubscriptionContract::calculate_subscription_fee(TIER_PREMIUM, 30),
             Ok(60_000_000)
         );
+    }
+
+    #[test]
+    fn legacy_record_can_be_renewed_after_upgrade() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+
+        let start = env.ledger().sequence();
+        let legacy_expiry = start + LEDGERS_PER_DAY * 5;
+        write_legacy_record(&env, &client.address, &scout, 1, legacy_expiry, start);
+
+        // Renewing overwrites the legacy entry with a v2 record.
+        let new_expiry = client.subscribe(&scout, &1u32, &30u32);
+        assert!(new_expiry > legacy_expiry);
+        assert!(client.is_subscribed(&scout));
+
+        let record = client.get_subscription(&scout).expect("record present");
+        assert_eq!(record.expires_at, new_expiry);
+        assert_eq!(record.started_ledger, env.ledger().sequence());
+
+        env.as_contract(&client.address, || {
+            assert!(!env
+                .storage()
+                .instance()
+                .has(&DataKey::Subscription(scout.clone())));
+        });
+    }
+
+    #[test]
+    fn legacy_record_can_be_cancelled_after_upgrade() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+
+        let start = env.ledger().sequence();
+        let expires_at = start + LEDGERS_PER_DAY * 30;
+        write_legacy_record(&env, &client.address, &scout, 1, expires_at, start);
+
+        assert!(client.try_cancel_subscription(&scout).is_ok());
+        assert!(!client.is_subscribed(&scout));
+
+        // Cancellation preserved the original started_ledger.
+        let record = client.get_subscription(&scout).expect("record present");
+        assert_eq!(record.started_ledger, start);
+        assert_eq!(record.expires_at, env.ledger().sequence());
     }
 }

@@ -3,9 +3,9 @@
  *
  * Rules:
  *   - Depth limiting (createDepthLimitRule): rejects queries deeper than
- *     MAX_DEPTH (DoS guard for deeply nested queries).
+ *     the configured max depth (DoS guard for deeply nested queries).
  *   - Query-cost limiting (createQueryCostRule): rejects queries whose
- *     calculated cost exceeds MAX_QUERY_COST. Cost accounts for EVERY
+ *     calculated cost exceeds the configured max cost. Cost accounts for EVERY
  *     field node in the operation — including aliases — so a request with
  *     ~20+ aliased expensive operations cannot bypass the depth limit by
  *     widening instead of deepening (#1019).
@@ -14,24 +14,53 @@
  * plugin required (matches the existing codebase approach).
  */
 
-import { GraphQLError, ValidationContext, Kind, type ASTNode } from 'graphql';
+import {
+  GraphQLError,
+  ValidationContext,
+  Kind,
+  type ASTNode,
+  type FieldNode,
+  type GraphQLObjectType,
+  type GraphQLSchema,
+  type GraphQLType,
+  getNamedType,
+  isListType,
+  isNonNullType,
+  isObjectType,
+} from 'graphql';
+import { config } from '../config';
 
-/** Maximum nesting depth of a single operation's selection sets. */
+/**
+ * Default maximum nesting depth of a single operation's selection sets.
+ *
+ * The effective limit is read from config (GRAPHQL_MAX_DEPTH) when the
+ * validation rules are built; this constant is retained as the documented
+ * default for callers that need a fallback value.
+ */
 export const MAX_DEPTH = 5;
 
 /**
- * Maximum allowed query cost per operation.
+ * Default maximum allowed query cost per operation.
  *
  * Cost model: every field costs FIELD_COST (1); expensive fields
  * (milestones, players, player, scoutSubscription — each performs DB/RPC
  * work) cost EXPENSIVE_COST (5) per occurrence, so aliasing an expensive
  * field N times costs EXPENSIVE_COST × N plus the cost of its sub-fields.
  *
+ * List fields multiply their child selection cost by the requested page
+ * size (`pageSize`, `first`, or the server default when omitted) so a
+ * cheap-looking `players(pageSize: 100) { items { … } }` query cannot fan
+ * out into hundreds of DataLoader calls.
+ *
  * A typical aliased `milestones { milestoneId playerId }` block costs 7
- * (5 + 2 × 1). MAX_QUERY_COST = 135 means 20 such aliases (140) are
- * rejected while 19 (133) still pass — the required "~20+ aliased
+ * (5 + 2 × 1). The default MAX_QUERY_COST = 135 means 20 such aliases (140)
+ * are rejected while 19 (133) still pass — the required "~20+ aliased
  * expensive operations" abuse boundary. Normal queries (a handful of
  * fields) cost well under 100 and are unaffected.
+ *
+ * The effective limit is read from config (GRAPHQL_MAX_QUERY_COST) when the
+ * validation rules are built; this constant is retained as the documented
+ * default for callers that need a fallback value.
  */
 export const MAX_QUERY_COST = 135;
 
@@ -41,15 +70,22 @@ const EXPENSIVE_FIELDS = new Set(['milestones', 'players', 'player', 'scoutSubsc
 const FIELD_COST = 1;
 const EXPENSIVE_COST = 5;
 
+/** Server default page size used when a list field omits its size argument. */
+const DEFAULT_PAGE_SIZE = 20;
+
+/** Argument names that bound the number of items a list field can return. */
+const PAGE_SIZE_ARGS = ['pageSize', 'first'] as const;
+
 /**
  * Returns a GraphQL validation rule that rejects queries deeper than
- * maxDepth.
+ * maxDepth. When maxDepth is omitted, the configured GRAPHQL_MAX_DEPTH
+ * value is used.
  *
  * Depth is measured as the maximum nesting of selection sets in a single
  * operation. Fragment spreads are followed so inlined and named fragments
  * are both counted. Introspection fields (__schema, __type) are excluded.
  */
-export function createDepthLimitRule(maxDepth: number) {
+export function createDepthLimitRule(maxDepth: number = config.graphqlMaxDepth) {
   return function depthLimitRule(context: ValidationContext) {
     return {
       OperationDefinition(operation: ASTNode) {
@@ -108,11 +144,45 @@ export function createDepthLimitRule(maxDepth: number) {
 }
 
 /**
+ * Resolves the schema field definition for a field node, walking the parent
+ * type when available. Returns undefined for meta-fields or unknown fields.
+ */
+function resolveFieldType(
+  schema: GraphQLSchema,
+  parentType: GraphQLObjectType | undefined,
+  field: FieldNode,
+): GraphQLType | undefined {
+  if (!parentType) return undefined;
+  const fieldDef = parentType.getFields()[field.name.value];
+  return fieldDef?.type;
+}
+
+/**
+ * Extracts the requested page size from a list field's arguments, falling
+ * back to the server default when omitted or non-numeric.
+ */
+function getRequestedPageSize(field: FieldNode): number {
+  const args = field.arguments ?? [];
+  for (const arg of args) {
+    if ((PAGE_SIZE_ARGS as readonly string[]).includes(arg.name.value)) {
+      if (arg.value.kind === Kind.INT) {
+        const parsed = parseInt(arg.value.value, 10);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+    }
+  }
+  return DEFAULT_PAGE_SIZE;
+}
+
+/**
  * Returns a GraphQL validation rule that rejects operations whose
- * calculated cost exceeds maxCost.
+ * calculated cost exceeds maxCost. When maxCost is omitted, the configured
+ * GRAPHQL_MAX_QUERY_COST value is used.
  *
  * Cost counting:
  *   - every Field node (alias or not) contributes its field cost;
+ *   - list fields multiply their child selection cost by the requested page
+ *     size (`pageSize`, `first`, or DEFAULT_PAGE_SIZE when omitted);
  *   - fragment spreads are expanded once per use (visited-set so shared
  *     fragments are not double-counted);
  *   - introspection meta-fields (__schema / __type / __typename) are free;
@@ -121,8 +191,10 @@ export function createDepthLimitRule(maxDepth: number) {
  * The error carries `extensions.code = 'QUERY_COST_EXCEEDED'` for clients
  * that want to distinguish cost rejection from other validation errors.
  */
-export function createQueryCostRule(maxCost: number) {
+export function createQueryCostRule(maxCost: number = config.graphqlMaxQueryCost) {
   return function queryCostRule(context: ValidationContext) {
+    const schema = context.getSchema();
+
     return {
       OperationDefinition(operation: ASTNode) {
         if (operation.kind !== Kind.OPERATION_DEFINITION) return;
@@ -141,6 +213,7 @@ export function createQueryCostRule(maxCost: number) {
         function calculateCost(
           node: import('graphql').SelectionSetNode | undefined,
           visited: Set<string>,
+          parentType: GraphQLObjectType | undefined,
         ): number {
           if (!node) return 0;
           let total = 0;
@@ -152,26 +225,38 @@ export function createQueryCostRule(maxCost: number) {
                 ? EXPENSIVE_COST
                 : FIELD_COST;
               total += fieldCost;
-              total += calculateCost(selection.selectionSet, visited);
+
+              const fieldType = resolveFieldType(schema, parentType, selection);
+              const isList = fieldType ? isListType(isNonNullType(fieldType) ? fieldType.ofType : fieldType) : false;
+              const childType = fieldType ? getNamedType(fieldType) : undefined;
+              const childParent = childType && isObjectType(childType) ? childType : undefined;
+              const childCost = calculateCost(selection.selectionSet, visited, childParent);
+
+              if (isList) {
+                total += childCost * getRequestedPageSize(selection);
+              } else {
+                total += childCost;
+              }
             } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-              total += calculateCost(selection.selectionSet, visited);
+              total += calculateCost(selection.selectionSet, visited, parentType);
             } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
               const fragName = selection.name.value;
               if (!visited.has(fragName) && fragments[fragName]) {
                 visited.add(fragName);
-                total += calculateCost(fragments[fragName].selectionSet, visited);
+                total += calculateCost(fragments[fragName].selectionSet, visited, parentType);
               }
             }
           }
           return total;
         }
 
-        const cost = calculateCost(operation.selectionSet, new Set());
+        const rootType = schema.getQueryType();
+        const cost = calculateCost(operation.selectionSet, new Set(), rootType ?? undefined);
         if (cost >= maxCost) {
           context.reportError(
             new GraphQLError(`Query cost ${cost} exceeds maximum allowed cost of ${maxCost}.`, {
               nodes: [operation],
-              extensions: { code: 'QUERY_COST_EXCEEDED' },
+              extensions: { code: 'QUERY_COST_EXCEEDED', cost },
             }),
           );
         }

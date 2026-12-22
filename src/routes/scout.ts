@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import {
   getSubscription,
   getUnlockedContacts,
@@ -44,12 +44,14 @@ import {
 import {
   addBookmark,
   removeBookmark,
+  updateBookmarkHandler,
   listBookmarks,
   createBookmarkFolder,
   listBookmarkFolders,
   deleteBookmarkFolderHandler,
   renameBookmarkFolderHandler,
   addBookmarkSchema,
+  updateBookmarkSchema,
   createBookmarkFolderSchema,
   renameBookmarkFolderSchema,
 } from '../controllers/scoutBookmarksController';
@@ -82,6 +84,7 @@ import { auditRead } from '../middleware/auditRead';
 import { idempotency } from '../middleware/idempotency';
 import { walletRateLimit } from '../middleware/rateLimit';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
+import { incLegacyScoutNotesCall } from '../middleware/metrics';
 import { emptyBodySchema } from '../validators/emptyBody';
 import config from '../config';
 
@@ -120,6 +123,20 @@ const webhookTestRateLimit = walletRateLimit({
   name: 'webhook-test',
   windowMs: config.webhookTestRateLimit.windowMs,
   max: config.webhookTestRateLimit.max,
+});
+
+/**
+ * Dedicated per-wallet budget for the expensive scout read endpoints (#2067):
+ * recommendations (scores up to 10k players on cache miss), saved-search run
+ * (two player queries) and the dashboard (several unbounded queries plus a
+ * Soroban simulation). Keyed by authenticated account (`wallet:<account>` or
+ * `apikey:<id>`), so one wallet cannot exhaust another's budget from the same
+ * IP. Runs after authentication so the account is available.
+ */
+const expensiveScoutReadRateLimit = walletRateLimit({
+  name: 'scout-expensive-read',
+  windowMs: config.scoutExpensiveRateLimit.windowMs,
+  max: config.scoutExpensiveRateLimit.max,
 });
 
 /**
@@ -452,17 +469,42 @@ router
     requireRole('scout'),
     requireApiKeyScope('read:recommendations'),
     requireWalletOwner(),
+    expensiveScoutReadRateLimit,
     getScoutRecommendations,
   )
   .all(methodNotAllowed(['GET', 'HEAD']));
 
 // ─── Private scout notes (#488) ───────────────────────────────────────────────
+// DEPRECATED (#2074): the single-note routes below are superseded by the
+// multi-note CRUD routes under /:wallet/players/:playerId/notes. They keep
+// working but emit Deprecation/Sunset/Link headers and a usage metric.
+
+/** RFC 9745 Structured Field Date: 2026-11-23 UTC. */
+export const LEGACY_SCOUT_NOTES_DEPRECATION = '@1795392000';
+/** Proposed migration deadline; update via a reviewed release plan before deployment. */
+export const LEGACY_SCOUT_NOTES_SUNSET = 'Wed, 30 Jun 2027 00:00:00 GMT';
+
+/** Send deprecation headers even when later auth, validation or caching denies the request. */
+function legacyScoutNotesRoute(route: 'get_note' | 'put_note' | 'list_notes') {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    res.set('Deprecation', LEGACY_SCOUT_NOTES_DEPRECATION);
+    res.set('Sunset', LEGACY_SCOUT_NOTES_SUNSET);
+    res.set(
+      'Link',
+      `</api/scouts/${String(req.params.wallet)}/players/${String(req.params.playerId ?? '')}/notes>; rel="successor-version"`,
+    );
+    incLegacyScoutNotesCall(route);
+    next();
+  };
+}
 
 /**
  * PUT /api/scouts/:wallet/notes/:playerId
  * Create or update (upsert) a private note on a player profile.
  * Only the authoring scout can read or write their notes.
  *
+ * @deprecated Use POST /api/scouts/:wallet/players/:playerId/notes instead.
+ * Responses include the RFC 9745 Deprecation, Sunset and Link headers.
  * @param wallet {string} - Scout's Stellar public key
  * @param playerId {string} - Player's unique identifier (cuid2)
  * @body { note: string } - 1-10 000 characters
@@ -473,6 +515,8 @@ router
  * GET /api/scouts/:wallet/notes/:playerId
  * Retrieve the authenticated scout's note for a specific player.
  *
+ * @deprecated Use GET /api/scouts/:wallet/players/:playerId/notes instead.
+ * Responses include the RFC 9745 Deprecation, Sunset and Link headers.
  * @param wallet {string} - Scout's Stellar public key
  * @param playerId {string} - Player's unique identifier (cuid2)
  * @response 200 { success: true, data: { scout_wallet, player_id, note, updated_at } }
@@ -482,6 +526,7 @@ router
 router
   .route('/:wallet/notes/:playerId')
   .put(
+    legacyScoutNotesRoute('put_note'),
     requireRole('scout'),
     requireWalletOwner(),
     requireApiKeyScope('write:notes'),
@@ -489,6 +534,7 @@ router
     putScoutNote,
   )
   .get(
+    legacyScoutNotesRoute('get_note'),
     requireRole('scout'),
     requireApiKeyScope('read:notes'),
     requireWalletOwner(),
@@ -501,6 +547,8 @@ router
  * GET /api/scouts/:wallet/notes
  * List all private notes for the authenticated scout, ordered newest-first.
  *
+ * @deprecated Use GET /api/scouts/:wallet/players/:playerId/notes per player instead.
+ * Responses include the RFC 9745 Deprecation, Sunset and Link headers.
  * @param wallet {string} - Scout's Stellar public key
  * @response 200 { success: true, data: Array<{ scout_wallet, player_id, note, updated_at }> }
  * @auth Bearer (scout role required; wallet must match authenticated account)
@@ -508,6 +556,7 @@ router
 router
   .route('/:wallet/notes')
   .get(
+    legacyScoutNotesRoute('list_notes'),
     requireRole('scout'),
     requireApiKeyScope('read:notes'),
     requireWalletOwner(),
@@ -727,7 +776,10 @@ router
  * Supports ?folderId= query parameter to filter by folder.
  *
  * @param wallet {string} - Scout's Stellar public key
- * @query folderId {integer} - Optional — restrict to one folder
+ * @query folderId {integer|'none'} - Optional — restrict to one folder. Pass
+ *   `folderId=none` (or `unfiled=true`) to list only bookmarks not in any
+ *   folder (`folder_id IS NULL`). Any other non-numeric value returns 400.
+ * @query unfiled {boolean} - Optional — `true` is equivalent to `folderId=none`
  * @response 200 { success: true, data: Array<PlayerSummary & { bookmarked_at, folder_id, note }> }
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
@@ -749,6 +801,18 @@ router
   .all(methodNotAllowed(['POST', 'GET', 'HEAD']));
 
 /**
+ * PATCH /api/scouts/:wallet/bookmarks/:playerId
+ * Move a bookmark between folders (or to root with `folderId: null`) and/or
+ * edit or clear its note (`note: null`). `created_at` is preserved.
+ *
+ * @param wallet {string} - Scout's Stellar public key
+ * @param playerId {string} - Player's unique identifier (cuid2)
+ * @body { folderId?: number | null, note?: string | null } - Omitted fields are left unchanged
+ * @response 200 { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } }
+ * @response 400 { success: false, error: string } - Invalid body
+ * @response 404 { success: false, error: string } - Bookmark or folder not found
+ * @auth Bearer (scout role required; wallet must match authenticated account)
+ *
  * DELETE /api/scouts/:wallet/bookmarks/:playerId
  * Remove a bookmark. Returns 404 when the bookmark does not exist.
  *
@@ -760,13 +824,24 @@ router
  */
 router
   .route('/:wallet/bookmarks/:playerId')
+  .patch(
+    requireRole('scout'),
+    requireWalletOwner(),
+    requireApiKeyScope('write:bookmarks'),
+    walletRateLimit(),
+    idempotency({
+      requestFingerprint: (req) => `${req.params.wallet}:${req.params.playerId}`,
+    }),
+    validateBody(updateBookmarkSchema),
+    updateBookmarkHandler,
+  )
   .delete(
     requireRole('scout'),
     requireWalletOwner(),
     requireApiKeyScope('write:bookmarks'),
     removeBookmark,
   )
-  .all(methodNotAllowed(['DELETE']));
+  .all(methodNotAllowed(['PATCH', 'DELETE']));
 
 /**
  * POST /api/scouts/:wallet/bookmark-folders
@@ -816,13 +891,21 @@ router
  * @auth Bearer (scout role required; wallet must match authenticated account)
  *
  * DELETE /api/scouts/:wallet/bookmark-folders/:folderId
- * Delete a bookmark folder. Bookmarks move to root (folder_id set to NULL), not deleted.
+ * Delete a bookmark folder and choose what happens to its bookmarks (#2080).
+ * The folder deletion and the bookmark changes are applied in a single
+ * transaction, so a failure leaves both the folder and its bookmarks intact.
  *
  * @param wallet {string} - Scout's Stellar public key
  * @param folderId {integer} - Bookmark folder row ID
- * @response 200 { success: true, data: { deleted: true, folder_id } }
- * @response 400 { success: false, error: string } - Invalid folderId
- * @response 404 { success: false, error: string } - Folder not found
+ * @query mode {string} - 'move-to-root' (default) | 'delete-bookmarks' | 'move-to'
+ *   - move-to-root: bookmarks are kept and moved to the root (folder_id = NULL)
+ *   - delete-bookmarks: bookmarks in the folder are deleted with the folder
+ *   - move-to: bookmarks are moved into `targetFolderId` (required for this mode)
+ * @query targetFolderId {integer} - Destination folder ID; required when mode=move-to,
+ *   must belong to the authenticated scout and differ from `folderId`
+ * @response 200 { success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } }
+ * @response 400 { success: false, error: string } - Invalid folderId, unknown mode, missing/invalid targetFolderId, or targetFolderId equals folderId
+ * @response 404 { success: false, error: string } - Folder not found (or target folder not found / not owned by this scout)
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
 router
@@ -950,6 +1033,7 @@ router
     requireApiKeyScope('read:saved_searches'),
     requireFeatureFlag(FeatureFlags.SAVED_SEARCHES),
     requireWalletOwner(),
+    expensiveScoutReadRateLimit,
     runSavedSearch,
   )
   .all(methodNotAllowed(['GET', 'HEAD']));
@@ -1163,6 +1247,7 @@ router
     requireRole('scout', 'admin'),
     requireApiKeyScope('read:dashboard'),
     requireWalletOwner(),
+    expensiveScoutReadRateLimit,
     getScoutDashboard,
   )
   .all(methodNotAllowed(['GET', 'HEAD']));

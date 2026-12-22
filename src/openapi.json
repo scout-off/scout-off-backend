@@ -387,6 +387,57 @@
           }
         }
       },
+      "ScoutErasureCounts": {
+        "type": "object",
+        "description": "Per-table row counts affected by a scout erasure (#2027). Contains counts only — never the erased data.",
+        "additionalProperties": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "ScoutErasureResult": {
+        "type": "object",
+        "required": [
+          "wallet",
+          "status",
+          "counts",
+          "tokensRevoked",
+          "sseSessionsClosed"
+        ],
+        "properties": {
+          "wallet": {
+            "type": "string",
+            "description": "Wallet the erasure was performed for"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "in_progress",
+              "noop"
+            ],
+            "description": "`noop` when a repeated erasure found nothing left to change"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ScoutErasureCounts"
+          },
+          "tokensRevoked": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of tokens/sessions revoked for the wallet"
+          },
+          "sseSessionsClosed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of open SSE streams terminated for the wallet"
+          },
+          "jobId": {
+            "type": "string",
+            "nullable": true,
+            "description": "Identifier of the resumable erasure job when long-running parts are processed asynchronously"
+          }
+        }
+      },
       "Milestone": {
         "type": "object",
         "properties": {
@@ -2228,6 +2279,70 @@
         ]
       }
     },
+    "/admin/wallets/{wallet}/erase": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Admin variant of scout account erasure (right to be forgotten) for a wallet.",
+        "operationId": "adminEraseScoutAccount",
+        "description": "Admin variant of scout account erasure (#2027). Performs the same\nper-table delete/pseudonymize/retain actions documented in\n`docs/data-privacy.md` as `POST /api/scouts/{wallet}/erase`, but does not\nrequire a fresh SEP-10 token from the wallet owner. The action is audited\nwith the acting admin, time and per-table counts (never the erased data).\nIdempotent: a second run succeeds and reports zero changes.",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Stellar public key of the wallet to erase"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Optional audit reason for the erasure"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: { wallet, status, counts, tokensRevoked, sseSessionsClosed, jobId? } }"
+          },
+          "400": {
+            "description": "{ success: false, error: string } - Invalid wallet address"
+          },
+          "401": {
+            "description": "{ success: false, error: string } - Missing token"
+          },
+          "403": {
+            "description": "{ success: false, error: string } - Non-admin role"
+          },
+          "409": {
+            "description": "{ success: false, error: string } - Erasure already in progress"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-role": [
+          "admin"
+        ]
+      }
+    },
     "/admin/wallets/{wallet}/sessions/revoke-all": {
       "post": {
         "tags": [
@@ -3550,7 +3665,7 @@
         ],
         "summary": "Returns a field-level diff between version N and N-1.",
         "operationId": "getPlayerHistoryDiff",
-        "description": "Returns a field-level diff between version N and N-1.\nAdmin or profile owner only.",
+        "description": "Returns a field-level diff between version N and N-1.\nAdmin or profile owner only.\n\nBoth versions' `metadata_uri` values are resolved through the IPFS gateway\nlogic (strict size limit, timeout, and a cache keyed by CID since IPFS\ncontent is immutable) and the parsed metadata JSON documents are compared\nwith the object diff helper. Nested paths are reported with dot notation\n(e.g. `stats.goals`). Fields that the player-facing API normally redacts\nare never included in the diff.\n\nIf either metadata document cannot be fetched, the endpoint degrades\ngracefully: it falls back to a URI-only diff and sets `resolved: false`\nwith a `reason` instead of failing the request.",
         "parameters": [
           {
             "name": "playerId",
@@ -3573,7 +3688,123 @@
         ],
         "responses": {
           "200": {
-            "description": "{ success: true, data: { version, previousVersion, diff: { field: { from, to } } } }"
+            "description": "{ success: true, data: { version, previousVersion, resolved, reason?, diff: { [path]: { from, to } } } } - Field-level diff of the resolved metadata documents. `resolved` is false (with `reason`) when metadata could not be fetched and the diff falls back to `metadataUri` only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "previousVersion",
+                        "resolved",
+                        "diff"
+                      ],
+                      "properties": {
+                        "version": {
+                          "type": "integer",
+                          "description": "The requested 1-based version number"
+                        },
+                        "previousVersion": {
+                          "type": "integer",
+                          "description": "The predecessor version number (version - 1)"
+                        },
+                        "resolved": {
+                          "type": "boolean",
+                          "description": "True when both metadata documents were fetched and compared field-by-field; false when the diff fell back to the metadata URI only"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "description": "Present when resolved is false; explains why metadata could not be resolved"
+                        },
+                        "diff": {
+                          "type": "object",
+                          "description": "Map of changed field paths (dot notation for nested fields, e.g. stats.goals) to their previous and new values. When resolved is false, only metadataUri is present.",
+                          "additionalProperties": {
+                            "type": "object",
+                            "required": [
+                              "from",
+                              "to"
+                            ],
+                            "properties": {
+                              "from": {
+                                "nullable": true,
+                                "description": "Value in the previous version (null when the field was added)"
+                              },
+                              "to": {
+                                "nullable": true,
+                                "description": "Value in the requested version (null when the field was removed)"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "resolved": {
+                    "summary": "Field-level diff of resolved metadata",
+                    "value": {
+                      "success": true,
+                      "data": {
+                        "version": 3,
+                        "previousVersion": 2,
+                        "resolved": true,
+                        "diff": {
+                          "name": {
+                            "from": "Ada Obi",
+                            "to": "Ada Obi-Nwosu"
+                          },
+                          "position": {
+                            "from": "Midfielder",
+                            "to": "Attacking Midfielder"
+                          },
+                          "stats.goals": {
+                            "from": 4,
+                            "to": 7
+                          },
+                          "region": {
+                            "from": null,
+                            "to": "Lagos"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "unresolved": {
+                    "summary": "Gateway failure — URI-only fallback",
+                    "value": {
+                      "success": true,
+                      "data": {
+                        "version": 3,
+                        "previousVersion": 2,
+                        "resolved": false,
+                        "reason": "metadata fetch failed: gateway timeout",
+                        "diff": {
+                          "metadataUri": {
+                            "from": "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+                            "to": "ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "{ success: false, error: string } - Invalid playerId or version"
@@ -4447,7 +4678,7 @@
         ],
         "summary": "Delete a bookmark folder.",
         "operationId": "deleteBookmarkFolderHandler",
-        "description": "Delete a bookmark folder. Bookmarks move to root (folder_id set to NULL), not deleted.",
+        "description": "Delete a bookmark folder. The `mode` query parameter controls what happens to the folder's bookmarks: `move-to-root` (default) sets their folder_id to NULL, `delete-bookmarks` deletes them, and `move-to` moves them into `targetFolderId` (which must belong to the same scout and differ from the folder being deleted). Folder deletion and bookmark changes happen in a single transaction.",
         "parameters": [
           {
             "name": "wallet",
@@ -4466,14 +4697,38 @@
               "type": "integer"
             },
             "description": "Bookmark folder row ID"
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "move-to-root",
+                "delete-bookmarks",
+                "move-to"
+              ],
+              "default": "move-to-root"
+            },
+            "description": "What happens to the folder's bookmarks: move-to-root (default), delete-bookmarks, or move-to (requires targetFolderId)"
+          },
+          {
+            "name": "targetFolderId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Destination folder ID; required when mode=move-to, must be owned by the scout and differ from folderId"
           }
         ],
         "responses": {
           "200": {
-            "description": "{ success: true, data: { deleted: true, folder_id } }"
+            "description": "{ success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } }"
           },
           "400": {
-            "description": "{ success: false, error: string } - Invalid folderId"
+            "description": "{ success: false, error: string } - Invalid folderId, mode, or targetFolderId (missing, not owned, or equal to folderId)"
           },
           "404": {
             "description": "{ success: false, error: string } - Folder not found"
@@ -4503,7 +4758,7 @@
         ],
         "summary": "List all bookmarked players with full profile summaries.",
         "operationId": "listBookmarks",
-        "description": "List all bookmarked players with full profile summaries.\nSupports ?folderId= query parameter to filter by folder.",
+        "description": "List all bookmarked players with full profile summaries.\nSupports ?folderId= query parameter to filter by folder, or ?folderId=none\n(or ?unfiled=true) to list bookmarks not in any folder.",
         "parameters": [
           {
             "name": "wallet",
@@ -4519,14 +4774,26 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "string"
             },
-            "description": "Optional — restrict to one folder"
+            "description": "Optional — restrict to one folder, or 'none' for unfiled bookmarks"
+          },
+          {
+            "name": "unfiled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Optional — when true, list only bookmarks not in any folder"
           }
         ],
         "responses": {
           "200": {
             "description": "{ success: true, data: Array<PlayerSummary & { bookmarked_at, folder_id, note }> }"
+          },
+          "400": {
+            "description": "{ success: false, error: string } - Invalid folderId filter"
           }
         },
         "security": [
@@ -4622,6 +4889,83 @@
       }
     },
     "/scouts/{wallet}/bookmarks/{playerId}": {
+      "patch": {
+        "tags": [
+          "scouts"
+        ],
+        "summary": "Move a bookmark between folders and/or edit its note.",
+        "operationId": "updateBookmark",
+        "description": "Move a bookmark between folders (or to root with folderId: null) and/or\nedit its note (null clears the note). created_at is preserved.",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Scout's Stellar public key"
+          },
+          {
+            "name": "playerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Player's unique identifier (cuid2)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "{ folderId?: number | null, note?: string | null }",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "folderId": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "nullable": true
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: { scout_wallet, player_id, folder_id, note, created_at } }"
+          },
+          "400": {
+            "description": "{ success: false, error: string } - Invalid body"
+          },
+          "404": {
+            "description": "{ success: false, error: string } - Bookmark or folder not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": [
+              "write:bookmarks"
+            ]
+          }
+        ],
+        "x-required-role": [
+          "scout"
+        ],
+        "x-api-key-scope": "write:bookmarks",
+        "x-owner-only": true
+      },
       "delete": {
         "tags": [
           "scouts"
@@ -6879,6 +7223,76 @@
           "scout"
         ],
         "x-api-key-scope": "write:webhooks",
+        "x-owner-only": true
+      }
+    },
+    "/scouts/{wallet}/erase": {
+      "post": {
+        "tags": [
+          "scouts"
+        ],
+        "summary": "Erase (right to be forgotten) all personal data for the authenticated scout wallet.",
+        "operationId": "eraseScoutAccount",
+        "description": "Erase (right to be forgotten) all personal data for the authenticated scout\nwallet (#2027). Requires re-confirmation via a fresh SEP-10 token issued\nwithin the configured window (see `freshTokenMaxAgeSeconds`).\n\nPer-table behaviour is documented in `docs/data-privacy.md`:\n  - delete: scout_bookmarks, bookmark_folders, scout_player_notes,\n    scout_saved_searches, saved_search_notifications, api_keys,\n    webhook_subscriptions, webhook_deliveries, webhook_dead_letters,\n    wallet_token_sessions, idempotency_keys\n  - pseudonymize: profile_views (hashed viewer id), contact_unlocks and\n    subscriptions (amounts and on-chain tx refs retained, wallet replaced\n    with a salted hash)\n  - retain: audit_log entries (PII redacted)\n\nAll tokens for the wallet are revoked and open SSE sessions are terminated.\nOn-chain data cannot be erased. The operation is idempotent: running it a\nsecond time succeeds and reports zero changes.",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Scout's Stellar public key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Must be true to acknowledge the irreversible nature of erasure"
+                  }
+                },
+                "required": [
+                  "confirm"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: { wallet, status, counts, tokensRevoked, sseSessionsClosed, jobId? } }"
+          },
+          "400": {
+            "description": "{ success: false, error: string } - Invalid wallet address or missing confirmation"
+          },
+          "401": {
+            "description": "{ success: false, error: string } - Missing or invalid token"
+          },
+          "403": {
+            "description": "{ success: false, error: string } - Wallet mismatch or token not fresh enough for re-confirmation"
+          },
+          "409": {
+            "description": "{ success: false, error: string } - Erasure already in progress"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-role": [
+          "scout"
+        ],
         "x-owner-only": true
       }
     },
