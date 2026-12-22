@@ -43,9 +43,9 @@
     "test:coverage": "node --expose-gc node_modules/jest/bin/jest.js --runInBand --coverage",
     "test:postgres": "node scripts/run-postgres-tests.js",
     "test:watch": "node node_modules/jest/bin/jest.js --watch",
-    "lint": "eslint 'src/**/*.ts' 'tests/**/*.ts' 'scripts/*.ts' --ext .ts",
+    "lint": "eslint 'src/**/*.ts' 'tests/**/*.ts' 'scripts/*.ts'",
     "env:check": "node scripts/validate-env.js",
-    "lint:fix": "eslint 'src/**/*.ts' 'tests/**/*.ts' 'scripts/*.ts' --ext .ts --fix",
+    "lint:fix": "eslint 'src/**/*.ts' 'tests/**/*.ts' 'scripts/*.ts' --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "seed": "ts-node --project tsconfig.scripts.json scripts/seed.ts",
@@ -75,11 +75,11 @@
   },
   "lint-staged": {
     "src/**/*.ts": [
-      "eslint --fix --ext .ts",
+      "eslint --fix",
       "prettier --write"
     ],
     "tests/**/*.ts": [
-      "eslint --fix --ext .ts",
+      "eslint --fix",
       "prettier --write"
     ],
     "*.{json,md,yml,yaml}": [
@@ -131,12 +131,11 @@
     "@types/node-fetch": "^2.6.11",
     "@types/pg": "8.23.1",
     "@types/supertest": "7.2.1",
-    "@typescript-eslint/eslint-plugin": "^6.21.0",
-    "@typescript-eslint/parser": "^6.21.0",
     "ajv": "^8.20.0",
     "autocannon": "^8.0.0",
     "dezalgo": "^1.0.4",
-    "eslint": "^8.57.1",
+    "@eslint/js": "^9.39.1",
+    "eslint": "^9.39.1",
     "eslint-plugin-import": "^2.32.0",
     "fast-check": "^4.10.3",
     "husky": "^9.1.7",
@@ -149,7 +148,8 @@
     "supertest": "7.3.2",
     "ts-jest": "^29.4.15",
     "ts-node-dev": "2.0.0",
-    "typescript": "5.4.5"
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.4"
   },
   "jest": {
     "projects": [
@@ -216,5 +216,13 @@
         }
       }
     ]
+  },
+  "overrides": {
+    "brace-expansion": "2.1.7",
+    "@graphql-tools/utils": "12.0.3",
+    "axios": "$axios"
+  },
+  "allowScripts": {
+    "better-sqlite3": true
   }
 }

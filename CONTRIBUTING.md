@@ -429,6 +429,23 @@ node scripts/check-contract-event-drift.cjs
 
 ## Code Quality Standards
 
+### Linting (ESLint 9 flat config)
+
+The project uses **ESLint 9** with the flat config format in
+[`eslint.config.mjs`](eslint.config.mjs) (the legacy `.eslintrc.cjs` has been
+removed) and **typescript-eslint v8** on top of **TypeScript 5.x**. ESLint 9
+no longer accepts the `--ext` flag — file matching is handled by the `files`
+globs in the flat config — so the lint scripts pass directory globs directly:
+
+```bash
+npm run lint       # lint src/, tests/ and scripts/
+npm run lint:fix   # auto-fix the same globs
+```
+
+If you add a new top-level directory that should be linted, add it to the
+`lint`/`lint:fix` scripts in `package.json` and to the `files` globs in
+`eslint.config.mjs`.
+
 ### Pre-commit Hook
 
 A [Husky](https://typicode.com/husky/) pre-commit hook runs
@@ -441,8 +458,8 @@ The configuration lives in the `"lint-staged"` key in `package.json`:
 
 ```json
 "lint-staged": {
-  "src/**/*.ts": ["eslint --fix --ext .ts"],
-  "tests/**/*.ts": ["eslint --fix --ext .ts"]
+  "src/**/*.ts": ["eslint --fix"],
+  "tests/**/*.ts": ["eslint --fix"]
 }
 ```
 
@@ -477,7 +494,7 @@ npx lint-staged
   npm run test
   ```
 
-- **Linting**: No linting warnings
+- **Linting**: No linting warnings (ESLint 9 flat config, `eslint.config.mjs`)
 
   ```bash
   npm run lint

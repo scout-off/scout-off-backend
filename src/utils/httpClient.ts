@@ -12,7 +12,6 @@
 
 import { trace, isSpanContextValid, SpanContext } from '@opentelemetry/api';
 import config from '../config';
-import { logger } from '../utils/logger';
 
 const TRACEPARENT_VERSION = '00';
 
@@ -31,21 +30,27 @@ function currentTraceParent(): string | null {
   return formatTraceParent(ctx);
 }
 
+export type HttpRequestBody = string | Buffer | Uint8Array | FormData | Blob;
+
 export interface HttpClientOptions {
   /** HTTP method (default: 'GET') */
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD' | 'OPTIONS';
   /** Request headers */
   headers?: Record<string, string>;
-  /** Request body (string or Buffer) */
-  body?: string | Buffer | Uint8Array;
-  /** Timeout in milliseconds (default: config.ipfsHttpTimeoutMs for IPFS, 10000 for others) */
+  /** Request body (string, Buffer, Uint8Array, FormData or Blob) */
+  body?: HttpRequestBody;
+  /** Timeout in milliseconds (default: config.ipfsHttpTimeoutMs) */
   timeoutMs?: number;
   /** Whether to use SSRF-safe fetch (default: false) */
   ssrfSafe?: boolean;
-  /** Maximum bytes to receive (only applies when ssrfSafe=true) */
+  /** Maximum bytes to receive (default: 10MB). Exceeding it aborts and throws. */
   maxBytes?: number;
   /** Max redirects to follow (only applies when ssrfSafe=true) */
   maxRedirects?: number;
+  /** Whether to throw on non-2xx responses (default: true) */
+  throwOnHttpError?: boolean;
+  /** Whether to throw on 3xx redirect responses (default: true) */
+  throwOnRedirect?: boolean;
 }
 
 export class HttpClientError extends Error {
@@ -59,9 +64,12 @@ export class HttpClientError extends Error {
 }
 
 /**
- * Create an AbortSignal with timeout.
+ * Create an AbortSignal with timeout using AbortSignal.timeout when available.
  */
 function createTimeoutSignal(timeoutMs: number): AbortSignal {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(timeoutMs);
+  }
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new HttpClientError(`Request timed out after ${timeoutMs}ms`, 408)),
@@ -74,43 +82,112 @@ function createTimeoutSignal(timeoutMs: number): AbortSignal {
   return controller.signal;
 }
 
+/** Builds request headers, injecting the current traceparent when available. */
+function buildRequestHeaders(headers: Record<string, string>): Record<string, string> {
+  const requestHeaders: Record<string, string> = { ...headers };
+  const traceparent = currentTraceParent();
+  if (traceparent) {
+    requestHeaders['traceparent'] = traceparent;
+  }
+  return requestHeaders;
+}
+
+/** Reads a response body as text while enforcing a maximum byte size. */
+async function readTextWithLimit(response: Response, maxBytes: number): Promise<string> {
+  const contentLength = response.headers.get('content-length');
+  if (contentLength) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore cancellation errors
+      }
+      throw new HttpClientError(
+        `Response size ${declared} exceeds maxBytes ${maxBytes}`,
+        response.status,
+      );
+    }
+  }
+
+  if (!response.body) {
+    return '';
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore cancellation errors
+        }
+        throw new HttpClientError(
+          `Response size exceeds maxBytes ${maxBytes}`,
+          response.status,
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 /**
- * Unified HTTP client using native fetch.
+ * Low-level HTTP client returning the raw Response so callers can inspect
+ * status codes and headers (e.g. Retry-After handling).
  *
- * @param url - The URL to fetch
- * @param options - Request options
- * @returns Response body as string
+ * Redirects are never followed automatically. By default non-2xx and 3xx
+ * responses throw an HttpClientError; pass `throwOnHttpError: false` and/or
+ * `throwOnRedirect: false` to receive the raw Response instead.
  */
-export async function httpClient(url: string, options: HttpClientOptions = {}): Promise<string> {
+export async function httpRequest(
+  url: string,
+  options: HttpClientOptions = {},
+): Promise<Response> {
   const {
     method = 'GET',
     headers = {},
     body,
     timeoutMs = config.ipfsHttpTimeoutMs,
-    ssrfSafe = false,
-    maxBytes = 10 * 1024 * 1024, // 10MB default
-    maxRedirects = 3,
+    throwOnHttpError = true,
+    throwOnRedirect = true,
   } = options;
 
-  // Add traceparent header if active span exists
-  const traceparent = currentTraceParent();
-  const requestHeaders: Record<string, string> = { ...headers };
-  if (traceparent) {
-    requestHeaders['traceparent'] = traceparent;
-  }
-
+  const requestHeaders = buildRequestHeaders(headers);
   const signal = createTimeoutSignal(timeoutMs);
 
   try {
     const response = await fetch(url, {
       method,
       headers: requestHeaders,
-      body,
+      body: body as BodyInit | undefined,
       signal,
       redirect: 'manual', // Never follow redirects automatically
     });
 
-    if (response.status >= 300 && response.status < 400) {
+    if (throwOnRedirect && response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       throw new HttpClientError(
         location
@@ -120,27 +197,85 @@ export async function httpClient(url: string, options: HttpClientOptions = {}): 
       );
     }
 
-    if (!response.ok) {
+    if (throwOnHttpError && !response.ok) {
       throw new HttpClientError(`HTTP ${response.status}: ${response.statusText}`, response.status);
     }
 
-    const text = await response.text();
-
-    // Warn if response exceeds expected size
-    if (text.length > maxBytes) {
-      logger.warn(`[httpClient] Response size ${text.length} exceeds maxBytes ${maxBytes}`);
-    }
-
-    return text;
+    return response;
   } catch (err) {
     if (err instanceof HttpClientError) {
       throw err;
     }
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new HttpClientError(`Request timed out`, 408);
+    if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+      throw new HttpClientError(`Request timed out after ${timeoutMs}ms`, 408);
     }
     throw new HttpClientError(err instanceof Error ? err.message : String(err), 0);
   }
+}
+
+/**
+ * Unified HTTP client using native fetch.
+ *
+ * @param url - The URL to fetch
+ * @param options - Request options
+ * @returns Response body as string
+ */
+export async function httpClient(url: string, options: HttpClientOptions = {}): Promise<string> {
+  const { maxBytes = 10 * 1024 * 1024 } = options;
+
+  const response = await httpRequest(url, options);
+
+  try {
+    return await readTextWithLimit(response, maxBytes);
+  } catch (err) {
+    if (err instanceof HttpClientError) {
+      throw err;
+    }
+    if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+      throw new HttpClientError(`Request timed out`, 408);
+    }
+    throw new HttpClientError(err instanceof Error ? err.message : String(err), response.status);
+  }
+}
+
+/**
+ * Make a request and parse the JSON response.
+ */
+export async function httpJson<T = unknown>(
+  url: string,
+  options: HttpClientOptions = {},
+): Promise<T> {
+  const text = await httpClient(url, options);
+  if (!text) {
+    return undefined as unknown as T;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch (err) {
+    throw new HttpClientError(
+      `Failed to parse JSON response: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/**
+ * Make a POST request with a JSON body and parse the JSON response.
+ */
+export async function httpPostJson<T = unknown>(
+  url: string,
+  payload: unknown,
+  options: Omit<HttpClientOptions, 'method' | 'body'> = {},
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    ...(options.headers || {}),
+  };
+  return httpJson<T>(url, {
+    ...options,
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
 }
 
 /**
@@ -158,7 +293,7 @@ export async function httpGet(
  */
 export async function httpPost(
   url: string,
-  body: string | Buffer | Uint8Array,
+  body: HttpRequestBody,
   options?: Omit<HttpClientOptions, 'method' | 'body'>,
 ): Promise<string> {
   return httpClient(url, { ...options, method: 'POST', body });
@@ -171,36 +306,12 @@ export async function httpHead(
   url: string,
   options?: Omit<HttpClientOptions, 'method' | 'body'>,
 ): Promise<Response> {
-  const method = 'HEAD';
-  const { headers = {}, timeoutMs = config.ipfsHttpTimeoutMs, maxRedirects = 3 } = options || {};
-
-  const signal = createTimeoutSignal(timeoutMs);
-
-  // Add traceparent header if active span exists
-  const traceparent = currentTraceParent();
-  const requestHeaders: Record<string, string> = { ...headers };
-  if (traceparent) {
-    requestHeaders['traceparent'] = traceparent;
-  }
-
-  try {
-    const response = await fetch(url, {
-      method,
-      headers: requestHeaders,
-      signal,
-      redirect: 'manual',
-    });
-
-    return response;
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new HttpClientError(`Request timed out`, 408);
-    }
-    throw new HttpClientError(
-      err instanceof Error ? err.message : String(err),
-      err instanceof HttpClientError ? err.status : 0,
-    );
-  }
+  return httpRequest(url, {
+    ...options,
+    method: 'HEAD',
+    throwOnHttpError: false,
+    throwOnRedirect: false,
+  });
 }
 
 /**
@@ -218,7 +329,7 @@ export async function httpDelete(
  */
 export async function httpPut(
   url: string,
-  body: string | Buffer | Uint8Array,
+  body: HttpRequestBody,
   options?: Omit<HttpClientOptions, 'method' | 'body'>,
 ): Promise<string> {
   return httpClient(url, { ...options, method: 'PUT', body });
