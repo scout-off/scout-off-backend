@@ -48,9 +48,10 @@ function predicate(policy: RetentionPolicy): string {
 }
 function cutoff(policy: RetentionPolicy, now: number): number | string {
   const ms = now - policy.days * DAY_MS;
-  return retentionTargets[policy.table].clock === 'iso'
-    ? new Date(ms).toISOString().replace('T', ' ')
-    : ms;
+  const clock = retentionTargets[policy.table].clock;
+  if (clock === 'iso') return new Date(ms).toISOString().replace('T', ' ');
+  if (clock === 's') return Math.floor(now / 1000) - policy.days * 86400;
+  return ms;
 }
 
 async function selectBatch(
@@ -200,11 +201,12 @@ async function pruneBatch(policy: RetentionPolicy, before: string | number): Pro
       );
     }
     if (policy.table === 'profile_views') {
+      const secondsPerDay = retentionTargets[policy.table].clock === 's' ? 86400 : DAY_MS;
       for (const row of rows) {
         await tx.run(
           `INSERT INTO profile_view_daily (player_id, scout_wallet, day, view_count) VALUES (?, ?, ?, 1)
           ON CONFLICT (player_id, scout_wallet, day) DO UPDATE SET view_count = profile_view_daily.view_count + 1`,
-          [row.player_id, row.scout_wallet, Math.floor(Number(row.viewed_at) / DAY_MS)],
+          [row.player_id, row.scout_wallet, Math.floor(Number(row.viewed_at) / secondsPerDay)],
         );
       }
     }

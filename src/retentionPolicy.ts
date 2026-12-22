@@ -1,6 +1,7 @@
 export type RetentionStrategy = 'delete' | 'aggregate-then-delete' | 'archive-with-checkpoint';
+export type RetentionClock = 'ms' | 's' | 'iso';
 export const retentionTargets = {
-  profile_views: { column: 'viewed_at', strategy: 'aggregate-then-delete', clock: 'ms', key: 'id' },
+  profile_views: { column: 'viewed_at', strategy: 'aggregate-then-delete', clock: 's', key: 'id' },
   webhook_deliveries: { column: 'created_at', strategy: 'delete', clock: 'ms', key: 'id' },
   security_event_log: { column: 'created_at', strategy: 'delete', clock: 'ms', key: 'id' },
   webhook_dead_letters: { column: 'created_at', strategy: 'delete', clock: 'iso', key: 'id' },

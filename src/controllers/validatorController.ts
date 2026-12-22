@@ -15,6 +15,7 @@ import { recordAudit } from '../utils/audit';
 import { isValidMetadataUri, URI_VALIDATION_ERROR } from '../utils/uriValidator';
 import { isValidPlayerId } from '../utils/playerIdValidator';
 import { checkWalletOwnership } from '../middleware/requireOwner';
+import { toIso } from '../utils/time';
 
 // Re-exported so callers/tests can import the metadata_uri validator directly
 // from validatorController without reaching into utils/uriValidator.
@@ -458,8 +459,8 @@ export async function approveBulkMilestones(
 /** Maximum recent-activity items returned by the stats endpoint (#1136). */
 const RECENT_ACTIVITY_LIMIT = 20;
 
-/** Number of seconds in 30 days, used to filter approvedLast30d. */
-const THIRTY_DAYS_SECONDS = 30 * 24 * 60 * 60;
+/** Number of milliseconds in 30 days, used to filter approvedLast30d. */
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * GET /api/validators/:wallet/stats
@@ -470,7 +471,8 @@ const THIRTY_DAYS_SECONDS = 30 * 24 * 60 * 60;
  *   - rejectedTotal:    total milestones rejected (from validator_stats table)
  *   - approvedLast30d:  approvals recorded in the last 30 days (from indexed events)
  *   - recent:           up to 20 most recent milestone events (submitted/approved/rejected)
- *                       involving this validator, newest first
+ *                       involving this validator, newest first. Each item's `createdAt`
+ *                       is an ISO-8601 timestamp string (or null when unavailable).
  *
  * Auth: validators may only query their own wallet; admins can query any wallet.
  */
@@ -498,8 +500,9 @@ export async function getValidatorDashboardStats(
     const rejectedTotal = statsRow?.milestones_rejected ?? 0;
 
     // 3. Derive approvedLast30d from indexed milestone_approved events.
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    const cutoff = nowSeconds - THIRTY_DAYS_SECONDS;
+    //    events.created_at is stored in epoch milliseconds, so the cutoff must
+    //    be in milliseconds too.
+    const cutoff = Date.now() - THIRTY_DAYS_MS;
 
     const approvedLast30d = getEventsCount('milestone_approved', {
       payloadAnyOf: [{ validator: wallet }, { validator_wallet: wallet }],
@@ -522,11 +525,11 @@ export async function getValidatorDashboardStats(
           type: e.type as string,
           playerId: (e.payload.player_id ?? e.payload.playerId ?? null) as string | null,
           milestoneId: (e.payload.milestone_id ?? e.payload.milestoneId ?? null) as string | null,
-          createdAt: e.created_at ?? null,
+          createdAt: e.created_at != null ? toIso(e.created_at) : null,
         })),
       )
-      // Sort newest first (nulls treated as 0).
-      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+      // Sort newest first (ISO-8601 strings sort chronologically; nulls last).
+      .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))
       .slice(0, RECENT_ACTIVITY_LIMIT);
 
     res.json({
