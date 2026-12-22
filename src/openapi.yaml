@@ -3478,7 +3478,11 @@ paths:
         - scouts
       summary: List all private notes for the authenticated scout, ordered newest-first.
       operationId: listScoutNotesHandler
-      description: List all private notes for the authenticated scout, ordered newest-first.
+      description: |-
+        DEPRECATED (#2074): superseded by GET /api/scouts/:wallet/players/:playerId/notes.
+        List all private notes for the authenticated scout, ordered newest-first.
+        Responses include the RFC 9745 Deprecation, Sunset and Link rel="successor-version" headers.
+      deprecated: true
       parameters:
         - name: wallet
           in: path
@@ -3503,7 +3507,11 @@ paths:
         - scouts
       summary: Retrieve the authenticated scout's note for a specific player.
       operationId: getScoutNoteHandler
-      description: Retrieve the authenticated scout's note for a specific player.
+      description: |-
+        DEPRECATED (#2074): superseded by GET /api/scouts/:wallet/players/:playerId/notes.
+        Retrieve the authenticated scout's note for a specific player.
+        Responses include the RFC 9745 Deprecation, Sunset and Link rel="successor-version" headers.
+      deprecated: true
       parameters:
         - name: wallet
           in: path
@@ -3536,8 +3544,11 @@ paths:
       summary: Create or update (upsert) a private note on a player profile.
       operationId: putScoutNote
       description: |-
+        DEPRECATED (#2074): superseded by POST /api/scouts/:wallet/players/:playerId/notes.
         Create or update (upsert) a private note on a player profile.
         Only the authoring scout can read or write their notes.
+        Responses include the RFC 9745 Deprecation, Sunset and Link rel="successor-version" headers.
+      deprecated: true
       parameters:
         - name: wallet
           in: path
