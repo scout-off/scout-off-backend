@@ -738,6 +738,22 @@ export function incLegacyAdminCall(route: string): void {
   legacyAdminCallsStore[route] = (legacyAdminCallsStore[route] ?? 0) + 1;
 }
 
+// ─── Legacy scout-notes route usage counter (#2074) ───────────────────────────
+
+const legacyScoutNotesCallsStore: Record<string, number> = {
+  get_note: 0,
+  put_note: 0,
+  list_notes: 0,
+};
+
+/** Read-only view of legacy scout-notes route call counts (exposed for tests and diagnostics). */
+export const legacyScoutNotesCalls: Readonly<Record<string, number>> = legacyScoutNotesCallsStore;
+
+/** Increment scout_off_legacy_scout_notes_calls_total for a deprecated single-note route. */
+export function incLegacyScoutNotesCall(route: string): void {
+  legacyScoutNotesCallsStore[route] = (legacyScoutNotesCallsStore[route] ?? 0) + 1;
+}
+
 // ─── Indexer webhook dispatch queue metrics ───────────────────────────────────
 
 const webhookDispatchQueue = { pending: 0, active: 0, latencySumMs: 0, latencyCount: 0 };
@@ -1283,6 +1299,15 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   lines.push('# TYPE scout_off_legacy_admin_calls_total counter');
   for (const [route, count] of Object.entries(legacyAdminCallsStore)) {
     lines.push(`scout_off_legacy_admin_calls_total{route="${escapeLabelValue(route)}"} ${count}`);
+  }
+  lines.push(
+    '# HELP scout_off_legacy_scout_notes_calls_total Calls to deprecated legacy scout-notes routes',
+  );
+  lines.push('# TYPE scout_off_legacy_scout_notes_calls_total counter');
+  for (const [route, count] of Object.entries(legacyScoutNotesCallsStore)) {
+    lines.push(
+      `scout_off_legacy_scout_notes_calls_total{route="${escapeLabelValue(route)}"} ${count}`,
+    );
   }
   lines.push('# HELP scout_off_webhook_dispatch_queue_depth Indexer webhook dispatch queue depth');
   lines.push('# TYPE scout_off_webhook_dispatch_queue_depth gauge');

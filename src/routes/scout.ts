@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import {
   getSubscription,
   getUnlockedContacts,
@@ -80,6 +80,7 @@ import { idempotency } from '../middleware/idempotency';
 import { validateBody } from '../middleware/validate';
 import { walletRateLimit } from '../middleware/rateLimit';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
+import { incLegacyScoutNotesCall } from '../middleware/metrics';
 import { emptyBodySchema } from '../validators/emptyBody';
 import config from '../config';
 
@@ -433,12 +434,36 @@ router
   .all(methodNotAllowed(['GET', 'HEAD']));
 
 // ─── Private scout notes (#488) ───────────────────────────────────────────────
+// DEPRECATED (#2074): the single-note routes below are superseded by the
+// multi-note CRUD routes under /:wallet/players/:playerId/notes. They keep
+// working but emit Deprecation/Sunset/Link headers and a usage metric.
+
+/** RFC 9745 Structured Field Date: 2026-11-23 UTC. */
+export const LEGACY_SCOUT_NOTES_DEPRECATION = '@1795392000';
+/** Proposed migration deadline; update via a reviewed release plan before deployment. */
+export const LEGACY_SCOUT_NOTES_SUNSET = 'Wed, 30 Jun 2027 00:00:00 GMT';
+
+/** Send deprecation headers even when later auth, validation or caching denies the request. */
+function legacyScoutNotesRoute(route: 'get_note' | 'put_note' | 'list_notes') {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    res.set('Deprecation', LEGACY_SCOUT_NOTES_DEPRECATION);
+    res.set('Sunset', LEGACY_SCOUT_NOTES_SUNSET);
+    res.set(
+      'Link',
+      `</api/scouts/${String(req.params.wallet)}/players/${String(req.params.playerId ?? '')}/notes>; rel="successor-version"`,
+    );
+    incLegacyScoutNotesCall(route);
+    next();
+  };
+}
 
 /**
  * PUT /api/scouts/:wallet/notes/:playerId
  * Create or update (upsert) a private note on a player profile.
  * Only the authoring scout can read or write their notes.
  *
+ * @deprecated Use POST /api/scouts/:wallet/players/:playerId/notes instead.
+ * Responses include the RFC 9745 Deprecation, Sunset and Link headers.
  * @param wallet {string} - Scout's Stellar public key
  * @param playerId {string} - Player's unique identifier (cuid2)
  * @body { note: string } - 1-10 000 characters
@@ -449,6 +474,8 @@ router
  * GET /api/scouts/:wallet/notes/:playerId
  * Retrieve the authenticated scout's note for a specific player.
  *
+ * @deprecated Use GET /api/scouts/:wallet/players/:playerId/notes instead.
+ * Responses include the RFC 9745 Deprecation, Sunset and Link headers.
  * @param wallet {string} - Scout's Stellar public key
  * @param playerId {string} - Player's unique identifier (cuid2)
  * @response 200 { success: true, data: { scout_wallet, player_id, note, updated_at } }
@@ -458,6 +485,7 @@ router
 router
   .route('/:wallet/notes/:playerId')
   .put(
+    legacyScoutNotesRoute('put_note'),
     requireRole('scout'),
     requireWalletOwner(),
     requireApiKeyScope('write:notes'),
@@ -465,6 +493,7 @@ router
     putScoutNote,
   )
   .get(
+    legacyScoutNotesRoute('get_note'),
     requireRole('scout'),
     requireApiKeyScope('read:notes'),
     requireWalletOwner(),
@@ -477,6 +506,8 @@ router
  * GET /api/scouts/:wallet/notes
  * List all private notes for the authenticated scout, ordered newest-first.
  *
+ * @deprecated Use GET /api/scouts/:wallet/players/:playerId/notes per player instead.
+ * Responses include the RFC 9745 Deprecation, Sunset and Link headers.
  * @param wallet {string} - Scout's Stellar public key
  * @response 200 { success: true, data: Array<{ scout_wallet, player_id, note, updated_at }> }
  * @auth Bearer (scout role required; wallet must match authenticated account)
@@ -484,6 +515,7 @@ router
 router
   .route('/:wallet/notes')
   .get(
+    legacyScoutNotesRoute('list_notes'),
     requireRole('scout'),
     requireApiKeyScope('read:notes'),
     requireWalletOwner(),
