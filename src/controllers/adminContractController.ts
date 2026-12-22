@@ -4,6 +4,38 @@ import { pauseContractOnChain, unpauseContractOnChain } from '../services/stella
 import config from '../config';
 import { ErrorCode } from '../utils/errorCodes';
 import { proposeAction } from '../services/adminMultiSig';
+import { getContractState, setContractPaused } from '../services/contractState';
+
+/**
+ * GET /api/admin/contract/state
+ * Returns the cached paused state for the platform contract.
+ */
+export async function getContractPausedState(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const adminWallet = req.account ?? 'unknown';
+    if (!config.adminWallets.includes(adminWallet)) {
+      res.status(403).json({ success: false, error: 'Insufficient permissions' });
+      return;
+    }
+    const contractId = config.contractId;
+    const state = await getContractState(contractId);
+    res.status(200).json({
+      success: true,
+      data: {
+        contractId,
+        paused: state?.paused ?? false,
+        changedLedger: state?.changedLedger ?? null,
+        changedAt: state?.changedAt ?? null,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
 
 export async function pauseContract(
   req: Request,
@@ -29,6 +61,9 @@ export async function pauseContract(
       }).catch(() => {});
 
       const result = await pauseContractOnChain(adminWallet);
+
+      // Optimistically update cached state; the on-chain `pause` event confirms it.
+      await setContractPaused(config.contractId, true, null).catch(() => {});
 
       await logAuditEvent({
         action: 'contract_state_change',
@@ -94,6 +129,9 @@ export async function unpauseContract(
       }).catch(() => {});
 
       const result = await unpauseContractOnChain(adminWallet);
+
+      // Optimistically update cached state; the on-chain `pause` event confirms it.
+      await setContractPaused(config.contractId, false, null).catch(() => {});
 
       await logAuditEvent({
         action: 'contract_state_change',

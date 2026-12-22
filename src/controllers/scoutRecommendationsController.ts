@@ -9,7 +9,7 @@
  *   +2  position matches the scout's dominant saved-search / bookmark position
  *   +2  player tier >= most-searched minTier
  *   +1  player not yet contacted (fresh player bonus)
- *   +1  player has a recently approved milestone (within 30 days)
+ *   +1  player has a recently approved milestone (within 30 days, compared in ms)
  *
  * Input signals consumed (in priority order):
  *   1. scout_saved_searches — region, position, minTier preferences
@@ -55,7 +55,9 @@ import { enforceScoutExpensiveLimit } from '../middleware/scoutExpensiveRateLimi
 
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const PAGE_SIZE = 20;
-const RECENT_MILESTONE_WINDOW_SECS = 30 * 24 * 60 * 60; // 30 days
+// `events.created_at` is stored in milliseconds by the indexer, so the window
+// must be expressed in milliseconds too.
+const RECENT_MILESTONE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 // Scoring weights (documented in module JSDoc above)
 const WEIGHT_REGION = 3;
@@ -219,7 +221,7 @@ export function derivePreferences(
  *   +2  position match
  *   +2  tier >= scout's preferred minTier (or if minTier is 0, any tier passes)
  *   +1  not yet contacted by this scout
- *   +1  has a recently approved milestone (within RECENT_MILESTONE_WINDOW_SECS)
+ *   +1  has a recently approved milestone (within RECENT_MILESTONE_WINDOW_MS)
  *
  * Exported for unit-test access.
  */
@@ -274,11 +276,14 @@ export function compareScoredPlayers(a: ScoredPlayer, b: ScoredPlayer): number {
 
 /**
  * Returns a set of player_ids that have had a milestone approved within the
- * last RECENT_MILESTONE_WINDOW_SECS seconds.  Uses the indexed
+ * last RECENT_MILESTONE_WINDOW_MS milliseconds.  Uses the indexed
  * `milestone_approved` event stream (no additional DB table needed).
+ *
+ * Note: `events.created_at` is written in milliseconds by the indexer, so the
+ * cutoff is computed in milliseconds as well.
  */
 function getRecentlyApprovedPlayerIds(): Set<string> {
-  const windowStart = Math.floor(Date.now() / 1000) - RECENT_MILESTONE_WINDOW_SECS;
+  const windowStart = Date.now() - RECENT_MILESTONE_WINDOW_MS;
   const events = queryEvents('milestone_approved', { createdAfter: windowStart });
   const ids = new Set<string>();
   for (const ev of events) {

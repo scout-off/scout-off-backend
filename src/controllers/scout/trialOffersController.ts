@@ -17,6 +17,7 @@ import { broadcaster } from '../../services/eventBroadcaster';
 import { ErrorCode } from '../../utils/errorCodes';
 import { insertTrialOffer, getTrialOffers } from '../../services/indexer';
 import { isValidIpfsOrHttpsUri } from '../../utils/uriValidator';
+import { getSubscriptionExpiry } from '../../utils/subscription';
 import { paymentErrorStatus, gracePeriodSeconds } from './helpers';
 
 // ─── Validation schemas ────────────────────────────────────────────────────────
@@ -49,13 +50,9 @@ async function scoutHasPlayerAccess(scoutWallet: string, playerId: string): Prom
   const localSub = await getLatestSubscription(scoutWallet);
   if (localSub && localSub.expires_at > graceThreshold) return true;
 
-  // 3. Indexed scout_subscribed events (fallback for pre-table records)
-  const subs = queryEvents('scout_subscribed', { payloadFilter: { scout: scoutWallet } });
-  const latestSub = subs.at(-1);
-  if (latestSub) {
-    const expiresAt = latestSub.payload.subscription_expiry as number;
-    if (expiresAt > graceThreshold) return true;
-  }
+  // 3. Canonical subscription projection (event-derived + API-derived, ledger→time converted)
+  const projectedExpiry = await getSubscriptionExpiry(scoutWallet);
+  if (projectedExpiry !== null && projectedExpiry > graceThreshold) return true;
 
   // 4. Dedicated contact_unlocks table
   return await hasContactUnlock(scoutWallet, playerId);

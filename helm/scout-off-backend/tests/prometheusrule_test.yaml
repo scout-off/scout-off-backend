@@ -1,0 +1,214 @@
+# promtool unit tests for the SLO recording rules and multi-window burn-rate alerts
+# rendered by helm/scout-off-backend/templates/prometheusrule.yaml.
+#
+# Run with:
+#   promtool test rules helm/scout-off-backend/tests/prometheusrule_test.yaml
+#
+# The rule files referenced below are the rendered chart output. CI renders the
+# chart with the SLO alerts enabled before invoking promtool, e.g.:
+#   helm template scout-off-backend helm/scout-off-backend \
+#     --set prometheusRule.enabled=true \
+#     --set prometheusRule.slo.enabled=true \
+#     --show-only templates/prometheusrule.yaml > /tmp/rules.yaml
+#   promtool check rules /tmp/rules.yaml
+#   promtool test rules helm/scout-off-backend/tests/prometheusrule_test.yaml
+#
+# If the rendered file is not present (e.g. local run), render it first as above.
+
+rule_files:
+  - /tmp/rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # ---------------------------------------------------------------------------
+  # 1. Healthy traffic: no burn-rate alerts fire.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      # 1000 requests/min for the players API, all successful.
+      - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="200"}'
+        values: '1000+0x120'
+      # Auth token exchange: 100/min, all successful.
+      - series: 'http_requests_total{job="scout-off-backend",route="/api/auth/token",method="POST",status="200"}'
+        values: '100+0x120'
+      # Indexer lag stays well under the SLO threshold (5 ledgers).
+      - series: 'indexer_ledger_lag{job="scout-off-indexer"}'
+        values: '1+0x120'
+      # Webhook deliveries: 50/min, all successful.
+      - series: 'webhook_deliveries_total{job="scout-off-backend",status="success"}'
+        values: '50+0x120'
+
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: SLOPlayersAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: SLOPlayersAvailabilitySlowBurn
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: SLOPlayersLatencyFastBurn
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: SLOAuthTokenExchangeFastBurn
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: SLOIndexerFreshnessFastBurn
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: SLOWebhookDeliveryFastBurn
+        exp_alerts: []
+
+  # ---------------------------------------------------------------------------
+  # 2. Simulated fast burn on GET /api/players availability.
+  #    Error budget for 99.9% SLO over 30d = 0.1%.
+  #    Fast burn (14.4x) over 5m/1h windows: ~1.44% error rate sustained.
+  #    We send 1000 req/min with 20 errors/min (2% error rate) for 70m.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="200"}'
+        values: '980+0x120'
+      - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="500"}'
+        values: '20+0x120'
+
+    alert_rule_test:
+      # After both the 5m and 1h windows have burned, the fast-burn alert fires.
+      - eval_time: 70m
+        alertname: SLOPlayersAvailabilityFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: players_availability
+              route: /api/players
+              service: scout-off-backend
+            exp_annotations:
+              summary: "Players API availability is burning error budget fast (14.4x)"
+              description: "GET /api/players availability SLO (99.9%) is burning at >14.4x over 5m and 1h windows."
+              runbook_url: "https://github.com/scout-off/scout-off/blob/main/docs/slo.md#players-api-availability"
+
+  # ---------------------------------------------------------------------------
+  # 3. Simulated slow burn on GET /api/players availability.
+  #    Slow burn (6x) over 30m/6h windows: ~0.6% error rate sustained.
+  #    We send 1000 req/min with 6 errors/min (0.6%) for 6h10m.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="200"}'
+        values: '994+0x400'
+      - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="500"}'
+        values: '6+0x400'
+
+    alert_rule_test:
+      - eval_time: 370m
+        alertname: SLOPlayersAvailabilitySlowBurn
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              slo: players_availability
+              route: /api/players
+              service: scout-off-backend
+            exp_annotations:
+              summary: "Players API availability is burning error budget slowly (6x)"
+              description: "GET /api/players availability SLO (99.9%) is burning at >6x over 30m and 6h windows."
+              runbook_url: "https://github.com/scout-off/scout-off/blob/main/docs/slo.md#players-api-availability"
+
+  # ---------------------------------------------------------------------------
+  # 4. Simulated p95 latency burn on GET /api/players (SLO: p95 < 300ms).
+  #    We emit histogram buckets so that ~5% of requests land in the >300ms
+  #    bucket, sustained for 70m.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      # 1000 req/min total; 950 under 300ms, 50 over 300ms.
+      - series: 'http_request_duration_seconds_bucket{job="scout-off-backend",route="/api/players",method="GET",le="0.1"}'
+        values: '800+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="scout-off-backend",route="/api/players",method="GET",le="0.3"}'
+        values: '950+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="scout-off-backend",route="/api/players",method="GET",le="1"}'
+        values: '1000+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="scout-off-backend",route="/api/players",method="GET",le="+Inf"}'
+        values: '1000+0x120'
+
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: SLOPlayersLatencyFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: players_latency
+              route: /api/players
+              service: scout-off-backend
+            exp_annotations:
+              summary: "Players API p95 latency is burning error budget fast (14.4x)"
+              description: "GET /api/players p95 latency SLO (<300ms) is burning at >14.4x over 5m and 1h windows."
+              runbook_url: "https://github.com/scout-off/scout-off/blob/main/docs/slo.md#players-api-latency"
+
+  # ---------------------------------------------------------------------------
+  # 5. Simulated auth token exchange availability burn (SLO: 99.9%).
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="scout-off-backend",route="/api/auth/token",method="POST",status="200"}'
+        values: '98+0x120'
+      - series: 'http_requests_total{job="scout-off-backend",route="/api/auth/token",method="POST",status="503"}'
+        values: '2+0x120'
+
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: SLOAuthTokenExchangeFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: auth_token_exchange
+              route: /api/auth/token
+              service: scout-off-backend
+            exp_annotations:
+              summary: "Auth token exchange is burning error budget fast (14.4x)"
+              description: "POST /api/auth/token availability SLO (99.9%) is burning at >14.4x over 5m and 1h windows."
+              runbook_url: "https://github.com/scout-off/scout-off/blob/main/docs/slo.md#auth-token-exchange"
+
+  # ---------------------------------------------------------------------------
+  # 6. Simulated indexer freshness burn (SLO: lag < 5 ledgers 99% of the time).
+  #    Lag stays at 20 ledgers for 70m.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'indexer_ledger_lag{job="scout-off-indexer"}'
+        values: '20+0x120'
+
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: SLOIndexerFreshnessFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: indexer_freshness
+              service: scout-off-indexer
+            exp_annotations:
+              summary: "Indexer freshness is burning error budget fast (14.4x)"
+              description: "Indexer freshness SLO (lag < 5 ledgers, 99%) is burning at >14.4x over 5m and 1h windows."
+              runbook_url: "https://github.com/scout-off/scout-off/blob/main/docs/slo.md#indexer-freshness"
+
+  # ---------------------------------------------------------------------------
+  # 7. Simulated webhook delivery burn (SLO: 99% success).
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'webhook_deliveries_total{job="scout-off-backend",status="success"}'
+        values: '97+0x120'
+      - series: 'webhook_deliveries_total{job="scout-off-backend",status="failure"}'
+        values: '3+0x120'
+
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: SLOWebhookDeliveryFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: webhook_delivery
+              service: scout-off-backend
+            exp_annotations:
+              summary: "Webhook delivery is burning error budget fast (14.4x)"
+              description: "Webhook delivery success SLO (99%) is burning at >14.4x over 5m and 1h windows."
+              runbook_url: "https://github.com/scout-off/scout-off/blob/main/docs/slo.md#webhook-delivery"

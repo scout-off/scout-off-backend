@@ -1837,6 +1837,43 @@ const config = {
       100,
       { min: 1, integer: true },
     ),
+    /**
+     * Average ledger close time in seconds, used to convert ledger-sequence
+     * expiries (e.g. `scout_subscribed.expiry_ledger`) into Unix timestamps
+     * (#2033). Stellar closes a ledger roughly every 5 seconds; override with
+     * AVERAGE_LEDGER_SECONDS when the network cadence differs.
+     */
+    averageLedgerSeconds: parseNumericEnv(
+      'AVERAGE_LEDGER_SECONDS',
+      process.env.AVERAGE_LEDGER_SECONDS,
+      5,
+      { min: 0.1, max: 60, integer: false },
+    ),
+  },
+
+  // ── Contract pause state (#2032) ──────────────────────────────────────
+  contractPause: {
+    /**
+     * Seed the `contract_state` table by simulating a read of each configured
+     * contract at startup, so a fresh database knows the paused state before
+     * any `pause` event arrives. Set CONTRACT_PAUSE_SEED_ON_STARTUP=false to
+     * skip the startup RPC reads.
+     */
+    seedOnStartup: parseBooleanEnv(
+      'CONTRACT_PAUSE_SEED_ON_STARTUP',
+      process.env.CONTRACT_PAUSE_SEED_ON_STARTUP,
+      true,
+    ),
+    /**
+     * Retry-After value (seconds) returned with 503 CONTRACT_PAUSED responses
+     * while a contract is paused (#2032).
+     */
+    retryAfterSeconds: parseNumericEnv(
+      'CONTRACT_PAUSED_RETRY_AFTER_SECONDS',
+      process.env.CONTRACT_PAUSED_RETRY_AFTER_SECONDS,
+      30,
+      { min: 0, max: 3600, integer: true },
+    ),
   },
 
   // ── Proxy settings ────────────────────────────────────────────────────

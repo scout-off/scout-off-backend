@@ -22,6 +22,8 @@ import * as decode from './indexer/decode';
 import * as fetchMod from './indexer/fetch';
 import * as applyMod from './indexer/apply';
 import * as registry from './indexer/registry';
+import * as contractState from './indexer/contractState';
+import * as subscriptions from './indexer/subscriptions';
 
 // ─── decode ───────────────────────────────────────────────────────────────────
 export const normalizePayload = decode.normalizePayload;
@@ -49,6 +51,22 @@ export const getValidatorByWallet = registry.getValidatorByWallet;
 
 export type TrialOfferEventRow = registry.TrialOfferEventRow;
 export type ValidatorRow = registry.ValidatorRow;
+
+// ─── contract state (pause/unpause projection) ────────────────────────────────
+export const getContractState = contractState.getContractState;
+export const getAllContractStates = contractState.getAllContractStates;
+export const isContractPaused = contractState.isContractPaused;
+export const setContractPaused = contractState.setContractPaused;
+export const seedContractStates = contractState.seedContractStates;
+
+export type ContractStateRow = contractState.ContractStateRow;
+
+// ─── subscriptions (event-derived projection) ─────────────────────────────────
+export const getSubscription = subscriptions.getSubscription;
+export const upsertSubscription = subscriptions.upsertSubscription;
+export const getActiveSubscription = subscriptions.getActiveSubscription;
+
+export type SubscriptionRow = subscriptions.SubscriptionRow;
 
 // ─── state (live bindings, read by src/app.ts) ────────────────────────────────
 export { indexerLedgerLag, indexerLastSuccessAt, indexerPollFailuresTotal } from './indexer/state';
