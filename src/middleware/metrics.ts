@@ -1156,6 +1156,13 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   );
   lines.push('# TYPE ip_reputation_penalised_total counter');
   lines.push(`ip_reputation_penalised_total ${ipReputationCounters.penalised}`);
+  lines.push(
+    '# HELP ip_reputation_restricted_rate_limited_total Total number of requests rejected by the restricted-tier rate limit',
+  );
+  lines.push('# TYPE ip_reputation_restricted_rate_limited_total counter');
+  lines.push(
+    `ip_reputation_restricted_rate_limited_total ${ipReputationCounters.restrictedLimited}`,
+  );
 
   // Tier divergence counter (#1132) — counts mismatches between derived off-chain
   // tier and the stored progress_level detected by the reconciliation job.

@@ -941,6 +941,57 @@ const config = {
       process.env.IP_REPUTATION_ENABLED !== undefined
         ? process.env.IP_REPUTATION_ENABLED !== 'false'
         : process.env.NODE_ENV !== 'test',
+    // Point weights applied by the reputation middleware. Configurable so
+    // operators can tune sensitivity without a code change.
+    points: {
+      rateLimitHit: parseNumericEnv(
+        'IP_REPUTATION_POINTS_RATE_LIMIT_HIT',
+        process.env.IP_REPUTATION_POINTS_RATE_LIMIT_HIT,
+        5,
+        { min: 0, integer: true },
+      ),
+      error4xx: parseNumericEnv(
+        'IP_REPUTATION_POINTS_ERROR_4XX',
+        process.env.IP_REPUTATION_POINTS_ERROR_4XX,
+        1,
+        { min: 0, integer: true },
+      ),
+      error5xx: parseNumericEnv(
+        'IP_REPUTATION_POINTS_ERROR_5XX',
+        process.env.IP_REPUTATION_POINTS_ERROR_5XX,
+        2,
+        { min: 0, integer: true },
+      ),
+      authFailure: parseNumericEnv(
+        'IP_REPUTATION_POINTS_AUTH_FAILURE',
+        process.env.IP_REPUTATION_POINTS_AUTH_FAILURE,
+        10,
+        { min: 0, integer: true },
+      ),
+      badUserAgent: parseNumericEnv(
+        'IP_REPUTATION_POINTS_BAD_USER_AGENT',
+        process.env.IP_REPUTATION_POINTS_BAD_USER_AGENT,
+        20,
+        { min: 0, integer: true },
+      ),
+    },
+    // Enforced per-minute request budget for IPs in the 'restricted' tier.
+    // Enforced by the reputation middleware against the shared rate-limit
+    // store; health and metrics endpoints are exempt.
+    restrictedRateLimit: {
+      windowMs: parseNumericEnv(
+        'IP_REPUTATION_RESTRICTED_WINDOW_MS',
+        process.env.IP_REPUTATION_RESTRICTED_WINDOW_MS,
+        60000,
+        { min: 1, integer: true },
+      ),
+      max: parseNumericEnv(
+        'IP_REPUTATION_RESTRICTED_MAX',
+        process.env.IP_REPUTATION_RESTRICTED_MAX,
+        5,
+        { min: 1, integer: true },
+      ),
+    },
   },
   authRateLimit: {
     windowMs: parseNumericEnv(
