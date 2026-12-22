@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import {
   getPlayerProfileHistory,
-  getPlayerProfileHistoryVersioned,
+  getPlayerProfileHistoryVersion,
+  getPlayerProfileHistoryVersionPair,
+  countPlayerProfileHistory,
   getPlayerById,
   getPlayerByWallet,
 } from '../db';
@@ -287,15 +289,15 @@ export async function getPlayerHistoryVersion(
     return;
   }
 
-  // Fetch oldest-first so index 0 = version 1
+  // Fetch only the requested version (oldest-first ordering, id tie-break).
   // Use the resolved player_id so wallet-addressed callers get their history.
-  const rows = await getPlayerProfileHistoryVersioned(player.player_id);
-  const row = rows[version - 1];
+  const row = await getPlayerProfileHistoryVersion(player.player_id, version);
 
   if (!row) {
+    const total = await countPlayerProfileHistory(player.player_id);
     res.status(404).json({
       success: false,
-      error: `Version ${version} not found — player has ${rows.length} history entry(s)`,
+      error: `Version ${version} not found — player has ${total} history entry(s)`,
       code: ErrorCode.NOT_FOUND,
     });
     return;

@@ -39,6 +39,17 @@ export const addBookmarkSchema = z
   })
   .strict();
 
+// ?folderId= accepts a positive integer string, or 'none'/'root' for unfiled bookmarks.
+export const listBookmarksQuerySchema = z.object({
+  folderId: z
+    .union([
+      z.literal('none'),
+      z.literal('root'),
+      z.string().regex(/^[1-9]\d*$/, 'folderId must be a positive integer, "none" or "root"'),
+    ])
+    .optional(),
+});
+
 export const createBookmarkFolderSchema = z
   .object({
     name: z
@@ -274,6 +285,14 @@ export async function listBookmarks(
         return;
       }
       folderId = parseInt(value, 10);
+    }
+  }
+
+  if (folderId !== undefined) {
+    const folder = await getBookmarkFolderById(folderId, req.params.wallet as string);
+    if (!folder) {
+      res.status(404).json({ success: false, error: 'Folder not found' });
+      return;
     }
   }
 
