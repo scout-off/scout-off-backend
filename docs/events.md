@@ -128,6 +128,7 @@ Filterable `eventType` values (validated against this exact list):
 - `contact_unlocked`
 - `trial_offer_logged`
 - `fees_withdrawn`
+- `tier_price_updated`
 
 > **Note:** the stream can also carry `player_deactivated`, `player_reactivated`,
 > `trial_offer_accepted`, and `trial_offer_rejected` frames (they pass the
@@ -177,7 +178,8 @@ with `400` **before** the stream opens:
     "subscription_cancelled",
     "contact_unlocked",
     "trial_offer_logged",
-    "fees_withdrawn"
+    "fees_withdrawn",
+    "tier_price_updated"
   ]
 }
 ```
@@ -199,6 +201,26 @@ event: milestone_approved
 data: {"type":"milestone_approved","payload":{"player_id":"player-001","wallet":"GABCDEF...","scout":"G123456..."}}
 
 ```
+
+### `tier_price_updated`
+
+Emitted by the subscription contract whenever the `FEE_MANAGER` role changes a
+tier's price or active flag via `set_tier_price` / `set_tier_active`. Backends
+and indexers use it to invalidate cached tier tables (see
+`GET /api/subscriptions/tiers`).
+
+```
+event: tier_price_updated
+data: {"type":"tier_price_updated","payload":{"tier":2,"price_per_day":"1500000","active":true,"caller":"GFEEMANAGER..."}}
+
+```
+
+| Field           | Type    | Description                                                              |
+| --------------- | ------- | ------------------------------------------------------------------------ |
+| `tier`          | number  | Tier identifier (u32) whose price/active flag changed                    |
+| `price_per_day` | string  | New price in stroops per day (i128 serialized as a decimal string)       |
+| `active`        | boolean | Whether the tier is currently purchasable                                |
+| `caller`        | string  | Address of the `FEE_MANAGER` that submitted the update                   |
 
 Other frames you may see:
 
