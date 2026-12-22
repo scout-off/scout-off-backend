@@ -21,11 +21,33 @@ export const typeDefs = /* GraphQL */ `
     milestones: [Milestone!]!
   }
 
+  """
+  Sort field for the players list. Mirrors REST GET /api/players `sortBy`.
+  """
+  enum PlayerSortBy {
+    relevance
+    tier
+    region
+    created_at
+  }
+
+  """
+  Sort direction for the players list. Mirrors REST GET /api/players `sortOrder`.
+  """
+  enum SortOrder {
+    asc
+    desc
+  }
+
   type PageInfo {
     total: Int!
     page: Int!
     pageSize: Int!
     pages: Int!
+    hasNextPage: Boolean!
+    hasPreviousPage: Boolean!
+    startCursor: String
+    endCursor: String
   }
 
   type PlayerConnection {
@@ -140,14 +162,20 @@ export const typeDefs = /* GraphQL */ `
 
     """
     Paginated player list with optional region/position/minTier filters.
-    Mirrors GET /api/players.
+    Mirrors GET /api/players, including sortBy/sortOrder and Relay-style
+    cursor pagination (first/after). `page`/`pageSize` are deprecated but
+    still supported.
     """
     players(
       region: String
       position: String
       minTier: Int
-      page: Int
-      pageSize: Int
+      sortBy: PlayerSortBy
+      sortOrder: SortOrder
+      first: Int
+      after: String
+      page: Int @deprecated(reason: "Use first/after cursor pagination")
+      pageSize: Int @deprecated(reason: "Use first/after cursor pagination")
     ): PlayerConnection!
 
     """

@@ -102,6 +102,22 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     };
   }
 
+  if (rawType === 'profile_updated') {
+    // Contract emits (Symbol("profile_updated"), player_id) as topics and
+    // (metadata_uri,) as the event value.
+    const onChainPlayerId = nativeText(
+      topics[1] ? scValToNative(topics[1] as never) : undefined,
+    );
+    return {
+      type: 'profile_updated',
+      payload: {
+        player_id: onChainPlayerId,
+        on_chain_player_id: onChainPlayerId,
+        metadata_uri: nativeText(tuple[0]),
+      },
+    };
+  }
+
   if (nativeValue && typeof nativeValue === 'object' && !Array.isArray(nativeValue)) {
     payload = normalizePayload(jsonSafe(nativeValue) as Record<string, unknown>);
   } else if (Array.isArray(nativeValue)) {
