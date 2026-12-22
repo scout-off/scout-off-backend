@@ -49,6 +49,7 @@ import { checkWalletOwnership } from '../middleware/requireOwner';
 import { getTierMeta, tierName } from '../utils/tier';
 import { logger } from '../utils/logger';
 import { queryEvents } from '../db';
+import { enforceScoutExpensiveLimit } from '../middleware/scoutExpensiveRateLimit';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -410,6 +411,12 @@ export async function getScoutRecommendations(
   // implementation instead of an inline copy.
   if (!checkWalletOwnership(req, res)) return;
 
+  // ── Per-wallet expensive-endpoint rate limit ─────────────────────────────
+  // Keyed by the authenticated account (wallet:<account>), never by IP, and
+  // applied before any cache lookup or DB work so that cycling pageSize /
+  // cursor values cannot be used to bypass the budget or defeat the cache.
+  if (!enforceScoutExpensiveLimit(req, res, 'recommendations')) return;
+
   // ── Query param validation ───────────────────────────────────────────────
   const parsed = recQuerySchema.safeParse(req.query);
   if (!parsed.success) {
@@ -426,8 +433,10 @@ export async function getScoutRecommendations(
   try {
     // ── Cache check ────────────────────────────────────────────────────────
     // We cache the full ranked list, not a single page, so pagination works
-    // across cache hits without re-querying the DB.
-    const cacheKey = `recommendations:${wallet}`;
+    // across cache hits without re-querying the DB.  The key is derived from
+    // the authenticated account (not the raw path param) so a wallet can never
+    // read or poison another wallet's cached recommendations.
+    const cacheKey = `recommendations:${req.account ?? wallet}`;
     let cachedResult = await cacheGet<{ ranked: ScoredPlayer[]; prefs: ScoutPreferences }>(
       cacheKey,
     );

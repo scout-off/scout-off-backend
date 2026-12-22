@@ -20,6 +20,18 @@
     },
     "admin_stats": {
       "errorCounter": "admin_stats_errors"
+    },
+    "scout_recommendations": {
+      "errorCounter": "scout_recommendations_errors",
+      "p95Ms": 400,
+      "p99Ms": 800,
+      "maxErrorRate": 0.01
+    },
+    "scout_dashboard": {
+      "errorCounter": "scout_dashboard_errors",
+      "p95Ms": 300,
+      "p99Ms": 600,
+      "maxErrorRate": 0.01
     }
   }
 }

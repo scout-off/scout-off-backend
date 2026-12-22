@@ -26,6 +26,7 @@ import {
 import { logger } from '../utils/logger';
 import { clampPageSize } from '../utils/pagination';
 import { MAX_SAVED_SEARCHES_PER_SCOUT } from '../utils/scoutResourceLimits';
+import { expensiveScoutRateLimit } from '../middleware/rateLimit';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -283,13 +284,30 @@ export async function updateSavedSearchHandler(
  * @response 200 { success: true, data: { players: PlayerRow[], total: number, page: number, pageSize: number } }
  * @response 403 Wallet mismatch or not the scout role
  * @response 404 Saved search not found
+ * @response 429 RATE_LIMITED Per-wallet expensive-endpoint budget exhausted
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
 export async function runSavedSearch(
   req: Request,
   res: Response,
-  _next: NextFunction,
+  next: NextFunction,
 ): Promise<void> {
+  // Per-wallet rate limit for this expensive endpoint (two player queries).
+  // Applied before any DB work so a throttled wallet cannot drive load.
+  await new Promise<void>((resolve, reject) => {
+    expensiveScoutRateLimit(req, res, (err?: unknown) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve();
+    });
+  }).catch(next);
+
+  if (res.headersSent) {
+    return;
+  }
+
   const id = parseInt(req.params.id as string, 10);
   if (isNaN(id)) {
     res.status(400).json({ success: false, error: 'Invalid saved search id' });
