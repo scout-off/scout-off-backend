@@ -1,7 +1,23 @@
 import { Request, Response, NextFunction } from 'express';
+import { z } from 'zod';
 import { EventExportRow, getEventsIterable } from '../db';
 import { adminDateRangeSchema } from './adminController';
 import type { ContractEventType } from '../types';
+
+/**
+ * Export query schema: the shared admin date-range schema plus optional
+ * inclusive ledger bounds, cross-validated so `fromLedger` never exceeds
+ * `toLedger` (mirrors GET /api/admin/events).
+ */
+export const exportQuerySchema = adminDateRangeSchema
+  .extend({
+    fromLedger: z.coerce.number().int().min(0).optional(),
+    toLedger: z.coerce.number().int().min(0).optional(),
+  })
+  .refine(
+    (data) => data.fromLedger === undefined || data.toLedger === undefined || data.fromLedger <= data.toLedger,
+    { message: 'fromLedger must not be greater than toLedger', path: ['fromLedger'] },
+  );
 
 /**
  * Dangerous leading characters that spreadsheet applications (Excel, Google
@@ -95,6 +111,8 @@ export function formatEventCsvRow(row: EventExportRow): string {
  *   startDate  — ISO 8601, inclusive lower bound on the event's indexed time
  *   endDate    — ISO 8601, inclusive upper bound on the event's indexed time
  *   eventType  — filter to a single contract event type
+ *   fromLedger — inclusive lower bound on the event's ledger sequence
+ *   toLedger   — inclusive upper bound on the event's ledger sequence
  *
  * ## Client-disconnect handling
  *
@@ -118,7 +136,7 @@ export async function exportEvents(
   res: Response,
   _next: NextFunction,
 ): Promise<void> {
-  const parsed = adminDateRangeSchema.safeParse(req.query ?? {});
+  const parsed = exportQuerySchema.safeParse(req.query ?? {});
   if (!parsed.success) {
     res.status(400).json({
       success: false,
@@ -127,7 +145,7 @@ export async function exportEvents(
     return;
   }
 
-  const { startDate, endDate, eventType } = parsed.data;
+  const { startDate, endDate, eventType, fromLedger, toLedger } = parsed.data;
   const eventTypeFilter = eventType as ContractEventType | undefined;
 
   res.status(200);
@@ -136,7 +154,13 @@ export async function exportEvents(
 
   res.write('event_type,ledger,timestamp,payload\n');
 
-  const iterable = getEventsIterable({ type: eventTypeFilter, startDate, endDate });
+  const iterable = getEventsIterable({
+    type: eventTypeFilter,
+    startDate,
+    endDate,
+    fromLedger,
+    toLedger,
+  });
 
   // Clean up the SQLite cursor when the client disconnects mid-stream, and
   // record the disconnect so the loop below can notice it even when no

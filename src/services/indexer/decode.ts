@@ -58,6 +58,7 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     tok_iss: 'token_issued',
     tok_buy: 'token_bought',
     fee_upd: 'platform_fee_updated',
+    sub_cancelled: 'subscription_cancelled',
   };
   let type = typeAliases[rawType] ?? rawType;
   const nativeValue = raw.value ? scValToNative(raw.value as never) : undefined;
@@ -133,6 +134,9 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     payload.milestone_id = nativeText(tuple[0]);
     payload.new_level = tuple[1];
     if (topics[1]) payload.validator = nativeText(scValToNative(topics[1] as never));
+  } else if (type === 'subscription_cancelled') {
+    payload.scout = nativeText(topics[1] ? scValToNative(topics[1] as never) : undefined);
+    if (tuple.length >= 1) payload.tier = nativeText(tuple[0]);
   }
 
   const playerTopicIndex =

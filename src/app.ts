@@ -2,6 +2,7 @@ import express, { RequestHandler } from 'express';
 import cors, { CorsOptions } from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
+import vary from 'vary';
 import config, { API_PREFIX, API_V1_PREFIX, API_V2_PREFIX } from './config';
 import authRoutes from './routes/auth';
 import playerRoutes from './routes/player';
@@ -211,12 +212,9 @@ app.use(cors(corsOptions));
 // to requests from a different origin.
 app.use((_req, res, next) => {
   if (!isWildcard) {
-    const vary = res.getHeader('Vary');
-    if (!vary) {
-      res.setHeader('Vary', 'Origin');
-    } else if (!String(vary).includes('Origin')) {
-      res.setHeader('Vary', `${vary}, Origin`);
-    }
+    // vary() appends the token only if it is not already present, matching
+    // tokens exactly (so e.g. "X-Origin-Foo" does not suppress "Origin").
+    vary(res, 'Origin');
   }
   next();
 });
@@ -232,16 +230,17 @@ app.use(
     },
   }),
 );
-// Set Vary: Accept-Encoding header and log compressed response sizes
+// Log compressed response sizes. The compression middleware already appends
+// Accept-Encoding to Vary, so we must not overwrite Vary here — doing so would
+// drop Vary: Origin and break CORS cache safety (#2042).
 app.use((req, res, next) => {
   const originalEnd = res.end;
   res.end = function (chunk?: any, encoding?: any) {
     // Streaming responses (e.g. CSV export) call res.write() before
     // res.end(), which flushes headers immediately — by the time this
-    // wrapped end() runs, headers may already be sent, and setHeader()
-    // throws ERR_HTTP_HEADERS_SENT. Only set Vary while it's still safe to.
+    // wrapped end() runs, headers may already be sent. Only touch headers
+    // while it's still safe to.
     if (!res.headersSent && res.getHeader('content-encoding')) {
-      res.setHeader('Vary', 'Accept-Encoding');
       if (config.logLevel === 'debug') {
         logger.debug(
           `[compression] ${req.method} ${req.path} - encoding: ${res.getHeader('content-encoding')}`,

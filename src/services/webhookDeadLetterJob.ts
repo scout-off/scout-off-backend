@@ -91,7 +91,10 @@ export async function runDeadLetterRetryJob(): Promise<number> {
 
   const eligible = rows.filter(
     (r: WebhookDeadLetter) =>
-      r.status === 'pending' && r.attempts < MAX_AUTO_RETRIES && r.created_at <= cutoff,
+      r.status === 'pending' &&
+      !r.permanent &&
+      r.attempts < MAX_AUTO_RETRIES &&
+      r.created_at <= cutoff,
   );
 
   if (eligible.length === 0) {
@@ -118,7 +121,10 @@ export async function runDeadLetterRetryJob(): Promise<number> {
   const refreshedRows = listWebhookDeadLetters(200, 0);
   const refreshedEligible = refreshedRows.filter(
     (r: WebhookDeadLetter) =>
-      r.status === 'pending' && r.attempts < MAX_AUTO_RETRIES && r.created_at <= cutoff,
+      r.status === 'pending' &&
+      !r.permanent &&
+      r.attempts < MAX_AUTO_RETRIES &&
+      r.created_at <= cutoff,
   );
 
   // ── Process each eligible row with atomic claim ──────────────────────────────
@@ -161,13 +167,15 @@ export async function runDeadLetterRetryJob(): Promise<number> {
     } catch (err) {
       const failureReason = err instanceof Error ? err.message : String(err);
       const newAttempts = claimed.attempts + 1;
-      updateWebhookDeadLetterAttempt(claimed.id, newAttempts, failureReason);
-      // Release the claim so a future sweep can retry.
+      const isPermanent = isPermanentWebhookFailure(err);
+      updateWebhookDeadLetterAttempt(claimed.id, newAttempts, failureReason, isPermanent);
+      // Release the claim so a future sweep can retry (permanent rows are
+      // filtered out of future sweeps, so releasing is harmless).
       releaseWebhookDeadLetterClaim(claimed.id);
 
       logger.warn(
         `[webhooks] dead-letter auto-retry failed — id=${claimed.id} url=${claimed.url} ` +
-          `attempts=${newAttempts} reason=${failureReason} delivery_id=${claimed.delivery_id}`,
+          `attempts=${newAttempts} permanent=${isPermanent} reason=${failureReason} delivery_id=${claimed.delivery_id}`,
       );
     }
   }

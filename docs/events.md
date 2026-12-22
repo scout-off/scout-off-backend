@@ -3,8 +3,8 @@
 The backend pushes newly indexed contract events to authenticated clients over a
 long-lived **Server-Sent Events** connection at `GET /api/events/stream`. This is
 how frontends and integrations learn about `player_registered`,
-`milestone_approved`, `scout_subscribed`, and the other platform events in
-real time without polling.
+`milestone_approved`, `scout_subscribed`, `subscription_cancelled`, and the
+other platform events in real time without polling.
 
 The stream is backed by `EventBroadcaster` in `src/services/eventBroadcaster.ts`
 and the route handler in `src/routes/events.ts`.
@@ -124,6 +124,7 @@ Filterable `eventType` values (validated against this exact list):
 - `milestone_submitted`
 - `milestone_approved`
 - `scout_subscribed`
+- `subscription_cancelled`
 - `contact_unlocked`
 - `trial_offer_logged`
 - `fees_withdrawn`
@@ -133,6 +134,30 @@ Filterable `eventType` values (validated against this exact list):
 > relevance filter), but those types are **not** currently accepted as
 > `eventType` filter values — requesting one returns `400` with the list of
 > valid types in `validEventTypes`.
+
+### `subscription_cancelled`
+
+Emitted by `cancel_subscription` in `contracts/subscription/src/lib.rs` with the
+on-chain topic `("sub_cancelled", scout)` and data `(tier,)`. The indexer
+normalises it to the canonical event type `subscription_cancelled`; the legacy
+alias `sub_cancelled` is accepted by the decoder's `typeAliases` and is
+reported as `subscription_cancelled` in SSE frames, webhook deliveries and the
+event catalogue.
+
+Decoded payload:
+
+```json
+{
+  "scout": "GABCDEF...",
+  "tier": 2
+}
+```
+
+Applying the event sets the scout's latest subscription `expires_at` to the
+event's ledger close time, marks the subscription `cancelled` (recording
+`cancelled_at`), and invalidates any cached subscription status, so
+`GET /api/scouts/:wallet/subscription` immediately reports `active: false`
+instead of waiting for the original expiry.
 
 ### Invalid `eventType`
 
@@ -149,6 +174,7 @@ with `400` **before** the stream opens:
     "milestone_submitted",
     "milestone_approved",
     "scout_subscribed",
+    "subscription_cancelled",
     "contact_unlocked",
     "trial_offer_logged",
     "fees_withdrawn"
@@ -215,6 +241,7 @@ query parameters**. The rules (from `isEventRelevantToWallet` in
 | ---------------------- | ----------------------------------------------------------------------------------- |
 | `milestone_approved`   | `payload.player_id`, `payload.wallet`, or `payload.scout` matches                   |
 | `scout_subscribed`     | `payload.scout` or `payload.wallet` matches                                         |
+| `subscription_cancelled` | `payload.scout` or `payload.wallet` matches (delivered to the scout's wallet only) |
 | `contact_unlocked`     | `payload.scout` or `payload.wallet` matches                                         |
 | `trial_offer_logged`   | `payload.scout` matches (scout) or `payload.player_id` matches (player)             |
 | `trial_offer_accepted` | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
@@ -225,9 +252,36 @@ query parameters**. The rules (from `isEventRelevantToWallet` in
 | `player_deactivated`   | `payload.player_id`, `payload.wallet`, or `payload.scout_wallet` matches            |
 | `player_reactivated`   | `payload.player_id` or `payload.wallet` matches                                     |
 
-In practice most clients only need `milestone_approved`, `scout_subscribed`, and
-`contact_unlocked`, but all event types are handled so the stream is
-self-documenting and future-proof.
+In practice most clients only need `milestone_approved`, `scout_subscribed`,
+`subscription_cancelled`, and `contact_unlocked`, but all event types are
+handled so the stream is self-documenting and future-proof.
+
+## Webhook catalogue
+
+Webhook subscribers receive the same canonical event types as the SSE stream.
+`subscription_cancelled` is included in the webhook event enum, so subscribers
+can register for it directly; deliveries carry the decoded payload
+(`{ "scout": "...", "tier": <n> }`) and the ledger close time used to expire the
+subscription.
+
+## Replaying parked `sub_cancelled` events
+
+Before `sub_cancelled` was recognised, the indexer parked those rows as
+`unknown_type` in the unprocessed-events table, so cancellations were never
+applied and the affected subscriptions kept showing as active. After deploying
+the decoder change, replay each parked row:
+
+```text
+POST /api/admin/indexer/unprocessed/:id/retry
+Authorization: Bearer <admin JWT>
+```
+
+The retry re-runs the decoder (the `sub_cancelled` alias resolves to
+`subscription_cancelled`), applies the cancellation to the subscription
+projection, invalidates the cached status, and dispatches the event to SSE and
+webhook subscribers. A successful retry returns `200`; the row is removed from
+the unprocessed queue. Rows that fail validation (e.g. malformed XDR) remain
+parked and can be inspected via the unprocessed-events listing.
 
 ### How filters interact with relevance
 

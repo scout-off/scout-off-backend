@@ -231,6 +231,7 @@ export const CONTRACT_EVENT_TYPES = [
   'milestone_approved',
   'milestone_rejected',
   'scout_subscribed',
+  'subscription_cancelled',
   'contact_unlocked',
   'connection_created',
   'trial_offer_logged',

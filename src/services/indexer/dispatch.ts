@@ -51,6 +51,7 @@ export interface WebhookEvent {
  *   - milestone_submitted    (after insertPendingMilestone succeeds)
  *   - milestone_approved     (after updatePlayerProgress succeeds)
  *   - scout_subscribed       (after insertSubscription)
+ *   - subscription_cancelled (after cancelSubscription)
  *   - contact_unlocked       (after insertContactUnlock)
  *   - trial_offer_logged     (after insertTrialOffer)
  *   - fees_withdrawn         (via admin webhook, not indexer)
@@ -120,6 +121,24 @@ export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
           timestamp: new Date().toISOString(),
         },
       });
+      break;
+    case 'subscription_cancelled':
+    case 'sub_cancelled':
+      // Cancellation is private to the scout whose subscription was cancelled:
+      // deliver to that wallet's SSE channel only.
+      broadcaster.broadcast(
+        {
+          type: 'subscription_cancelled',
+          payload: {
+            scout: payload.scout,
+            tier: payload.tier,
+            cancelled_at: event.ledgerCloseTime ?? new Date().toISOString(),
+            tx_hash: txHash,
+            timestamp: new Date().toISOString(),
+          },
+        },
+        { wallet: payload.scout as string | undefined },
+      );
       break;
     case 'contact_unlocked':
       broadcaster.broadcast({

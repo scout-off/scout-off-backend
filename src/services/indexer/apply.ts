@@ -162,6 +162,113 @@ export const __indexerHooks = {
   afterInsert: (_eventId: string) => {},
 };
 
+// ─── Subscription cancellation (#2041) ───────────────────────────────────────
+
+/**
+ * Apply a `subscription_cancelled` event: mark the scout's latest subscription
+ * as cancelled and clamp its `expires_at` to the event's ledger close time so
+ * the subscription endpoint / dashboard / trial gating stop reporting it as
+ * active.
+ *
+ * Returns true when a subscription row was updated.
+ */
+async function applySubscriptionCancelled(params: {
+  scout: string;
+  tier?: string | number;
+  ledgerClosedAt?: string | number | Date;
+  ledger: number;
+}): Promise<boolean> {
+  const { scout, ledgerClosedAt, ledger } = params;
+  if (!scout) return false;
+
+  const cancelledAtMs =
+    ledgerClosedAt !== undefined && ledgerClosedAt !== null
+      ? new Date(ledgerClosedAt).getTime()
+      : Date.now();
+  const cancelledAt = Number.isFinite(cancelledAtMs) ? cancelledAtMs : Date.now();
+
+  const db = getDb();
+
+  // Locate the scout's latest subscription. The subscriptions table is keyed by
+  // wallet (scout address); pick the most recent row so a cancellation only
+  // affects the currently-active subscription.
+  let row: { id?: number | string; expires_at?: number | null } | undefined;
+  try {
+    row = db
+      .prepare(
+        `SELECT id, expires_at FROM subscriptions
+         WHERE wallet = ?
+         ORDER BY (expires_at IS NULL), expires_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .get(scout) as { id?: number | string; expires_at?: number | null } | undefined;
+  } catch (err) {
+    logger.warn({ err, scout }, '[indexer] failed to look up subscription for cancellation');
+    return false;
+  }
+
+  if (!row) {
+    logger.warn(
+      { scout, ledger },
+      '[indexer] subscription_cancelled for scout with no subscription row',
+    );
+    return false;
+  }
+
+  // Prefer the dedicated `cancelled_at` column when present; fall back to a
+  // `status` column, then to clamping `expires_at` alone.
+  const columns = new Set<string>();
+  try {
+    const info = db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
+    for (const c of info) columns.add(c.name);
+  } catch {
+    // Non-SQLite drivers: attempt the update optimistically below.
+  }
+
+  const sets: string[] = ['expires_at = ?'];
+  const values: unknown[] = [cancelledAt];
+  if (columns.size === 0 || columns.has('cancelled_at')) {
+    sets.push('cancelled_at = ?');
+    values.push(cancelledAt);
+  }
+  if (columns.size === 0 || columns.has('status')) {
+    sets.push("status = 'cancelled'");
+  }
+
+  try {
+    db.prepare(`UPDATE subscriptions SET ${sets.join(', ')} WHERE id = ?`).run(
+      ...values,
+      row.id,
+    );
+  } catch (err) {
+    // Retry with the minimal update (expires_at only) if the richer columns are
+    // not present on this schema.
+    try {
+      db.prepare('UPDATE subscriptions SET expires_at = ? WHERE id = ?').run(cancelledAt, row.id);
+    } catch (err2) {
+      logger.error(
+        { err: err2, scout, ledger },
+        '[indexer] failed to apply subscription_cancelled',
+      );
+      return false;
+    }
+  }
+
+  // Invalidate any cached subscription status for this scout.
+  try {
+    const cache = getCache();
+    if (typeof cache.invalidateSubscriptionCache === 'function') {
+      cache.invalidateSubscriptionCache(scout);
+    } else if (typeof cache.invalidateScoutCache === 'function') {
+      cache.invalidateScoutCache(scout);
+    }
+  } catch (err) {
+    logger.warn({ err, scout }, '[indexer] failed to invalidate subscription cache');
+  }
+
+  return true;
+}
+
 // ─── Indexer ──────────────────────────────────────────────────────────────────
 
 export async function indexEvents(): Promise<void> {
@@ -320,7 +427,7 @@ export async function indexEvents(): Promise<void> {
           event.eventIndex,
         );
         const createdAt = raw.ledgerClosedAt ? new Date(raw.ledgerClosedAt).getTime() : Date.now();
-        const ledgerHash = raw.ledgerHash ?? raw.pagingToken ?? raw.txHash;
+        const ledgerHash = raw.ledgerHash ?? raw.pagingToken ?? event.txHash;
 
         __indexerHooks.beforeInsert(eventId);
         const insertResult = insert.run(
@@ -424,6 +531,22 @@ export async function indexEvents(): Promise<void> {
                 cache.invalidatePlayerCache(playerId);
               }
               webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
+            } else if (type === 'subscription_cancelled') {
+              const scout = (payload.scout ?? payload.wallet) as string | undefined;
+              if (scout) {
+                await applySubscriptionCancelled({
+                  scout: String(scout),
+                  tier: payload.tier as string | number | undefined,
+                  ledgerClosedAt: raw.ledgerClosedAt,
+                  ledger: event.ledger,
+                });
+              } else {
+                logger.warn(
+                  { tx_hash: event.txHash, ledger: event.ledger },
+                  '[indexer] subscription_cancelled event missing scout address',
+                );
+              }
+              webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
             }
           },
           span,
@@ -517,7 +640,8 @@ export async function indexEvents(): Promise<void> {
         persistLastIndexedLedger(latest.ledger + 1);
       }
 
-      // 4. Dispatch webhooks for indexed events (milestone_submitted, milestone_approved)
+      // 4. Dispatch webhooks for indexed events (milestone_submitted, milestone_approved,
+      //    subscription_cancelled)
       await dispatchIndexerWebhooks(webhookEvents, span);
 
       setIndexerLedgerLag(Math.max(0, response.latestLedger - latest.ledger));
@@ -644,6 +768,21 @@ export async function replayUnprocessedEvent(
       });
       await updatePlayerProgress(playerId, tierForApprovedMilestones(approvedMilestoneCount));
       getCache().invalidatePlayerCache(playerId);
+    }
+  } else if (type === 'subscription_cancelled') {
+    const scout = (payload.scout ?? payload.wallet) as string | undefined;
+    if (scout) {
+      await applySubscriptionCancelled({
+        scout: String(scout),
+        tier: payload.tier as string | number | undefined,
+        ledgerClosedAt: (rebuilt as { ledgerClosedAt?: string | number }).ledgerClosedAt,
+        ledger: row.ledger ?? 0,
+      });
+    } else {
+      logger.warn(
+        { id, tx_hash: row.tx_hash },
+        '[indexer] replayed subscription_cancelled event missing scout address',
+      );
     }
   }
 

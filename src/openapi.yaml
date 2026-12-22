@@ -538,12 +538,73 @@ paths:
       operationId: getAllEvents
       description: |-
         Returns all indexed Soroban contract events in insertion order.
-        Query params: startDate, endDate (ISO 8601), eventType, fromLedger, toLedger, page, pageSize
+        Query params: startDate, endDate (ISO 8601), eventType, fromLedger, toLedger, page, pageSize.
+        `fromLedger` and `toLedger` are inclusive ledger bounds; when both are supplied,
+        `fromLedger` must not be greater than `toLedger` (400 otherwise).
+        Each row includes `contractAddress` (from `events.contract_id`), `source` (the
+        contract name resolved from config: register/progress/connection/subscription/player_token),
+        `ledger` and `txHash`.
+      parameters:
+        - name: startDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Inclusive lower bound on event creation time (ISO 8601)
+        - name: endDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Inclusive upper bound on event creation time (ISO 8601)
+        - name: eventType
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Filter by event type
+        - name: fromLedger
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: Inclusive lower bound on the event ledger sequence
+        - name: toLedger
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: >-
+            Inclusive upper bound on the event ledger sequence. Must not be less than
+            `fromLedger` when both are supplied.
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+          description: 1-based page number (offset pagination)
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+          description: Page size, 1-100
       responses:
         '200':
-          description: '{ success: true, data: AdminEvent[] }'
+          description: >-
+            { success: true, data: AdminEvent[] } — each row includes contractAddress, source,
+            ledger and txHash
         '400':
-          description: '{ success: false, error: string } - Invalid date range'
+          description: >-
+            { success: false, error: string } - Invalid date range, invalid ledger bounds, or
+            fromLedger greater than toLedger
       security:
         - bearerAuth: []
       x-required-role:
@@ -565,15 +626,55 @@ paths:
 
 
         Query params (same semantics as GET /api/admin/events): startDate, endDate (ISO 8601),
-        eventType
+        eventType, fromLedger, toLedger. `fromLedger` and `toLedger` are inclusive ledger
+        bounds and are cross-validated (`fromLedger` must not be greater than `toLedger`).
 
 
         Timeout: 120 s (overrides the 30 s default — large exports can take up to 60 s).
+      parameters:
+        - name: startDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Inclusive lower bound on event creation time (ISO 8601)
+        - name: endDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Inclusive upper bound on event creation time (ISO 8601)
+        - name: eventType
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Filter by event type
+        - name: fromLedger
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: Inclusive lower bound on the event ledger sequence
+        - name: toLedger
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: >-
+            Inclusive upper bound on the event ledger sequence. Must not be less than
+            `fromLedger` when both are supplied.
       responses:
         '200':
           description: 'CSV file with columns: event_type, ledger, timestamp, payload'
         '400':
-          description: '{ success: false, error: string } - Invalid date range'
+          description: >-
+            { success: false, error: string } - Invalid date range, invalid ledger bounds, or
+            fromLedger greater than toLedger
         '401':
           description: '{ success: false, error: string } - Missing token'
         '403':
