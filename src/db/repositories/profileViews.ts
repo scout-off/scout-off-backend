@@ -85,3 +85,23 @@ export async function getContactUnlockCount(playerId: string): Promise<number> {
   );
   return Number(row?.count ?? 0);
 }
+
+/**
+ * Get the timestamp of the most recent analytics activity for a player.
+ * Returns the maximum of the latest profile view (`profile_views.viewed_at`)
+ * and the latest contact unlock (`contact_unlocks.unlocked_at`), or null when
+ * the player has neither views nor unlocks.
+ * Used to populate `generatedAt` in the player analytics response.
+ */
+export async function getLastAnalyticsActivityAt(playerId: string): Promise<number | null> {
+  const sql = `SELECT MAX(ts) as last_activity FROM (
+    SELECT MAX(viewed_at) AS ts FROM profile_views WHERE player_id = ?
+    UNION ALL
+    SELECT MAX(unlocked_at) AS ts FROM contact_unlocks WHERE player_id = ?
+  ) AS activity`;
+  const row = await timedQueryAsync(sql, () =>
+    getDriver().get<{ last_activity: number | string | null }>(sql, [playerId, playerId]),
+  );
+  const value = row?.last_activity;
+  return value === null || value === undefined ? null : Number(value);
+}
