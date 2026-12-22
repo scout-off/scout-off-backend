@@ -5242,6 +5242,92 @@
         "x-owner-only": true
       }
     },
+    "/scouts/{wallet}/bookmarks": {
+      "post": {
+        "tags": [
+          "scouts"
+        ],
+        "summary": "Bookmark a player for the authenticated scout.",
+        "operationId": "addBookmark",
+        "description": "Bookmark a player for the authenticated scout.\n\nRequest bodies are validated strictly: `playerId` must be a valid player\nidentifier, `folderId` a positive integer or null, and `note` a trimmed\nstring of at most the configured maximum length (default 500).\n\nDeactivated players cannot be bookmarked and return `404`.\n\nA new bookmark returns `201` with the stored row. Re-posting the same\n`playerId` returns `200` with the existing stored row (`folder_id`, `note`,\n`created_at` read back from the database) rather than a freshly computed\ntimestamp. If the re-post supplies a different `folderId` or `note` than\nthe stored row, the request is rejected with `409` instead of being\nsilently ignored.",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Scout's Stellar public key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "{ playerId: string, folderId?: integer|null, note?: string }",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "playerId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "folderId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "nullable": true
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "playerId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "{ success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } - New bookmark created"
+          },
+          "200": {
+            "description": "{ success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } - Bookmark already existed; returns the stored row"
+          },
+          "400": {
+            "description": "{ success: false, error: string, code: 'VALIDATION_ERROR' } - Invalid request body"
+          },
+          "403": {
+            "description": "{ success: false, error: string } - Wallet mismatch or not the scout role"
+          },
+          "404": {
+            "description": "{ success: false, error: string } - Player not found or deactivated"
+          },
+          "409": {
+            "description": "{ success: false, error: string } - Bookmark already exists with a different folderId or note"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": [
+              "write:bookmarks"
+            ]
+          }
+        ],
+        "x-required-role": [
+          "scout"
+        ],
+        "x-api-key-scope": "write:bookmarks",
+        "x-owner-only": true
+      }
+    },
     "/scouts/{wallet}/notes": {
       "get": {
         "tags": [
@@ -6141,7 +6227,7 @@
         ],
         "summary": "Execute a saved search and return matching players (paginated).",
         "operationId": "runSavedSearch",
-        "description": "Execute a saved search and return matching players (paginated).\nReturns 404 when the saved search does not exist for this scout.",
+        "description": "Execute a saved search and return matching players (paginated).\nReturns 404 when the saved search does not exist for this scout.\n\nResults are identical to `GET /players` with the same filters: position\naliases are normalized, `sortBy`/`sortOrder`/`page`/`pageSize`/`cursor`\nbehave the same way, and each item uses the serialized `PlayerSummary`\nshape. Legacy saved searches whose stored filter JSON is corrupt return\n`422` instead of `500`.",
         "parameters": [
           {
             "name": "wallet",
@@ -6166,7 +6252,8 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 1
             },
             "description": "Default 1"
           },
@@ -6175,20 +6262,59 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
             },
             "description": "Default 20, max 100"
+          },
+          {
+            "name": "sortBy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Same sort fields as GET /players"
+          },
+          {
+            "name": "sortOrder",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            },
+            "description": "Same sort order as GET /players"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque cursor for the next page of results, as returned by GET /players"
           }
         ],
         "responses": {
           "200": {
-            "description": "{ success: true, data: { players: PlayerRow[], total, page, pageSize } }"
+            "description": "{ success: true, data: PlayerSummary[], total, page, pageSize, pages, nextCursor } — same envelope as GET /players"
+          },
+          "400": {
+            "description": "{ success: false, error: string, code: 'VALIDATION_ERROR' } - Invalid query parameters"
           },
           "403": {
             "description": "{ success: false, error: string } - Wallet mismatch or not the scout role"
           },
           "404": {
             "description": "{ success: false, error: string } - Saved search not found"
+          },
+          "422": {
+            "description": "{ success: false, error: string } - Stored filter JSON for this saved search is corrupt"
           }
         },
         "security": [

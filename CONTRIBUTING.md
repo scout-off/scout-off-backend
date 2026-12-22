@@ -679,6 +679,51 @@ When Dependabot opens a Cargo PR, verify:
 - ✅ Avoid deprecated packages in `npm audit`
 - ❌ Do NOT use `npm install --force` or `--legacy-peer-deps` without justification
 
+### GitHub Actions Pinning Policy
+
+Every `uses:` reference in `.github/workflows/` **must** be pinned to a full
+40-character commit SHA, with a version comment so Dependabot can keep it up
+to date:
+
+```yaml
+# ✅ Correct — immutable SHA plus a version comment
+- uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+# ❌ Wrong — mutable tag, can be force-moved by the action owner
+- uses: actions/checkout@v4
+```
+
+This applies to **all** actions, including first-party ones and
+`dtolnay/rust-toolchain` (the toolchain version is already passed via `with:`,
+so the action itself is pinned like any other). Local actions
+(`uses: ./.github/actions/...`) are exempt.
+
+**Why:** the deploy workflows (`deploy-staging.yml`, `deploy-mainnet.yml`) pass
+SSH keys and other secrets to third-party actions. A compromised or force-moved
+tag would execute attacker code with those secrets.
+
+**Verifying a SHA** before you add or bump it:
+
+```bash
+git ls-remote https://github.com/<owner>/<action> refs/tags/<tag>
+```
+
+The output must match the SHA you are pinning. For annotated tags, use the
+`^{}` entry (the peeled commit) rather than the tag object SHA.
+
+**CI enforcement:** a check in CI fails the build if any workflow introduces a
+non-SHA `uses:` reference. Run it locally before opening a PR:
+
+```bash
+npm run check:actions-pinned
+```
+
+**Keeping pins fresh:** Dependabot's `github-actions` ecosystem entry in
+`.github/dependabot.yml` updates SHA-pinned references (it reads the version
+comment to know which release the SHA corresponds to) and groups the updates
+into a single PR to limit noise. Do not hand-edit SHAs to a newer version
+without also updating the `# vX.Y.Z` comment.
+
 ### Reviewing Deprecated Dependencies
 
 When you encounter a deprecated package or see warnings during audit:

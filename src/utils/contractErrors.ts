@@ -124,6 +124,16 @@ export const CONTRACT_ERRORS: Readonly<Record<number, ContractErrorMapping>> = {
     status: 409,
     message: 'Connection is already closed',
   },
+  23: {
+    errorCode: ErrorCode.VALIDATION_ERROR,
+    status: 400,
+    message: 'Subscription tier is not supported',
+  },
+  24: {
+    errorCode: ErrorCode.VALIDATION_ERROR,
+    status: 400,
+    message: 'Subscription duration is out of range',
+  },
 };
 
 /** Backwards-compatible numeric → ErrorCode view of the table above. */

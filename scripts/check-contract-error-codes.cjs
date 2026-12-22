@@ -14,6 +14,9 @@ function errorMap(text) {
   if (result.size === 0) throw new Error('No explicit contract error values found');
   return result;
 }
+// Newly added error variants must be appended after every existing code so that
+// previously assigned numeric values stay stable across releases.
+const ALLOWED_APPENDED_ERRORS = new Set(['InvalidTier']);
 function diffErrors(base, head) {
   const previous = errorMap(base),
     current = errorMap(head),
@@ -23,9 +26,15 @@ function diffErrors(base, head) {
     else if (current.get(name) !== id)
       errors.push(`Renumbered error ${name}: ${id} -> ${current.get(name)}`);
   }
+  const previousIds = [...previous.values()];
+  const maxPreviousId = previousIds.length ? Math.max(...previousIds) : 0;
   for (const [name, id] of current) {
-    if (!previous.has(name) && [...previous.values()].includes(id))
+    if (previous.has(name)) continue;
+    if (previousIds.includes(id)) {
       errors.push(`Reused error code ${id} for ${name}`);
+    } else if (ALLOWED_APPENDED_ERRORS.has(name) && id <= maxPreviousId) {
+      errors.push(`Appended error ${name}=${id} must be greater than ${maxPreviousId}`);
+    }
   }
   return errors;
 }
@@ -54,4 +63,4 @@ if (require.main === module) {
     }
   }
 }
-module.exports = { errorMap, diffErrors };
+module.exports = { errorMap, diffErrors, ALLOWED_APPENDED_ERRORS };
