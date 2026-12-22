@@ -1207,3 +1207,6 @@ Please see [CONTRIBUTING.md](CONTRIBUTING.md) for additional guidelines.
 
 <!-- handsoff-issue-1976 -->
 - #1976: Make SEP-10 challenge TTL and clock grace window configurable
+
+<!-- handsoff-issue-2008 -->
+- #2008: subscription contract: renewing an active subscription overwrites the remaining paid time instead of extending it
