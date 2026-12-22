@@ -185,6 +185,8 @@ declare global {
       apiKeyId?: number;
       /** Expiry timestamp (Unix seconds) of the API key used for this request, if any. */
       apiKeyExpiresAt?: number;
+      /** Sanitized route params produced by the validateParams middleware. */
+      validatedParams?: Record<string, unknown>;
     }
   }
 }

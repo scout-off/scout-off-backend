@@ -39,6 +39,32 @@ export function isAdminPath(path: string): boolean {
   return path === '/admin' || path.startsWith('/admin/');
 }
 
+interface OpenApiOperation {
+  tags?: unknown;
+}
+
+interface OpenApiTag {
+  name?: unknown;
+}
+
+interface OpenApiSpecShape {
+  paths?: Record<string, unknown>;
+  components?: Record<string, Record<string, unknown>>;
+  tags?: unknown;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isOpenApiOperation(value: unknown): value is OpenApiOperation {
+  return isRecord(value);
+}
+
+function isOpenApiTag(value: unknown): value is OpenApiTag {
+  return isRecord(value);
+}
+
 /**
  * Optional middleware to filter the OpenAPI spec and remove /admin/* paths
  * when serving publicly. Applied before the spec is returned.
@@ -54,11 +80,11 @@ export function filterAdminPathsFromSpec(spec: Record<string, unknown>): Record<
   }
 
   // Deep clone to avoid mutating the cached spec
-  const filtered = JSON.parse(JSON.stringify(spec));
+  const filtered: OpenApiSpecShape = JSON.parse(JSON.stringify(spec));
 
   // Remove /admin and /admin/* paths only. A bare startsWith('/admin') would
   // also match unrelated prefixes such as /administrators.
-  const paths = filtered.paths as Record<string, unknown>;
+  const paths = filtered.paths;
   if (paths) {
     for (const path of Object.keys(paths)) {
       if (isAdminPath(path)) {
@@ -85,7 +111,7 @@ export function filterAdminPathsFromSpec(spec: Record<string, unknown>): Record<
   }
   walk(filtered.paths);
   // expand refs recursively through components
-  const components = filtered.components as Record<string, Record<string, unknown>> | undefined;
+  const components = filtered.components;
   if (components) {
     let changed = true;
     while (changed) {
@@ -120,15 +146,19 @@ export function filterAdminPathsFromSpec(spec: Record<string, unknown>): Record<
     for (const p of Object.values(paths)) {
       if (p && typeof p === 'object') {
         for (const op of Object.values(p as Record<string, unknown>)) {
-          if (op && typeof op === 'object' && Array.isArray((op as any).tags)) {
-            (op as any).tags.forEach((t: string) => usedTags.add(t));
+          if (isOpenApiOperation(op) && Array.isArray(op.tags)) {
+            op.tags.forEach((t: unknown) => {
+              if (typeof t === 'string') usedTags.add(t);
+            });
           }
         }
       }
     }
   }
   if (Array.isArray(filtered.tags)) {
-    filtered.tags = (filtered.tags as any[]).filter((t: any) => usedTags.has(t.name));
+    filtered.tags = filtered.tags.filter(
+      (t: unknown) => isOpenApiTag(t) && typeof t.name === 'string' && usedTags.has(t.name),
+    );
   }
 
   return filtered;

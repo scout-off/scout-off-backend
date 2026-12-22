@@ -8,8 +8,8 @@ import { initDb, closeDb, fetchLastIndexedLedger, persistLastIndexedLedger } fro
 import { stellarHealth, stellarBreaker } from './services/stellar';
 import { checkHealth, retryPendingPins, reconcilePendingPins, ipfsBreaker } from './services/ipfs';
 import { indexEvents } from './services/indexer';
-import { initBlocklist } from './services/tokenBlocklist';
-import { startDecayTimer } from './services/ipReputation';
+import { initBlocklist, stopBlocklist } from './services/tokenBlocklist';
+import { startDecayTimer, stopDecayTimer } from './services/ipReputation';
 import {
   initCacheInvalidationSubscriber,
   closeCacheInvalidationSubscriber,
@@ -282,6 +282,8 @@ async function startServer() {
         clearInterval(auditVerifyInterval);
         void stopRetentionJob();
         stopFieldReencryptionJob();
+        stopBlocklist();
+        stopDecayTimer();
       },
       getInFlightJobs: () => inFlightJobs,
       drainSse: drainAllSessions,
