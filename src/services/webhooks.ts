@@ -11,6 +11,7 @@ import {
   recordWebhookDelivery,
   incrementWebhookDeadLettersTotal,
   incrementWebhookCircuitOpenTotal,
+  incrementWebhookRetryAfterClampedTotal,
 } from '../middleware/metrics';
 import { context, propagation, trace, SpanStatusCode } from '@opentelemetry/api';
 import config from '../config';
@@ -202,17 +203,39 @@ export function signWebhookPayload(rawBody: string, secret: string, timestamp: s
   return `sha256=${computeHmac(rawBody, secret, timestamp)}`;
 }
 
-function parseRetryAfter(response: Awaited<ReturnType<typeof fetch>>): number | null {
+/**
+ * Thrown when a receiver asks us (via `Retry-After`) to wait longer than the
+ * configured in-process cap. The delivery must not sleep in memory; the caller
+ * dead-letters it with `notBefore` so the DLQ job retries it later (#2040).
+ */
+export class RetryAfterExceedsCapError extends Error {
+  readonly retryAfterMs: number;
+  readonly notBefore: number;
+
+  constructor(retryAfterMs: number, notBefore: number) {
+    super(`Retry-After of ${retryAfterMs}ms exceeds the in-process retry cap`);
+    this.name = 'RetryAfterExceedsCapError';
+    this.retryAfterMs = retryAfterMs;
+    this.notBefore = notBefore;
+  }
+}
+
+/**
+ * Parses the `Retry-After` header (delta-seconds or HTTP-date) into a delay in
+ * milliseconds. Returns `null` when the header is absent or unparseable.
+ * The raw value is not clamped here — callers decide how to bound it.
+ */
+export function parseRetryAfter(response: Awaited<ReturnType<typeof fetch>>): number | null {
   const retryAfter = response.headers.get('retry-after');
   if (retryAfter === null) return null;
 
   const value = retryAfter.trim();
   if (/^\d+$/.test(value)) {
-    return Math.min(Number(value) * 1000, 2_147_483_647);
+    return Number(value) * 1000;
   }
 
   const retryAt = Date.parse(value);
-  return Number.isNaN(retryAt) ? null : Math.min(Math.max(0, retryAt - Date.now()), 2_147_483_647);
+  return Number.isNaN(retryAt) ? null : Math.max(0, retryAt - Date.now());
 }
 
 /**
@@ -318,9 +341,19 @@ export async function postWebhookWithRetry(
         clearTimeout(timer);
       }
 
-      if (attempt < retries) {
+      if (retryAfterMs !== null) {
+        // Never sleep in-process longer than the configured cap (#2040).
+        if (retryAfterMs > maxDelayMs) {
+          incrementWebhookRetryAfterClampedTotal();
+          throw new RetryAfterExceedsCapError(retryAfterMs, Date.now() + retryAfterMs);
+        }
+        if (attempt < retries) {
+          await sleep(retryAfterMs);
+          continue;
+        }
+      } else if (attempt < retries) {
         const backoffCapMs = Math.min(baseDelayMs * 2 ** (attempt - 1), maxDelayMs);
-        const delayMs = retryAfterMs ?? Math.floor(Math.random() * (backoffCapMs + 1));
+        const delayMs = Math.floor(Math.random() * (backoffCapMs + 1));
         await sleep(delayMs);
       }
     }
@@ -466,13 +499,16 @@ async function deliverToSubscription(
     const statusCode = permanent ? err.status : null;
     const responseClass: WebhookFailureClass | null = permanent ? 'permanent' : 'transient';
     const attempts = circuitOpen ? 0 : permanent ? 1 : RETRY_OPTIONS.retries;
+    // Receiver asked for a wait longer than the in-process cap: persist the
+    // requested time so the DLQ job retries later instead of sleeping (#2040).
+    const retryAfterExceeded = err instanceof RetryAfterExceedsCapError;
     const failureReason = circuitOpen
       ? CIRCUIT_OPEN_REASON
       : err instanceof Error
         ? err.message
         : String(err);
     if (circuitOpen) incrementWebhookCircuitOpenTotal();
-    else await recordDeliveryFailure(subscription);
+    else if (!retryAfterExceeded) await recordDeliveryFailure(subscription);
     if (permanent && statusCode === 410) {
       // 410 Gone: the receiver is telling us to stop sending — suspend the
       // subscription via the existing health mechanism and audit it (#2039).
@@ -502,6 +538,7 @@ async function deliverToSubscription(
       failureReason,
       attempts,
       permanent,
+      ...(retryAfterExceeded ? { notBefore: err.notBefore } : {}),
     });
     incrementWebhookDeadLettersTotal(permanent ? 'permanent' : 'transient');
     recordWebhookDelivery('dead_letter');

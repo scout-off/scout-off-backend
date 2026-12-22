@@ -426,11 +426,13 @@ export function getStuckPendingPinsCount(): number {
 export interface WebhookCounters {
   deadLettersTotal: number;
   retrySuccessTotal: number;
+  retryAfterClampedTotal: number;
 }
 
 export const webhookCountersStore: WebhookCounters = {
   deadLettersTotal: 0,
   retrySuccessTotal: 0,
+  retryAfterClampedTotal: 0,
 };
 
 /** Per-subscription gauge for current dead-letter queue depth. */
@@ -476,6 +478,11 @@ export function getWebhookCircuitOpenTotal(): number {
 /** Increment webhook_retry_success_total counter. */
 export function incrementWebhookRetrySuccessTotal(): void {
   webhookCountersStore.retrySuccessTotal += 1;
+}
+
+/** Increment webhook_retry_after_clamped_total (receiver Retry-After exceeded the cap). */
+export function incrementWebhookRetryAfterClampedTotal(): void {
+  webhookCountersStore.retryAfterClampedTotal += 1;
 }
 
 /** Returns a snapshot of webhook counters. */
@@ -1158,6 +1165,11 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   lines.push('# HELP scout_off_webhook_retry_success_total Successful dead-letter auto-retries');
   lines.push('# TYPE scout_off_webhook_retry_success_total counter');
   lines.push(`scout_off_webhook_retry_success_total ${webhook.retrySuccessTotal}`);
+  lines.push(
+    '# HELP scout_off_webhook_retry_after_clamped_total Receiver Retry-After values clamped to the in-process cap',
+  );
+  lines.push('# TYPE scout_off_webhook_retry_after_clamped_total counter');
+  lines.push(`scout_off_webhook_retry_after_clamped_total ${webhook.retryAfterClampedTotal}`);
 
   // IP reputation counters.
   lines.push(

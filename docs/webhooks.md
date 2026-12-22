@@ -130,6 +130,29 @@ using the existing suspension mechanism (`src/services/webhookHealth.ts`) with
 reason `receiver_gone`, and writes a `webhook_subscription_suspended` audit
 event. Suspended subscriptions receive no further deliveries until they are
 reactivated (see [Endpoint health, circuit breaking and suspension](#endpoint-health-circuit-breaking-and-suspension)).
+
+### Bounded `Retry-After` (#2040)
+
+A receiver-supplied `Retry-After` value is never trusted for an unbounded
+in-process wait. The honoured delay is clamped to `WEBHOOK_RETRY_AFTER_MAX_MS`
+(default: `config.webhook.retryMaxDelayMs`, 5s), so no in-process timer can
+sleep longer than that cap:
+
+- **`Retry-After` at or below the cap** (e.g. `Retry-After: 120` with a 5s cap
+  waits 5s): the retry is scheduled in-process after the clamped delay.
+- **`Retry-After` above the cap** (e.g. `Retry-After: 86400`): in-process
+  retries stop immediately and the delivery is dead-lettered with a
+  `not_before` timestamp set to `now + requestedDelay`. The
+  `webhookDeadLetterJob` sweep skips rows whose `not_before` is still in the
+  future and retries them once it has passed, so long waits are persisted
+  rather than held in memory as sleeping promises.
+- **HTTP-date format** (`Retry-After: Wed, 21 Oct 2026 07:28:00 GMT`) is
+  parsed the same way; past dates are treated as an immediate retry.
+
+Every clamped `Retry-After` value increments the
+`scout_off_webhook_retry_after_clamped_total` counter (exposed on
+`GET /metrics`), so operators can spot receivers that repeatedly ask for
+excessive delays.
 =======
 
 ## Events
@@ -627,6 +650,10 @@ instead of being dropped, with:
   retry sweep is processing it, then `'replayed'` on success
 - `locked_by` — identifier of the worker processing the row (null when not claimed)
 - `locked_at` — timestamp when the row was claimed
+- `not_before` — optional timestamp before which the retry job must not
+  attempt the row (set when a receiver's `Retry-After` exceeded the in-process
+  cap, see [Bounded `Retry-After`](#bounded-retry-after-2040)); `NULL` means
+  eligible immediately
 
 The retry job uses atomic claims (`UPDATE ... WHERE status = 'pending'`) to
 ensure that at most one concurrent sweep processes a given row, even if
@@ -657,6 +684,8 @@ Metrics (see `GET /metrics`):
 - `scout_off_webhook_dead_letters_total{subscription_id}` — gauge of current depth
 - `scout_off_webhook_dead_letters_inserted_total` — lifetime inserts
 - `scout_off_webhook_retry_success_total` — successful auto-retries
+- `scout_off_webhook_retry_after_clamped_total` — `Retry-After` values clamped
+  to `WEBHOOK_RETRY_AFTER_MAX_MS` (or dead-lettered with `not_before`)
 
 ## Endpoint health, circuit breaking and suspension
 
@@ -837,6 +866,7 @@ Query params: `page` (default `1`), `pageSize` (default `20`, max `100`).
       "failureReason": "Webhook dispatch failed with status 500",
       "attempts": 3,
       "status": "pending",
+      "notBefore": "2026-07-22T00:00:00.000Z",
       "createdAt": "2026-07-21T00:00:00.000Z",
       "replayedAt": null
     }
@@ -859,3 +889,6 @@ attempt) and re-running the same retry/backoff flow.
   throws an unhandled error back to the caller.
 - `404` if no dead letter exists with that id.
 - `409` if the row was already replayed.
+- `409` if the row has a `not_before` timestamp in the future — the delivery
+  is still waiting out a receiver-requested `Retry-After` delay and will be
+  picked up by the retry job once `not_before` has passed.

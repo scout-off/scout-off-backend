@@ -160,3 +160,45 @@ prune failed` at boot) at warn level. Expired rows are harmless until the next
 > you change the writer, update the policy clock (and migrate existing rows) in
 > the same change. Tests in `src/services/retention.test.ts` assert each
 > target's clock against its real writer.
+
+#### The `events` table is source-of-truth
+
+`events` is the only durable copy of chain history (Soroban RPC only keeps a
+short window), and several features are derived from it at query time:
+
+- `contract_role_memberships` is a SQL **view** over `events`
+  (`db/035_role_memberships.sql`), so a role granted more than a year ago would
+  disappear from `listContractRoleMembers()` if events were deleted;
+- admin stats count events, validator stats and recommendations scan events;
+- reindex/replay and any future projection rebuild need the full history.
+
+For that reason `events` is **not** in the default policy list with a `delete`
+strategy. If you configure a policy for `events`, use
+`strategy: 'archive-with-checkpoint'` (the same mechanism used for
+`audit_log`): matching rows are written to a compressed NDJSON archive together
+with a signed checkpoint before anything is removed, so the archive can be
+re-imported and verified later.
+
+#### Event retention eligibility
+
+Only event types listed as **non-authoritative** (purely informational) may be
+deleted. Authoritative types — `player_registered`, `milestone_*`, `role_*`,
+`scout_subscribed`, and the other types that feed projections or stats — are
+always archived, never deleted.
+
+#### Startup validation
+
+At boot the configured `RETENTION_POLICIES` are validated. A policy that would
+delete authoritative event types is rejected with a clear error and the process
+refuses to start, unless the operator explicitly opts in with
+`RETENTION_ALLOW_EVENT_DELETE=true`. Only set that flag if you have another
+durable copy of the history.
+
+#### Dry run
+
+`GET /api/admin/retention/dry-run` reports what a retention run would do,
+including how many authoritative events would be affected, so you can check the
+impact before enabling retention.
+
+See [data-privacy.md](data-privacy.md) for the retention policy and archive
+handling.

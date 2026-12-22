@@ -129,6 +129,9 @@ Filterable `eventType` values (validated against this exact list):
 - `trial_offer_logged`
 - `fees_withdrawn`
 - `tier_price_updated`
+- `token_issued`
+- `token_bought`
+- `token_fee_distributed`
 
 > **Note:** the stream can also carry `player_deactivated`, `player_reactivated`,
 > `trial_offer_accepted`, and `trial_offer_rejected` frames (they pass the
@@ -160,6 +163,20 @@ event's ledger close time, marks the subscription `cancelled` (recording
 `GET /api/scouts/:wallet/subscription` immediately reports `active: false`
 instead of waiting for the original expiry.
 
+### Player token events
+
+The `player_token` contract emits three event types, which the indexer decodes
+and stores as canonical events:
+
+| Event type             | Contract event | Payload fields                                                              |
+| ---------------------- | -------------- | --------------------------------------------------------------------------- |
+| `token_issued`         | `tok_iss`      | `player_id`, `total_supply`, `issued_ledger` (optional)                     |
+| `token_bought`         | `tok_buy`      | `player_id`, `buyer`, `amount`, `total_supply` (optional)                   |
+| `token_fee_distributed`| `fee_dist`     | `player_id`, `recipient`, `amount`, `kind` (optional fee bucket)            |
+
+All three are delivered to the wallet when `payload.player_id`, `payload.buyer`,
+`payload.recipient`, or `payload.wallet` matches the authenticated wallet.
+
 ### Invalid `eventType`
 
 If any requested value is not in the valid list above, the request is rejected
@@ -179,7 +196,10 @@ with `400` **before** the stream opens:
     "contact_unlocked",
     "trial_offer_logged",
     "fees_withdrawn",
-    "tier_price_updated"
+    "tier_price_updated",
+    "token_issued",
+    "token_bought",
+    "token_fee_distributed"
   ]
 }
 ```
@@ -273,6 +293,9 @@ query parameters**. The rules (from `isEventRelevantToWallet` in
 | `fees_withdrawn`       | `payload.admin` or `payload.wallet` matches (admin)                                 |
 | `player_deactivated`   | `payload.player_id`, `payload.wallet`, or `payload.scout_wallet` matches            |
 | `player_reactivated`   | `payload.player_id` or `payload.wallet` matches                                     |
+| `token_issued`         | `payload.player_id` or `payload.wallet` matches                                     |
+| `token_bought`         | `payload.player_id`, `payload.buyer`, or `payload.wallet` matches                   |
+| `token_fee_distributed`| `payload.player_id`, `payload.recipient`, or `payload.wallet` matches               |
 
 In practice most clients only need `milestone_approved`, `scout_subscribed`,
 `subscription_cancelled`, and `contact_unlocked`, but all event types are
@@ -363,8 +386,8 @@ The two filter layers compose with **AND** semantics:
 3. `isEventMatchingFilter` — the optional `eventType` / `playerId` narrowing.
 
 A `playerId` filter matches if any payload field that carries a player identity
-(`player_id`, `wallet`, `scout`, `recipient`, `validator`) equals the value.
-With no filter at all, the client receives every event that passes the
+(`player_id`, `wallet`, `scout`, `recipient`, `validator`, `buyer`) equals the
+value. With no filter at all, the client receives every event that passes the
 relevance check (wildcard behaviour).
 
 ## Keep-alive and compression
@@ -393,8 +416,8 @@ relevance check (wildcard behaviour).
   events indexed while the client was disconnected are not replayed.
 - Therefore a reconnecting client must rebuild any state it might have missed
   from the REST API (e.g. `GET /api/players/:playerId/milestones`,
-  `GET /api/admin/events`, or the webhook archive) rather than relying on the
-  stream for backfill.
+  `GET /api/players/:playerId/tokens`, `GET /api/admin/events`, or the webhook
+  archive) rather than relying on the stream for backfill.
 
 ## Live authorization enforcement
 
@@ -435,3 +458,4 @@ for the full model.
 | Stream opens but no events arrive    | Filter too narrow, or the events simply aren't relevant to your wallet            |
 | Events missed after a reconnect      | Expected — there is no `Last-Event-ID` replay; re-fetch state from REST           |
 | Keep-alives stop and connection dies | Proxy buffering — ensure `X-Accel-Buffering: no` is honoured (set by the backend) |
+| Token balances look stale            | Token events may still be parked in `indexer_unprocessed_events`; replay them (see [docs/player-tokens.md](player-tokens.md)) |
