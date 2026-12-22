@@ -5,6 +5,7 @@ import app, { setDraining } from './app';
 import config from './config';
 import { logger } from './utils/logger';
 import { initDb, closeDb, fetchLastIndexedLedger, persistLastIndexedLedger } from './db';
+import { startReadReplicas, stopReadReplicas } from './db/read-replica';
 import { stellarHealth, stellarBreaker } from './services/stellar';
 import { checkHealth, retryPendingPins, reconcilePendingPins, ipfsBreaker } from './services/ipfs';
 import { indexEvents } from './services/indexer';
@@ -57,6 +58,10 @@ async function start() {
     logger.error('Failed to initialize database:', err);
     process.exit(1);
   }
+
+  // Probe and start PostgreSQL read replicas when DATABASE_READ_URLS is set
+  // (#2004). No-op for SQLite or when no replica URLs are configured.
+  void startReadReplicas();
 
   // Initialise the token revocation blocklist (prune expired rows, schedule
   // background pruning, and kick off a non-blocking Redis warm-up sync).
@@ -292,6 +297,10 @@ async function startServer() {
         await closeSecurityEventSubscriber();
         await closeRedisClients();
         logger.info('Redis connections closed');
+      },
+      // Close read-replica pools before the primary pool (#2004).
+      closeReadReplicas: async () => {
+        await stopReadReplicas();
       },
       closeDb: async () => {
         await stopRetentionJob();

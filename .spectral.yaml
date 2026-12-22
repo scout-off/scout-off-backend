@@ -41,6 +41,61 @@ rules:
           match: 'ErrorResponse'
         severity: error
 
+  # Operations with parameters or a request body must declare a 400 response
+  scoutoff-400-required:
+    given: '$.paths[*][*]'
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          type: object
+          if:
+            anyOf:
+              - required: [parameters]
+              - required: [requestBody]
+          then:
+            required: [responses]
+            properties:
+              responses:
+                type: object
+                required: ['400']
+    severity: error
+
+  # Operations with a security requirement must declare a 401 response
+  scoutoff-401-required:
+    given: '$.paths[*][*]'
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          type: object
+          if:
+            required: [security]
+          then:
+            required: [responses]
+            properties:
+              responses:
+                type: object
+                required: ['401']
+    severity: error
+
+  # Every operation must declare a default or 500 response referencing the shared error schema
+  scoutoff-default-or-500-required:
+    given: '$.paths[*][*]'
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          type: object
+          required: [responses]
+          properties:
+            responses:
+              type: object
+              anyOf:
+                - required: [default]
+                - required: ['500']
+    severity: error
+
   # Every 2xx response must have an example
   scoutoff-2xx-has-example:
     given: "$.paths[*][*].responses[?(@property >= '200' && @property < '300')]"

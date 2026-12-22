@@ -1216,3 +1216,6 @@ Please see [CONTRIBUTING.md](CONTRIBUTING.md) for additional guidelines.
 
 <!-- handsoff-issue-1996 -->
 - #1996: Document the bookmark folders API
+
+<!-- handsoff-issue-2001 -->
+- #2001: Add a test that keeps the BACKEND_API_DOCS error code table in sync with ErrorCode

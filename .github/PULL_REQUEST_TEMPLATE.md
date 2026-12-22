@@ -41,6 +41,16 @@ Closes #
 - [ ] `CHANGES.md` updated for user-visible changes.
 - [ ] New or changed feature flags documented in [docs/feature-flags.md](../docs/feature-flags.md).
 
+## Contract Checklist (if applicable)
+
+See [contracts/README.md](../contracts/README.md) for details.
+
+- [ ] Event topics/data changed? Decoder (`src/services/indexer/decode.ts`) and `CONTRACT_EVENT_TYPES` updated.
+- [ ] Public interface changed? Interface compatibility baseline updated.
+- [ ] Storage layout changed? Upgrade/migration path documented.
+- [ ] WASM size budget checked.
+- [ ] `contracts/README.md` event catalogue updated.
+
 <details>
 <summary>Client &amp; Contract Checklist (if applicable)</summary>
 
