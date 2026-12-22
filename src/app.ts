@@ -26,6 +26,7 @@ import {
 } from './middleware/metrics';
 import { metricsGuard } from './middleware/metricsGuard';
 import { ipReputationMiddleware } from './middleware/ipReputation';
+import { noStoreAuthenticated } from './middleware/noStoreAuthenticated';
 import { createTimeout, requestTimeout } from './middleware/timeout';
 import {
   indexerLedgerLag,
@@ -475,6 +476,12 @@ app.get(
 );
 
 app.use('/auth', authRoutes);
+
+// Authenticated, non-public responses (scout, admin, validator, API-key) must
+// never be stored by shared proxies or browser caches. Handlers that already
+// set their own Cache-Control (e.g. public player endpoints using ETags) are
+// left untouched, and unauthenticated requests are skipped.
+app.use(noStoreAuthenticated);
 
 // API-Version and X-API-Version response headers are set globally by the
 // apiVersion middleware (registered above, before route handlers).  Both
