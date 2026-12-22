@@ -11,6 +11,7 @@
  */
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { requiredError } from '../validators/requiredError';
 import { getAllFeatureFlags, getFeatureFlag } from '../db';
 import { setFeatureFlag, clearFeatureFlagCache } from '../services/featureFlags';
 
@@ -19,22 +20,31 @@ import { setFeatureFlag, clearFeatureFlagCache } from '../services/featureFlags'
 /** Valid snake_case flag name: lowercase letter, then lowercase letters/digits/underscores. */
 const flagNameRegex = /^[a-z][a-z0-9_]*$/;
 
-export const updateFeatureFlagBodySchema = z.object({
-  name: z
-    .string()
-    .min(1)
-    .max(100)
-    .regex(flagNameRegex, 'Flag name must be snake_case starting with a letter'),
-  enabled: z.boolean(),
-}).strict();
+export const updateFeatureFlagBodySchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .max(100)
+      .regex(flagNameRegex, 'Flag name must be snake_case starting with a letter'),
+    enabled: z.boolean(),
+  })
+  .strict();
 
-export const toggleFlagBodySchema = z.object({
-  enabled: z.boolean({ required_error: 'enabled is required' }),
-}).strict();
+export const toggleFlagBodySchema = z
+  .object({
+    enabled: z.boolean(requiredError('enabled is required')),
+  })
+  .strict();
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function serializeFlag(row: { name: string; enabled: number; updated_at: number; updated_by: string }) {
+function serializeFlag(row: {
+  name: string;
+  enabled: number;
+  updated_at: number;
+  updated_by: string;
+}) {
   return {
     name: row.name,
     enabled: row.enabled === 1,
@@ -57,7 +67,7 @@ function serializeFlag(row: { name: string; enabled: number; updated_at: number;
 export async function getFeatureFlags(
   _req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   // Force re-read from DB by clearing cache first
   clearFeatureFlagCache();
@@ -80,13 +90,13 @@ export async function getFeatureFlags(
 export async function updateFeatureFlag(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const parsed = updateFeatureFlagBodySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
       success: false,
-      error: parsed.error.errors[0]?.message ?? 'Invalid request body',
+      error: parsed.error.issues[0]?.message ?? 'Invalid request body',
     });
     return;
   }
@@ -120,9 +130,9 @@ export async function updateFeatureFlag(
 export async function toggleFeatureFlag(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
-  const {name} = req.params as {name: string};
+  const { name } = req.params as { name: string };
 
   if (!flagNameRegex.test(name)) {
     res.status(400).json({
@@ -136,7 +146,7 @@ export async function toggleFeatureFlag(
   if (!parsed.success) {
     res.status(400).json({
       success: false,
-      error: parsed.error.errors[0]?.message ?? 'Invalid request body',
+      error: parsed.error.issues[0]?.message ?? 'Invalid request body',
     });
     return;
   }

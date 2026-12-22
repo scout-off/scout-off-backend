@@ -21,10 +21,162 @@ DATABASE_URL=postgresql://user:password@host:5432/scoutoff
 
 This mismatch will be enforced by a startup check in a future release; for now it is a critical configuration trap that every operator must be aware of.
 
+## ⚠️ `RETENTION_ARCHIVE_DIR` must be on persistent, shared storage
+
+Audit retention (`RETENTION_ENABLED=true` with an `audit_log` policy) prunes rows from the `audit_log` table and writes them to JSON archive files in `RETENTION_ARCHIVE_DIR` (default `./data/audit-archives`). Each archive is referenced by filename from a signed row in `audit_checkpoints`, and `verifyCheckpointArchive` re-reads that file to prove the pruned chain segment is intact.
+
+**The archive directory is therefore the only remaining copy of pruned audit rows.** It must live on storage that is:
+
+- **Persistent** — surviving pod/container restarts and redeploys. An `emptyDir` (the Helm chart's default `dataVolume`) is wiped on every pod restart, which permanently destroys audit evidence and leaves checkpoints pointing at missing files.
+- **Shared** — visible to every replica that may run retention or verify a checkpoint. With per-pod volumes, replica A writes an archive that replica B cannot read, so verification fails and archives are silently split across pods.
+
+### Consequences of getting this wrong
+
+- **Lost audit evidence**: archives on ephemeral storage disappear on restart; the pruned rows are gone from the database too, so the history is unrecoverable.
+- **Failed verification**: `verifyCheckpointArchive` throws `Audit checkpoint archive is missing or corrupt`, and audit chain verification cannot resume from the checkpoint boundary.
+- **Compliance exposure**: SOC 2 / GDPR / regulatory investigations require a complete, verifiable timeline; a missing archive breaks that guarantee.
+
+### Configuration
+
+```env
+RETENTION_ARCHIVE_DIR=/data/audit-archives
+```
+
+- **Helm**: the chart sets `RETENTION_ARCHIVE_DIR=/data/audit-archives`, a path on the `dataVolume` mount (`/data`). For multi-replica deployments, point `dataVolume.persistentVolumeClaim` at a **ReadWriteMany** PVC so all replicas share the archives. The chart's `NOTES.txt` prints a warning when `replicaCount > 1` (or the HPA can scale beyond one replica).
+- **Bare metal / Docker**: mount a durable volume (e.g. a host path or named Docker volume) at the configured directory and back it up together with the database.
+- The directory is created with mode `0700` and archive files with `0600`; run the process as a user that owns the volume.
+
+See [docs/audit-log.md](docs/audit-log.md) for the retention/archival contract.
+
+## Database Migrations
+
+The backend uses a deterministic migration system (file-based, ordered alphabetically) to evolve the database schema. Migrations are automatically applied on server startup, but operators often need to run them independently — for example, in pre-deployment validation steps or when troubleshooting without starting the full server.
+
+### Available Commands
+
+| Command                      | Purpose                                                   | Exit Code                                |
+| ---------------------------- | --------------------------------------------------------- | ---------------------------------------- |
+| `npm run db:migrate`         | Apply all pending migrations                              | 0 on success, 1 on error                 |
+| `npm run db:migrate:status`  | Show which migrations have been applied                   | 0 if up-to-date, 2 if behind, 1 on error |
+| `npm run db:migrate:version` | Print the current schema version (last applied migration) | 0 on success, 1 on error                 |
+
+### Running Migrations as a One-Off
+
+In **development or staging**, migrations run automatically when the server starts. To run them in isolation:
+
+```bash
+npm run db:migrate
+```
+
+### Kubernetes / Docker Pre-Deploy Job
+
+To ensure the database is migrated **before** the application pod starts, use an init container or pre-deploy Job:
+
+```yaml
+# init container variant (in the Deployment pod spec)
+initContainers:
+  - name: migrate
+    image: scout-off-backend:latest
+    command:
+      - /bin/sh
+      - -c
+      - |
+        npm install --omit=dev
+        npm run db:migrate
+    env:
+      - name: NODE_ENV
+        value: production
+      # ... database connection vars (DB_DRIVER, DATABASE_URL, etc.)
+```
+
+Or as a separate **pre-deploy Kubernetes Job**:
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: scout-off-migrate
+spec:
+  template:
+    spec:
+      serviceAccountName: scout-off-backend
+      containers:
+        - name: migrate
+          image: scout-off-backend:latest
+          command:
+            - /bin/sh
+            - -c
+            - |
+              npm install --omit=dev
+              npm run db:migrate
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: DB_DRIVER
+              value: postgres
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: scout-off-secrets
+                  key: DATABASE_URL
+          resources:
+            limits:
+              cpu: '500m'
+              memory: '512Mi'
+            requests:
+              cpu: '100m'
+              memory: '256Mi'
+      restartPolicy: Never
+```
+
+### ⚠️ Production Images
+
+The **production Docker image** (`Dockerfile.prod` or similar) typically does **not** include:
+
+- `scripts/` directory
+- `ts-node` or TypeScript compiler
+- dev dependencies (see `npm install --omit=dev` above)
+
+**Option 1: Run migrations from a development image** (shown above; simple but larger download)
+
+**Option 2: Precompile the migration script** into the production build:
+
+```dockerfile
+# In Dockerfile.prod
+RUN npm run build && \
+    npm run build:scripts  # if defined, or tsc --project tsconfig.scripts.json
+```
+
+Then invoke the compiled version:
+
+```bash
+node dist/scripts/migrate.js up
+```
+
+### Database Migration Status in CI/CD
+
+Use the exit codes to gate deployments:
+
+```bash
+npm run db:migrate:status
+if [ $? -eq 2 ]; then
+  echo "❌ Database is behind; migrations must be applied first"
+  exit 1
+fi
+# Proceed with deployment if exit code is 0
+```
+
+See also [`db/README.md`](db/README.md) for naming conventions, file pairing (SQLite + PostgreSQL), and how to write new migrations.
 
 ## Environment Setup
 
 Copy `.env.example` to `.env` and fill in all required values before starting the server.
+
+### `.env` loading in production and staging
+
+The `.env` file is a **local development** convenience. When `NODE_ENV` is `production` or `staging`, the server does **not** load `.env`, and logs `[config] skipping .env file` at startup. Configuration must come from the orchestrator (Kubernetes ConfigMap/Secrets, Compose `environment:`, and so on). This stops a `.env` that ends up in an image or mounted volume from quietly supplying defaults, such as development secrets, for anything the orchestrator doesn't set.
+
+To opt back in explicitly (for example a single-host deployment that keeps its configuration in a `.env` file), set `DOTENV_ENABLED=true` in the real environment. Startup then logs `[config] loaded .env file`. In development and test, `.env` is loaded as before. `.dockerignore` also excludes `.env` and `.env.*` (except `.env.example`) from the build context.
 
 > [!NOTE]
 > For instructions and policies on managing, securing, and rotating long-lived secrets (such as JWT secrets, Pinata credentials, and platform signing keys), see the [Secrets Rotation Policy](docs/secrets-rotation.md).
@@ -33,18 +185,19 @@ Copy `.env.example` to `.env` and fill in all required values before starting th
 
 The `NETWORK` environment variable determines which Stellar network the backend connects to. Accepted values:
 
-| Value | Description | Use Case |
-|-------|-------------|----------|
-| `testnet` | Test SDF Network | Development, testing |
-| `mainnet` | Public Global Stellar Network | Production |
-| `futurenet` | Test SDF Future Network | Testing upcoming protocol changes |
-| `standalone` | Standalone Network | Local development with Soroban sandbox |
+| Value        | Description                   | Use Case                               |
+| ------------ | ----------------------------- | -------------------------------------- |
+| `testnet`    | Test SDF Network              | Development, testing                   |
+| `mainnet`    | Public Global Stellar Network | Production                             |
+| `futurenet`  | Test SDF Future Network       | Testing upcoming protocol changes      |
+| `standalone` | Standalone Network            | Local development with Soroban sandbox |
 
 Default: `testnet`.
 
 When `NETWORK_PASSPHRASE` is unset, the server uses the default passphrase for the selected network. Override `NETWORK_PASSPHRASE` only when using non-standard networks.
 
 For local development with the Soroban sandbox, use:
+
 ```env
 NETWORK=standalone
 NETWORK_PASSPHRASE=Standalone Network ; February 2017
@@ -55,60 +208,132 @@ The sandbox can be started with `scripts/soroban-sandbox` (see [scripts/soroban-
 > [!IMPORTANT]
 > In production, **always** set `NETWORK=mainnet`. Deployments using `testnet`, `futurenet`, or `standalone` in production emit a startup warning.
 
-| Variable | Required | Notes |
-|---|---|---|
-| `CONTRACT_ID` | — | Legacy single-contract address (backward compat). Falls back as default for each per-contract var below. |
-| `REGISTER_CONTRACT_ID` | ✅ | Deployed `register` Soroban contract address |
-| `PROGRESS_CONTRACT_ID` | ✅ | Deployed `progress` Soroban contract address |
-| `SUBSCRIPTION_CONTRACT_ID` | ✅ | Deployed `subscription` Soroban contract address |
-| `CONNECTION_CONTRACT_ID` | ✅ | Deployed `connection` Soroban contract address |
-| `JWT_SECRET` | ✅ | Min 32 chars; rotate via dual-key window (see below) |
-| `JWT_SECRET_PREVIOUS` | — | Previous signing secret during rotation grace window |
-| `JWT_SECRET_PREVIOUS_UNTIL` | — | Absolute grace-window end (Unix seconds or ISO-8601). After this time previous tokens are rejected even if `JWT_SECRET_PREVIOUS` is still set |
-| `SEP10_SERVER_SECRET` | ✅ | Stellar secret key (starts with `S`) used to sign and verify SEP-10 challenge transactions. **Must be identical across every backend instance** — without it each process generates an ephemeral random keypair, causing cross-instance auth failures under a load balancer. Generate with `stellar keys generate` and store in your secrets manager. See [docs/auth.md](docs/auth.md#sep-10-server-keypair-sep10_server_secret) for rotation guidance. |
-| `HORIZON_URL` | ✅ | e.g. `https://horizon-testnet.stellar.org` |
-| `SOROBAN_RPC_URL` | ✅ | e.g. `https://soroban-testnet.stellar.org` |
-| `NETWORK` | ✅ | `testnet`, `mainnet`, `futurenet`, or `standalone` (see below) |
-| `PINATA_API_KEY` / `PINATA_SECRET` | ✅ | IPFS upload credentials |
-| `DB_DRIVER` | — | Database driver: `sqlite` (default) or `postgres` |
-| `DB_PATH` | — | SQLite file path (default: `scout-off.db`); only used when `DB_DRIVER=sqlite` |
-| `DATABASE_URL` | — (required when `DB_DRIVER=postgres`) | PostgreSQL connection string, e.g. `postgresql://user:pass@host:5432/db` |
-| `SQLITE_BUSY_TIMEOUT_MS` | — | SQLite lock-contention wait in milliseconds (default: `5000`; SQLite only) |
-| `DB_STATEMENT_TIMEOUT_MS` | — | PostgreSQL server-side statement limit in milliseconds (default: `25000`) |
-| `DB_QUERY_TIMEOUT_MS` | — | PostgreSQL client query limit in milliseconds (default: `30000`) |
-| `DB_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS` | — | PostgreSQL idle transaction limit in milliseconds (default: `60000`) |
-| `SSE_KEEPALIVE_INTERVAL_MS` | — | Keep-alive ping interval for SSE connections, in ms (default: `15000`) |
-| `SSE_MAX_CONNECTIONS` | — | Max concurrent SSE connections; `0` = unlimited (default: `0`) |
-| `SSE_RETRY_MS` | — | Base reconnect delay for SSE clients in retry: frame, in ms (default: `5000`) |
-| `PORT` | — | API port (default: `4000`) |
-| `LOG_LEVEL` | — | `debug` / `info` / `warn` / `error` |
-| `LOG_SKIP_PATHS` | — | Comma-separated paths requestLogger silences (default: health + metrics probes) |
-| `LOG_SAMPLE_RATE` | — | Float 0–1 sample rate for non-skipped paths (default: `1` = log all) |
-| `STELLAR_HEALTH_CHECK` | — | Set `false` in staging to skip Stellar RPC check |
-| `TRUSTED_PROXY_COUNT` | — | Number of trusted reverse proxies (default: `1`). Set to the exact number of proxy hops between the internet and this server. **Fail-safe**: if the observed `X-Forwarded-For` chain has fewer entries than this value implies, `extractClientIp()` falls back to the raw socket address rather than trusting the attacker-controlled leftmost value. A chain shorter than expected (direct connection bypassing a proxy, or a client crafting a short header) will therefore appear to come from the connecting IP, not a spoofed address. |
-| `ADMIN_WALLET` | — | Single admin wallet address (for backward compatibility) |
-| `ADMIN_WALLETS` | — | Comma-separated list of admin wallet addresses (e.g., `GABC...,GDEF...`) |
-| `ADMIN_THRESHOLD` | — | Number of admin signatures required for high-value operations (default: `1`) |
-| `ADMIN_ACTION_TTL_MS` | — | TTL for pending admin multi-sig actions in milliseconds (default: `3600000` = 1 hour) |
-| `CORS_ALLOWED_ORIGINS` | — | Comma-separated CORS allowed origins (defaults per env: `*` in dev, `https://staging.scoutoff.io` in staging, `https://app.scoutoff.io,https://scoutoff.io` in prod) |
-| `ADMIN_IP_ALLOWLIST` | — | Comma-separated list of **IPv4** addresses/CIDR ranges allowed to reach admin endpoints (e.g. `192.168.1.0/24,10.0.0.1`). Unset/empty disables the check. IPv6 is not supported yet — any IPv6 client IP is rejected with 403 regardless of this setting (fail closed). |
-| `RATE_LIMIT_ENABLED` | — | Enable rate limiting (default: `true`). See [docs/rate-limiting.md](docs/rate-limiting.md). |
-| `RATE_LIMIT_WINDOW_MS` | — | Rate limit window in milliseconds (default: `60000`). See [docs/rate-limiting.md](docs/rate-limiting.md). |
-| `RATE_LIMIT_MAX` | — | Max requests per window per IP (default: `60`). See [docs/rate-limiting.md](docs/rate-limiting.md). |
-| `AUTH_RATE_LIMIT_WINDOW_MS` | — | Auth rate limit window (default: `60000`). See [docs/rate-limiting.md](docs/rate-limiting.md). |
-| `AUTH_RATE_LIMIT_MAX` | — | Max auth requests per account and endpoint per window (default: `5`). See [docs/rate-limiting.md](docs/rate-limiting.md). |
-| `AUTH_RATE_LIMIT_IP_MAX` | — | Max requests per auth endpoint per IP and window (default: `60`). See [docs/rate-limiting.md](docs/rate-limiting.md). |
-| `MILESTONE_RATE_WINDOW_MS` | — | Rate limit window for milestone evidence submissions, in ms (default: `60000` = 1 min). See [docs/rate-limiting.md](docs/rate-limiting.md#4-milestone-evidence-submission-rate-limiter). |
-| `MILESTONE_RATE_MAX` | — | Max milestone evidence submissions per window per caller (default: `10`). See [docs/rate-limiting.md](docs/rate-limiting.md#4-milestone-evidence-submission-rate-limiter). |
-| `READINESS_MAX_LAG` | — | Maximum indexer ledger lag (in ledgers) allowed for readiness check. If the indexer is more than this many ledgers behind the chain tip, the readiness check will report the indexer as unavailable. Default: `100`. Set to `0` to disable the lag check. See [docs/readiness-check.md](docs/readiness-check.md). |
-| `READINESS_GRACE_PERIOD_MS` | — | Startup grace period in milliseconds for the readiness lag check. After process startup, the indexer is allowed to lag without failing readiness for this duration (to accommodate initial sync from persisted cursor). Default: `300000` (5 minutes). Set to `0` to disable the grace period. See [docs/readiness-check.md](docs/readiness-check.md). |
-| `READINESS_DB_TIMEOUT_MS` | — | Per-probe timeout for DB writability readiness check, in ms (default: `2000`). See [docs/readiness-check.md](docs/readiness-check.md#readiness_db_timeout_ms). |
-| `READINESS_IPFS_TIMEOUT_MS` | — | Per-probe timeout for Pinata IPFS connectivity readiness check, in ms (default: `5000`). See [docs/readiness-check.md](docs/readiness-check.md#readiness_ipfs_timeout_ms). |
-| `READINESS_STELLAR_TIMEOUT_MS` | — | Per-probe timeout for Stellar RPC connectivity readiness check, in ms (default: `5000`). See [docs/readiness-check.md](docs/readiness-check.md#readiness_stellar_timeout_ms). |
-| `CIRCUIT_BREAKER_FAILURE_THRESHOLD` | — | Number of consecutive failures before generic circuit breaker opens (default: `5`). See [docs/degradation-contracts.md](docs/degradation-contracts.md#circuit-breakers). |
-| `CIRCUIT_BREAKER_RESET_TIMEOUT_MS` | — | Cooldown duration before generic circuit breaker half-opens to test recovery, in ms (default: `30000` = 30 s). See [docs/degradation-contracts.md](docs/degradation-contracts.md#circuit-breakers). |
-| `IPFS_BREAKER_FAILURE_THRESHOLD` | — | Number of consecutive failures before Pinata IPFS circuit breaker opens (default: `5`). See [docs/degradation-contracts.md](docs/degradation-contracts.md#ipfs--pinata-circuit-breaker). |
-| `IPFS_BREAKER_RESET_TIMEOUT_MS` | — | Cooldown duration before Pinata IPFS circuit breaker half-opens to test recovery, in ms (default: `30000` = 30 s). See [docs/degradation-contracts.md](docs/degradation-contracts.md#ipfs--pinata-circuit-breaker). |
+| Variable                                    | Required                               | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONTRACT_ID`                               | —                                      | Legacy single-contract address (backward compat). Falls back as default for each per-contract var below.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `REGISTER_CONTRACT_ID`                      | ✅                                     | Deployed `register` Soroban contract address                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `PROGRESS_CONTRACT_ID`                      | ✅                                     | Deployed `progress` Soroban contract address                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `SUBSCRIPTION_CONTRACT_ID`                  | ✅                                     | Deployed `subscription` Soroban contract address                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `CONNECTION_CONTRACT_ID`                    | ✅                                     | Deployed `connection` Soroban contract address                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `JWT_SECRET`                                | ✅                                     | Min 32 chars; rotate via dual-key window (see below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `JWT_SECRET_PREVIOUS`                       | —                                      | Previous signing secret during rotation grace window                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `JWT_SECRET_PREVIOUS_UNTIL`                 | —                                      | Absolute grace-window end (Unix seconds or ISO-8601). After this time previous tokens are rejected even if `JWT_SECRET_PREVIOUS` is still set                                                                                                                                                                                                                                                                                                                                                                                               |
+| `SEP10_SERVER_SECRET`                       | ✅                                     | Stellar secret key (starts with `S`) used to sign and verify SEP-10 challenge transactions. **Must be identical across every backend instance** — without it each process generates an ephemeral random keypair, causing cross-instance auth failures under a load balancer. Generate with `stellar keys generate` and store in your secrets manager. See [docs/auth.md](docs/auth.md#sep-10-server-keypair-sep10_server_secret) for rotation guidance.                                                                                     |
+| `HORIZON_URL`                               | ✅                                     | e.g. `https://horizon-testnet.stellar.org`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `SOROBAN_RPC_URL`                           | ✅                                     | e.g. `https://soroban-testnet.stellar.org`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `NETWORK`                                   | ✅                                     | `testnet`, `mainnet`, `futurenet`, or `standalone` (see below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `PINATA_API_KEY` / `PINATA_SECRET`          | ✅                                     | IPFS upload credentials                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `DB_DRIVER`                                 | —                                      | Database driver: `sqlite` (default) or `postgres`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `DB_PATH`                                   | —                                      | SQLite file path (default: `scout-off.db`); only used when `DB_DRIVER=sqlite`                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `DATABASE_URL`                              | — (required when `DB_DRIVER=postgres`) | PostgreSQL connection string, e.g. `postgresql://user:pass@host:5432/db`                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `SQLITE_BUSY_TIMEOUT_MS`                    | —                                      | SQLite lock-contention wait in milliseconds (default: `5000`; SQLite only)                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `DB_STATEMENT_TIMEOUT_MS`                   | —                                      | PostgreSQL server-side statement limit in milliseconds (default: `25000`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `DB_QUERY_TIMEOUT_MS`                       | —                                      | PostgreSQL client query limit in milliseconds (default: `30000`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `DB_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS` | —                                      | PostgreSQL idle transaction limit in milliseconds (default: `60000`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `SSE_KEEPALIVE_INTERVAL_MS`                 | —                                      | Keep-alive ping interval for SSE connections, in ms (default: `15000`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `SSE_MAX_CONNECTIONS`                       | —                                      | Max concurrent SSE connections; `0` = unlimited (default: `0`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `SSE_RETRY_MS`                              | —                                      | Base reconnect delay for SSE clients in retry: frame, in ms (default: `5000`)                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `PORT`                                      | —                                      | API port (default: `4000`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOG_LEVEL`                                 | —                                      | `debug` / `info` / `warn` / `error`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `LOG_SKIP_PATHS`                            | —                                      | Comma-separated paths requestLogger silences (default: health + metrics probes)                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `LOG_SAMPLE_RATE`                           | —                                      | Float 0–1 sample rate for non-skipped paths (default: `1` = log all)                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `STELLAR_HEALTH_CHECK`                      | —                                      | Set `false` in staging to skip Stellar RPC check                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `TRUSTED_PROXY_COUNT`                       | —                                      | Number of trusted reverse proxies (default: `1`). Set to the exact number of proxy hops between the internet and this server. **Fail-safe**: if the observed `X-Forwarded-For` chain has fewer entries than this value implies, `extractClientIp()` falls back to the raw socket address rather than trusting the attacker-controlled leftmost value. A chain shorter than expected (direct connection bypassing a proxy, or a client crafting a short header) will therefore appear to come from the connecting IP, not a spoofed address. |
+| `ADMIN_WALLET`                              | —                                      | Single admin wallet address (for backward compatibility)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `ADMIN_WALLETS`                             | —                                      | Comma-separated list of admin wallet addresses (e.g., `GABC...,GDEF...`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `ADMIN_THRESHOLD`                           | —                                      | Number of admin signatures required for high-value operations (default: `1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `ADMIN_ACTION_TTL_MS`                       | —                                      | TTL for pending admin multi-sig actions in milliseconds (default: `3600000` = 1 hour)                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `CORS_ALLOWED_ORIGINS`                      | —                                      | Comma-separated CORS allowed origins (defaults per env: `*` in dev, `https://staging.scoutoff.io` in staging, `https://app.scoutoff.io,https://scoutoff.io` in prod)                                                                                                                                                                                                                                                                                                                                                                        |
+| `ADMIN_IP_ALLOWLIST`                        | —                                      | Comma-separated list of **IPv4** addresses/CIDR ranges allowed to reach admin endpoints (e.g. `192.168.1.0/24,10.0.0.1`). Unset/empty disables the check. IPv6 is not supported yet — any IPv6 client IP is rejected with 403 regardless of this setting (fail closed).                                                                                                                                                                                                                                                                     |
+| `RATE_LIMIT_ENABLED`                        | —                                      | Enable rate limiting (default: `true`). See [docs/rate-limiting.md](docs/rate-limiting.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `RATE_LIMIT_WINDOW_MS`                      | —                                      | Rate limit window in milliseconds (default: `60000`). See [docs/rate-limiting.md](docs/rate-limiting.md).                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `RATE_LIMIT_MAX`                            | —                                      | Max requests per window per IP (default: `60`). See [docs/rate-limiting.md](docs/rate-limiting.md).                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `AUTH_RATE_LIMIT_WINDOW_MS`                 | —                                      | Auth rate limit window (default: `60000`). See [docs/rate-limiting.md](docs/rate-limiting.md).                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `AUTH_RATE_LIMIT_MAX`                       | —                                      | Max auth requests per account and endpoint per window (default: `5`). See [docs/rate-limiting.md](docs/rate-limiting.md).                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `AUTH_RATE_LIMIT_IP_MAX`                    | —                                      | Max requests per auth endpoint per IP and window (default: `60`). See [docs/rate-limiting.md](docs/rate-limiting.md).                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `MILESTONE_RATE_WINDOW_MS`                  | —                                      | Rate limit window for milestone evidence submissions, in ms (default: `60000` = 1 min). See [docs/rate-limiting.md](docs/rate-limiting.md#4-milestone-evidence-submission-rate-limiter).                                                                                                                                                                                                                                                                                                                                                    |
+| `MILESTONE_RATE_MAX`                        | —                                      | Max milestone evidence submissions per window per caller (default: `10`). See [docs/rate-limiting.md](docs/rate-limiting.md#4-milestone-evidence-submission-rate-limiter).                                                                                                                                                                                                                                                                                                                                                                  |
+| `READINESS_MAX_LAG`                         | —                                      | Maximum indexer ledger lag (in ledgers) allowed for readiness check. If the indexer is more than this many ledgers behind the chain tip, the readiness check will report the indexer as unavailable. Default: `100`. Set to `0` to disable the lag check. See [docs/readiness-check.md](docs/readiness-check.md).                                                                                                                                                                                                                           |
+| `READINESS_GRACE_PERIOD_MS`                 | —                                      | Startup grace period in milliseconds for the readiness lag check. After process startup, the indexer is allowed to lag without failing readiness for this duration (to accommodate initial sync from persisted cursor). Default: `300000` (5 minutes). Set to `0` to disable the grace period. See [docs/readiness-check.md](docs/readiness-check.md).                                                                                                                                                                                      |
+| `READINESS_DB_TIMEOUT_MS`                   | —                                      | Per-probe timeout for DB writability readiness check, in ms (default: `2000`). See [docs/readiness-check.md](docs/readiness-check.md#readiness_db_timeout_ms).                                                                                                                                                                                                                                                                                                                                                                              |
+| `READINESS_IPFS_TIMEOUT_MS`                 | —                                      | Per-probe timeout for Pinata IPFS connectivity readiness check, in ms (default: `5000`). See [docs/readiness-check.md](docs/readiness-check.md#readiness_ipfs_timeout_ms).                                                                                                                                                                                                                                                                                                                                                                  |
+| `READINESS_STELLAR_TIMEOUT_MS`              | —                                      | Per-probe timeout for Stellar RPC connectivity readiness check, in ms (default: `5000`). See [docs/readiness-check.md](docs/readiness-check.md#readiness_stellar_timeout_ms).                                                                                                                                                                                                                                                                                                                                                               |
+| `CIRCUIT_BREAKER_FAILURE_THRESHOLD`         | —                                      | Number of consecutive failures before generic circuit breaker opens (default: `5`). See [docs/degradation-contracts.md](docs/degradation-contracts.md#circuit-breakers).                                                                                                                                                                                                                                                                                                                                                                    |
+| `CIRCUIT_BREAKER_RESET_TIMEOUT_MS`          | —                                      | Cooldown duration before generic circuit breaker half-opens to test recovery, in ms (default: `30000` = 30 s). See [docs/degradation-contracts.md](docs/degradation-contracts.md#circuit-breakers).                                                                                                                                                                                                                                                                                                                                         |
+| `HTTP_KEEP_ALIVE_TIMEOUT_MS`                | —                                      | Node HTTP keep-alive socket timeout in ms (default: `65000`). Set higher than the load balancer idle timeout (AWS ALB: 60 s) so the LB closes idle sockets first and intermittent 502s on reused connections are avoided.                                                                                                                                                                                                                                                                                                                   |
+| `HTTP_HEADERS_TIMEOUT_MS`                   | —                                      | Node HTTP headers timeout in ms (default: `66000`). Must be greater than `HTTP_KEEP_ALIVE_TIMEOUT_MS` — startup fails otherwise.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `HTTP_REQUEST_TIMEOUT_MS`                   | —                                      | Node HTTP request timeout in ms (default: `120000`). Covers receiving the request (headers + body) only; long-lived SSE response streams stay open past it.                                                                                                                                                                                                                                                                                                                                                                                 |
+| `IPFS_BREAKER_FAILURE_THRESHOLD`            | —                                      | Number of consecutive failures before Pinata IPFS circuit breaker opens (default: `5`). See [docs/degradation-contracts.md](docs/degradation-contracts.md#ipfs--pinata-circuit-breaker).                                                                                                                                                                                                                                                                                                                                                    |
+| `IPFS_BREAKER_RESET_TIMEOUT_MS`             | —                                      | Cooldown duration before Pinata IPFS circuit breaker half-opens to test recovery, in ms (default: `30000` = 30 s). See [docs/degradation-contracts.md](docs/degradation-contracts.md#ipfs--pinata-circuit-breaker).                                                                                                                                                                                                                                                                                                                         |
+| `METRICS_ENABLED`                           | —                                      | Enable or disable metrics collection (default: `true`). Set to `false` to disable.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `METRICS_AUTH_TOKEN`                        | —                                      | Optional bearer token for `/metrics` endpoint protection. When set, requests must include `Authorization: Bearer <token>`. Recommended in production to prevent unauthorized scraping of operational and business signals.                                                                                                                                                                                                                                                                                                                  |
+| `METRICS_ALLOWED_CIDRS`                     | —                                      | Optional CIDR allowlist for `/metrics` endpoint. Comma-separated list of IPv4 addresses or CIDR ranges (e.g., `10.0.0.0/8,192.168.1.0/24`). When set, requests from outside the CIDRs are rejected with 403. Uses `req.socket.remoteAddress` (not `X-Forwarded-For`) since Prometheus scrapers connect directly.                                                                                                                                                                                                                            |
+
+## Metrics Endpoint Protection
+
+The `/metrics` endpoint exposes operational and business signals (request counts, latencies, webhook dead-letter depth, indexer lag, tier divergence, etc.). In production, this endpoint should be protected to prevent unauthorized internet clients from scraping sensitive information.
+
+### Protection Options
+
+You can protect `/metrics` using one or both of:
+
+1. **Bearer Token** (`METRICS_AUTH_TOKEN`): Require `Authorization: Bearer <token>` header
+2. **CIDR Allowlist** (`METRICS_ALLOWED_CIDRS`): Restrict access to specific IP ranges
+
+### Configuration
+
+Add to your `.env` or Helm values:
+
+```bash
+# Option 1: Bearer token only
+METRICS_AUTH_TOKEN=your-secret-token-here
+
+# Option 2: CIDR allowlist only
+METRICS_ALLOWED_CIDRS=10.0.0.0/8,192.168.1.0/24
+
+# Option 3: Both (token AND IP must be valid)
+METRICS_AUTH_TOKEN=your-secret-token-here
+METRICS_ALLOWED_CIDRS=10.0.0.0/8
+```
+
+### Kubernetes/Helm
+
+Add to your `scout-off-secrets` Secret:
+
+```bash
+kubectl create secret generic scout-off-secrets \
+  ... \
+  --from-literal=METRICS_AUTH_TOKEN=your-secret-token \
+  --namespace <your-namespace>
+```
+
+Or configure CIDR allowlist in Helm values:
+
+```yaml
+env:
+  METRICS_ALLOWED_CIDRS: '10.0.0.0/8,192.168.1.0/24'
+```
+
+### Ingress Exclusion (Recommended)
+
+Consider excluding `/metrics` from public ingress to reduce attack surface. Set `ingress.excludeMetrics: true` in Helm values:
+
+```yaml
+ingress:
+  enabled: true
+  excludeMetrics: true
+  # ... other ingress config
+```
+
+With ingress exclusion, Prometheus should use a `ServiceMonitor` with direct pod access (node port, port-forward) or a separate internal ingress for scraping.
+
+### Startup Warning
+
+In production and staging, if neither `METRICS_AUTH_TOKEN` nor `METRICS_ALLOWED_CIDRS` is configured, the server logs a warning at startup:
+
+```
+[config] WARNING: /metrics endpoint is exposed without protection (METRICS_AUTH_TOKEN or METRICS_ALLOWED_CIDRS not set). This exposes operational and business signals to any internet client. Set METRICS_AUTH_TOKEN or METRICS_ALLOWED_CIDRS to restrict access.
+```
 
 ---
 
@@ -158,13 +383,13 @@ See [Platform Signing Keypairs](docs/secrets-rotation.md#3-platform-signing-keyp
 
 ScoutOff deploys five separate Soroban contracts, each with its own on-chain address:
 
-| Contract | Env var | Purpose |
-|---|---|---|
-| `register` | `REGISTER_CONTRACT_ID` | Player profiles, progress levels |
-| `progress` | `PROGRESS_CONTRACT_ID` | Milestone submission and approval |
+| Contract       | Env var                    | Purpose                                        |
+| -------------- | -------------------------- | ---------------------------------------------- |
+| `register`     | `REGISTER_CONTRACT_ID`     | Player profiles, progress levels               |
+| `progress`     | `PROGRESS_CONTRACT_ID`     | Milestone submission and approval              |
 | `subscription` | `SUBSCRIPTION_CONTRACT_ID` | Scout subscriptions, contact fees, fee balance |
-| `connection` | `CONNECTION_CONTRACT_ID` | Scout-player connections, trial offers |
-| `player_token` | _(not yet wired)_ | Player token contract (future) |
+| `connection`   | `CONNECTION_CONTRACT_ID`   | Scout-player connections, trial offers         |
+| `player_token` | _(not yet wired)_          | Player token contract (future)                 |
 
 ### Deploying the contracts
 
@@ -255,7 +480,6 @@ Single-contract deployments that set only `CONTRACT_ID` continue to work without
 changes. Each per-contract env var falls back to `CONTRACT_ID` when unset,
 preserving backward compatibility during staged migrations.
 
-
 ## Kubernetes / Helm Deployment
 
 The `helm/scout-off-backend/` directory contains a production-grade Helm 3 chart
@@ -326,11 +550,13 @@ kubectl create secret generic scout-off-secrets \
 ```
 
 For PostgreSQL deployments, also add:
+
 ```bash
   --from-literal=DATABASE_URL=postgresql://user:pass@host:5432/db
 ```
 
 Optional keys (only include when needed):
+
 ```bash
   --from-literal=CONTRACT_ID=<legacy-single-contract-id>        # backward compat
   --from-literal=JWT_SECRET_PREVIOUS=<old-secret>               # during rotation
@@ -357,6 +583,7 @@ Do **not** hard-cutover `JWT_SECRET` alone — that instantly invalidates every
 active access and refresh token. Use the dual-key window instead:
 
 1. **Stage previous secret + grace deadline**
+
    ```bash
    # Capture the currently deployed secret, then create a new one
    OLD_JWT_SECRET=$(kubectl get secret scout-off-secrets -n <ns> -o jsonpath='{.data.JWT_SECRET}' | base64 -d)
@@ -366,6 +593,7 @@ active access and refresh token. Use the dual-key window instead:
    ```
 
 2. **Apply both secrets and redeploy**
+
    ```bash
    kubectl create secret generic scout-off-secrets \
      --from-literal=CONTRACT_ID=<same-as-before> \
@@ -376,6 +604,7 @@ active access and refresh token. Use the dual-key window instead:
      --dry-run=client -o yaml | kubectl apply -f - --namespace <your-namespace>
    kubectl rollout restart deployment/scout-off-backend --namespace <your-namespace>
    ```
+
    New tokens are signed only with `JWT_SECRET`. Tokens signed with the old
    secret continue to verify until `JWT_SECRET_PREVIOUS_UNTIL`.
 
@@ -426,25 +655,25 @@ helm upgrade --install scout-off-backend ./helm/scout-off-backend \
 
 Common overrides:
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `image.tag` | chart appVersion | Docker image tag to deploy |
-| `replicaCount` | `1` | Pod count. Keep at `1` while `env.DB_DRIVER=sqlite` (SQLite is single-process); raise it only after switching to PostgreSQL |
-| `hpa.enabled` | `false` | Enable autoscaling. Requires `env.DB_DRIVER=postgres` + `env.DATABASE_URL` |
-| `hpa.maxReplicas` | `10` | Maximum pods under autoscaling (only when `hpa.enabled=true`) |
-| `hpa.targetCPUUtilizationPercentage` | `70` | CPU threshold to trigger scale-up |
-| `hpa.targetMemoryUtilizationPercentage` | `80` | Memory threshold to trigger scale-up |
-| `pdb.enabled` | `false` | Enable a PodDisruptionBudget. Enable for multi-replica (PostgreSQL-backed) deployments |
-| `ingress.enabled` | `false` | Expose the service via an Ingress |
-| `ingress.hosts[0].host` | `api.scoutoff.io` | Public hostname |
-| `ingress.tls[0].secretName` | `scout-off-tls` | TLS certificate Secret name |
-| `resources.requests.cpu` | `100m` | CPU request |
-| `resources.limits.cpu` | `500m` | CPU limit |
-| `resources.requests.memory` | `256Mi` | Memory request |
-| `resources.limits.memory` | `512Mi` | Memory limit |
-| `secretName` | `scout-off-secrets` | Name of the Kubernetes Secret |
-| `env.NODE_ENV` | `production` | Node environment |
-| `env.DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
+| Key                                     | Default             | Description                                                                                                                 |
+| --------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `image.tag`                             | chart appVersion    | Docker image tag to deploy                                                                                                  |
+| `replicaCount`                          | `1`                 | Pod count. Keep at `1` while `env.DB_DRIVER=sqlite` (SQLite is single-process); raise it only after switching to PostgreSQL |
+| `hpa.enabled`                           | `false`             | Enable autoscaling. Requires `env.DB_DRIVER=postgres` + `env.DATABASE_URL`                                                  |
+| `hpa.maxReplicas`                       | `10`                | Maximum pods under autoscaling (only when `hpa.enabled=true`)                                                               |
+| `hpa.targetCPUUtilizationPercentage`    | `70`                | CPU threshold to trigger scale-up                                                                                           |
+| `hpa.targetMemoryUtilizationPercentage` | `80`                | Memory threshold to trigger scale-up                                                                                        |
+| `pdb.enabled`                           | `false`             | Enable a PodDisruptionBudget. Enable for multi-replica (PostgreSQL-backed) deployments                                      |
+| `ingress.enabled`                       | `false`             | Expose the service via an Ingress                                                                                           |
+| `ingress.hosts[0].host`                 | `api.scoutoff.io`   | Public hostname                                                                                                             |
+| `ingress.tls[0].secretName`             | `scout-off-tls`     | TLS certificate Secret name                                                                                                 |
+| `resources.requests.cpu`                | `100m`              | CPU request                                                                                                                 |
+| `resources.limits.cpu`                  | `500m`              | CPU limit                                                                                                                   |
+| `resources.requests.memory`             | `256Mi`             | Memory request                                                                                                              |
+| `resources.limits.memory`               | `512Mi`             | Memory limit                                                                                                                |
+| `secretName`                            | `scout-off-secrets` | Name of the Kubernetes Secret                                                                                               |
+| `env.NODE_ENV`                          | `production`        | Node environment                                                                                                            |
+| `env.DB_DRIVER`                         | `sqlite`            | `sqlite` or `postgres`                                                                                                      |
 
 ### 5. Lint the chart
 
@@ -461,7 +690,108 @@ helm template scout-off-backend ./helm/scout-off-backend \
 
 This produces a Deployment, Service, ConfigMap, and (when `ingress.enabled=true`)
 an Ingress resource. The HPA and PodDisruptionBudget are only rendered when
-`hpa.enabled=true` / `pdb.enabled=true` respectively.
+`hpa.enabled=true` / `pdb.enabled=true` respectively. The ServiceMonitor and
+PrometheusRule are only rendered when `metrics.*.enabled=true` (see below).
+
+### 6a. Monitoring (Prometheus Operator)
+
+The chart can create Prometheus Operator resources. Both are **disabled by
+default**, so nothing changes unless you opt in, and both require the
+`monitoring.coreos.com/v1` CRDs (for example from kube-prometheus-stack).
+
+```bash
+helm upgrade --install scout-off-backend ./helm/scout-off-backend \
+  --set metrics.serviceMonitor.enabled=true \
+  --set metrics.prometheusRule.enabled=true \
+  --set metrics.serviceMonitor.additionalLabels.release=kube-prometheus-stack
+```
+
+**ServiceMonitor** — scrapes the chart's `http` service port at `/metrics`
+with a configurable `interval` and `scrapeTimeout`. When metrics auth is in
+place, point it at an existing Secret:
+
+```bash
+--set metrics.serviceMonitor.bearerTokenSecret.name=scout-off-metrics-token \
+--set metrics.serviceMonitor.bearerTokenSecret.key=token
+```
+
+**PrometheusRule** — ships alerts for the metrics the backend exports. Every
+threshold and `for` duration is a value, and each alert can be disabled:
+
+| Alert                       | Default expression                                          | Value path                                |
+| --------------------------- | ----------------------------------------------------------- | ----------------------------------------- |
+| `ScoutOffIndexerLagHigh`    | `indexer_ledger_lag > 100` for `10m`                        | `metrics.prometheusRule.rules.indexerLag` |
+| `ScoutOffWebhookDLQGrowing` | `sum(scout_off_webhook_dead_letters_total) > 100` for `15m` | `...rules.webhookDlqDepth`                |
+| `ScoutOffTierDivergence`    | `increase(scout_off_tier_divergence_total[1h]) > 0`         | `...rules.tierDivergence`                 |
+| `ScoutOffStuckPins`         | `stuck_pending_pins_count > 0` for `30m`                    | `...rules.stuckPins`                      |
+| `ScoutOffHigh5xxRate`       | 5xx/total ratio `> 0.05` for `5m`                           | `...rules.high5xxRate`                    |
+| `ScoutOffNotReady`          | pod not ready (`kube-state-metrics`), disabled by default   | `...rules.notReady`                       |
+
+Add your own rules with `metrics.prometheusRule.extraRules`. Each alert links
+to the [Prometheus alerts runbook](docs/runbook.md#prometheus-alerts).
+
+Validate the rendered CRDs locally:
+
+```bash
+helm template scout-off-backend ./helm/scout-off-backend \
+  --set metrics.serviceMonitor.enabled=true \
+  --set metrics.prometheusRule.enabled=true > /tmp/rendered.yaml
+
+# Optional: CRD schema validation (install kubeconform first)
+kubeconform -strict -summary \
+  -schema-location default \
+  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+  /tmp/rendered.yaml
+```
+
+`scripts/validate-helm-chart.sh` renders the chart with both resources enabled
+and runs `kubeconform` automatically when it is on `PATH`; otherwise the render
+assertions still run.
+
+### 6b. Image provenance, SBOM and signature verification
+
+The staging and mainnet deploy workflows build the release image, push it to
+GHCR (`ghcr.io/<owner>/<repo>`), sign the pushed **digest** keyless with cosign
+(via GitHub OIDC) and attach an SPDX SBOM attestation. Tags are
+`staging-<sha>`/`staging-latest` for staging and `mainnet-<sha>`/`latest` for
+mainnet. The SBOM is also uploaded as the `staging-sbom` / `mainnet-sbom`
+workflow artifact.
+
+Verify an image before running it:
+
+```bash
+IMAGE=ghcr.io/scout-off/scout-off-backend
+DIGEST=sha256:<digest printed by the publish-image job>
+
+# 1. Signature must come from this repository's deploy workflow on main.
+cosign verify \
+  --certificate-identity-regexp '^https://github.com/scout-off/scout-off-backend/\.github/workflows/deploy-mainnet\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "${IMAGE}@${DIGEST}"
+
+# 2. SBOM attestation must exist and match the same identity.
+cosign verify-attestation \
+  --type spdxjson \
+  --certificate-identity-regexp '^https://github.com/scout-off/scout-off-backend/\.github/workflows/deploy-mainnet\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "${IMAGE}@${DIGEST}"
+
+# 3. Inspect the SBOM.
+cosign download attestation "${IMAGE}@${DIGEST}" \
+  | jq -r '.payload' | base64 -d | jq -r '.predicate' > sbom.spdx.json
+```
+
+For staging images use the same commands with `deploy-staging\.yml` in the
+identity regexp.
+
+Pin the Helm release to the signed tag so the running image is the one that was
+verified: `--set image.tag=mainnet-<sha>`. Better still, pin by digest once your
+registry supports it (`image.repository` accepts
+`ghcr.io/scout-off/scout-off-backend@sha256:...` when the chart value is set
+with an empty tag).
+
+To **enforce** verification at admission time, see the Kyverno policy in
+[SECURITY.md → Supply chain](SECURITY.md#supply-chain-image-signing-and-sbom).
 
 ### 7. Uninstall
 
@@ -480,18 +810,18 @@ When two or more deployments (staging + production, or a blue/green pair) share 
 instance, cache keys must be namespaced so they cannot collide. Without a namespace, a cache
 write from staging could silently be served to production requests (or vice versa).
 
-| Variable | Default | Description |
-|---|---|---|
-| `CACHE_NAMESPACE` | `NODE_ENV` value | Prefix prepended to every cache key. |
-| `REDIS_URL` | _(unset — in-memory)_ | Redis connection URL. When unset, an in-memory store is used and namespacing is a no-op. |
-| `PLAYER_CACHE_TTL_MS` | `60000` | TTL for player list cache entries (ms). |
+| Variable              | Default               | Description                                                                              |
+| --------------------- | --------------------- | ---------------------------------------------------------------------------------------- |
+| `CACHE_NAMESPACE`     | `NODE_ENV` value      | Prefix prepended to every cache key.                                                     |
+| `REDIS_URL`           | _(unset — in-memory)_ | Redis connection URL. When unset, an in-memory store is used and namespacing is a no-op. |
+| `PLAYER_CACHE_TTL_MS` | `60000`               | TTL for player list cache entries (ms).                                                  |
 
 **Default behavior:** `CACHE_NAMESPACE` defaults to `NODE_ENV`, so `development`, `test`,
 `staging`, and `production` environments are always distinct out-of-the-box without any
 operator action.
 
 **When to override:** Set `CACHE_NAMESPACE` explicitly when two deployments share both the
-same `NODE_ENV` *and* the same Redis instance — e.g., two production pods in a blue/green
+same `NODE_ENV` _and_ the same Redis instance — e.g., two production pods in a blue/green
 cutover using separate logical namespaces:
 
 ```bash
@@ -503,6 +833,7 @@ CACHE_NAMESPACE=production-green
 ```
 
 > **Helm:** Add `CACHE_NAMESPACE` to the Kubernetes Secret alongside `REDIS_URL`:
+>
 > ```bash
 > kubectl create secret generic scout-off-secrets ... \
 >   --from-literal=REDIS_URL=redis://:password@host:6379 \
@@ -514,9 +845,9 @@ CACHE_NAMESPACE=production-green
 Server-to-server API keys default to a 90-day lifetime so that forgotten or leaked keys
 automatically decay rather than remaining valid indefinitely.
 
-| Variable | Default | Description |
-|---|---|---|
-| `API_KEY_DEFAULT_TTL_DAYS` | `90` | Default key lifetime in days. `0` disables automatic expiry. |
+| Variable                   | Default | Description                                                  |
+| -------------------------- | ------- | ------------------------------------------------------------ |
+| `API_KEY_DEFAULT_TTL_DAYS` | `90`    | Default key lifetime in days. `0` disables automatic expiry. |
 
 Callers can override the default at issuance time by passing `expiresInDays` in the
 `POST /api/scouts/:wallet/api-keys` request body (see [docs/auth.md](docs/auth.md#api-keys)).
@@ -581,12 +912,12 @@ CONNECTION_CONTRACT_ID=CEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE
 
 ### When to Set Each Per-Contract ID
 
-| Variable | Purpose | When to Set |
-|---|---|---|
-| `REGISTER_CONTRACT_ID` | Player registration contract | Multi-contract setup with separate registration logic |
-| `PROGRESS_CONTRACT_ID` | Milestone/progress tracking contract | Multi-contract setup with separate progress tracking |
-| `SUBSCRIPTION_CONTRACT_ID` | Subscription management contract | Multi-contract setup with separate subscription logic |
-| `CONNECTION_CONTRACT_ID` | Connection/relationship contract | Multi-contract setup with separate connection logic |
+| Variable                   | Purpose                              | When to Set                                           |
+| -------------------------- | ------------------------------------ | ----------------------------------------------------- |
+| `REGISTER_CONTRACT_ID`     | Player registration contract         | Multi-contract setup with separate registration logic |
+| `PROGRESS_CONTRACT_ID`     | Milestone/progress tracking contract | Multi-contract setup with separate progress tracking  |
+| `SUBSCRIPTION_CONTRACT_ID` | Subscription management contract     | Multi-contract setup with separate subscription logic |
+| `CONNECTION_CONTRACT_ID`   | Connection/relationship contract     | Multi-contract setup with separate connection logic   |
 
 If any per-contract ID is **not** set, the system falls back to `CONTRACT_ID`. If `CONTRACT_ID` itself is unset, operations using that contract will fail (the system requires at least one defined contract ID).
 
@@ -601,6 +932,7 @@ The event indexer (`src/services/indexer.ts`) currently assumes a **single contr
 ### Configuration Examples
 
 **Single-contract (simplest):**
+
 ```env
 CONTRACT_ID=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 NODE_ENV=production
@@ -609,6 +941,7 @@ NETWORK=mainnet
 ```
 
 **Multi-contract with per-contract IDs:**
+
 ```env
 CONTRACT_ID=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 REGISTER_CONTRACT_ID=CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
@@ -620,6 +953,7 @@ NETWORK=mainnet
 ```
 
 **Hybrid (partial multi-contract):**
+
 ```env
 CONTRACT_ID=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 PROGRESS_CONTRACT_ID=CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
@@ -665,10 +999,10 @@ It supports local paths, AWS S3, and Google Cloud Storage.
 
 ### Environment variables
 
-| Variable | Required | Description |
-|---|---|---|
-| `DB_PATH` | — | Path to the SQLite file (default: `scout-off.db`) |
-| `BACKUP_DEST` | ✅ | Backup destination — local path, `s3://…`, or `gs://…` |
+| Variable      | Required | Description                                            |
+| ------------- | -------- | ------------------------------------------------------ |
+| `DB_PATH`     | —        | Path to the SQLite file (default: `scout-off.db`)      |
+| `BACKUP_DEST` | ✅       | Backup destination — local path, `s3://…`, or `gs://…` |
 
 ### One-off backup
 
@@ -785,6 +1119,7 @@ For S3, configure an [Object Lifecycle rule](https://docs.aws.amazon.com/AmazonS
 For detailed documentation on rate limiting configuration, behavior, and namespacing, see [docs/rate-limiting.md](docs/rate-limiting.md).
 
 **Quick summary:**
+
 - Per-IP rate limiting via in-memory store (configurable window and max requests)
 - Per-wallet rate limiting for authenticated endpoints
 - Separate auth endpoint limits for brute-force protection
@@ -795,6 +1130,7 @@ For detailed documentation on rate limiting configuration, behavior, and namespa
 For detailed documentation on reindexing workflows, status polling, and operational considerations, see [docs/reindexing.md](docs/reindexing.md).
 
 **Quick summary:**
+
 - Reindex by posting to `POST /api/admin/indexer/reindex` with `{ fromLedger: N }`
 - Poll status via separate endpoint (exact URL TBD in docs/reindexing.md)
 - Single reindex at a time (singleton guard enforced)
@@ -809,12 +1145,12 @@ For detailed documentation on reindexing workflows, status polling, and operatio
 
 ## Health & Monitoring
 
-| Endpoint | Purpose |
-|---|---|
-| `GET /health` | Liveness check; includes Stellar RPC status |
-| `GET /ready` | Readiness probe; checks IPFS connectivity |
+| Endpoint                   | Purpose                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `GET /health`              | Liveness check; includes Stellar RPC status                                                                  |
+| `GET /ready`               | Readiness probe; checks IPFS connectivity                                                                    |
 | `GET /health/dependencies` | Operator incident probe; returns endpoint, version, and real round-trip latency per downstream (admin-gated) |
-| `GET /version` | Deployed package version and git commit SHA |
+| `GET /version`             | Deployed package version and git commit SHA                                                                  |
 
 Configure your load balancer or orchestrator to poll `/health` every 30 seconds.  
 Alert on consecutive failures (≥ 2) to catch Stellar RPC or IPFS outages early.
@@ -822,6 +1158,7 @@ Alert on consecutive failures (≥ 2) to catch Stellar RPC or IPFS outages early
 ### Incident Diagnosis & Downstream Dependencies (`GET /health/dependencies`)
 
 During partial outages or performance degradation, operators can call `GET /health/dependencies` (requires admin Bearer token auth) to inspect individual downstream dependencies:
+
 - **Stellar RPC**: Resolved endpoint, protocol version/health status, and live round-trip latency.
 - **Horizon**: Resolved endpoint, Horizon/Core version, and live round-trip latency.
 - **IPFS Gateway**: Resolved gateway endpoint, web server handshake string, and live round-trip latency.
@@ -829,23 +1166,52 @@ During partial outages or performance degradation, operators can call `GET /heal
 - **Database**: Resolved connection target, engine version (PostgreSQL or SQLite), and live query latency.
 
 Response example:
+
 ```json
 {
   "status": "ok",
   "dependencies": {
-    "stellar": { "endpoint": "https://soroban-testnet.stellar.org", "version": "healthy (protocol 20)", "status": "ok", "latencyMs": 142 },
-    "horizon": { "endpoint": "https://horizon-testnet.stellar.org", "version": "2.30.0", "status": "ok", "latencyMs": 85 },
-    "ipfs": { "endpoint": "https://gateway.pinata.cloud", "version": "nginx/1.22.1", "status": "ok", "latencyMs": 210 },
-    "redis": { "endpoint": "redis://***@127.0.0.1:6379", "version": "7.0.5", "status": "ok", "latencyMs": 3 },
-    "db": { "endpoint": "sqlite (./scout-off.db)", "version": "SQLite 3.39.5", "status": "ok", "latencyMs": 1 }
+    "stellar": {
+      "endpoint": "https://soroban-testnet.stellar.org",
+      "version": "healthy (protocol 20)",
+      "status": "ok",
+      "latencyMs": 142
+    },
+    "horizon": {
+      "endpoint": "https://horizon-testnet.stellar.org",
+      "version": "2.30.0",
+      "status": "ok",
+      "latencyMs": 85
+    },
+    "ipfs": {
+      "endpoint": "https://gateway.pinata.cloud",
+      "version": "nginx/1.22.1",
+      "status": "ok",
+      "latencyMs": 210
+    },
+    "redis": {
+      "endpoint": "redis://***@127.0.0.1:6379",
+      "version": "7.0.5",
+      "status": "ok",
+      "latencyMs": 3
+    },
+    "db": {
+      "endpoint": "sqlite (./scout-off.db)",
+      "version": "SQLite 3.39.5",
+      "status": "ok",
+      "latencyMs": 1
+    }
   }
 }
 ```
 
 Recommended metrics to track:
+
 - HTTP 5xx error rate
 - Event indexer lag (gap between latest on-chain event and last indexed event, exposed as `indexer_ledger_lag` on `GET /metrics`)
 - SQLite file size growth
+
+See [docs/metrics.md](docs/metrics.md) for every metric exported on `GET /metrics`, scrape configuration, and suggested alert rules.
 
 For what to do when these signals go wrong — indexer lag, stale tiers, missing webhooks, RPC/IPFS outages, DB slowness, plus reindex/replay, dead-letter drain, cache flush, circuit-breaker, and pause/unpause procedures — see the [Operator Runbook](docs/runbook.md).
 
@@ -855,7 +1221,7 @@ The `docker-compose.yml` configures a healthcheck on the backend service that po
 
 ```yaml
 healthcheck:
-  test: ["CMD", "wget", "--spider", "-q", "http://localhost:4000/health/liveness"]
+  test: ['CMD', 'wget', '--spider', '-q', 'http://localhost:4000/health/liveness']
   interval: 10s
   timeout: 5s
   retries: 3
@@ -863,6 +1229,10 @@ healthcheck:
 ```
 
 Docker marks the container `(healthy)` once the first probe succeeds. The `start_period` of 15 seconds gives the Express server time to initialize before probes are counted as failures. The `--spider` flag tells `wget` to perform a HEAD-only request without downloading the response body, keeping healthcheck logs quiet. Run `docker compose ps` to confirm the container status shows `(healthy)` after startup.
+
+### Init Process (tini)
+
+The runtime image runs Node under [tini](https://github.com/krallin/tini) (`ENTRYPOINT ["/sbin/tini", "--"]`). Node as PID 1 neither reaps zombie child processes nor gets default signal behaviour, so tini handles signal forwarding and zombie reaping. Graceful shutdown is preserved: `docker stop` sends SIGTERM to tini, which forwards it to Node and triggers the graceful shutdown sequence (`"Received SIGTERM, starting graceful shutdown..."`). If you run the image without its built-in entrypoint, use `docker run --init` or equivalent instead.
 
 ## Multi-Sig Admin Operations
 
@@ -904,11 +1274,13 @@ If any check fails, roll back to the previous build immediately.
 Staging uses a local blue-green deployment strategy to eliminate restart downtime.
 
 ### Topology
+
 - **Process Manager**: PM2 manages two identical Node.js services named `scout-off-backend-blue` (port 4000) and `scout-off-backend-green` (port 4001).
 - **Reverse Proxy**: Nginx routes traffic to the active slot.
 - **State**: The currently active slot is stored in a `.active-slot` file in the deployment root.
 
 ### Nginx Configuration Requirement
+
 To support dynamic traffic flipping, Nginx must be configured to use a dedicated upstream config block located at `/etc/nginx/conf.d/scout-off-upstream.conf`.
 
 1. Create the upstream config file:
@@ -926,13 +1298,16 @@ To support dynamic traffic flipping, Nginx must be configured to use a dedicated
    ```
 
 ### Manual Override & Rollback
+
 If you need to manually rollback traffic to the previously active slot:
+
 ```bash
 # From the deployment root path:
 bash scripts/deploy-staging.sh . rollback
 ```
 
 To manually view the PM2 processes:
+
 ```bash
 pm2 status
 pm2 logs scout-off-backend-blue

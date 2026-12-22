@@ -14,9 +14,14 @@ import { logger } from '../utils/logger';
 
 // ─── Validation ────────────────────────────────────────────────────────────────
 
-export const upsertNoteSchema = z.object({
-  note: z.string().min(1, 'Note text is required').max(10_000, 'Note must be 10 000 characters or fewer'),
-}).strict();
+export const upsertNoteSchema = z
+  .object({
+    note: z
+      .string()
+      .min(1, 'Note text is required')
+      .max(10_000, 'Note must be 10 000 characters or fewer'),
+  })
+  .strict();
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
@@ -31,14 +36,14 @@ export const upsertNoteSchema = z.object({
 export async function putScoutNote(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
-  const {playerId} = req.params as {playerId: string};
+  const { playerId } = req.params as { playerId: string };
   const parsed = upsertNoteSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
       success: false,
-      error: parsed.error.errors[0]?.message ?? 'Invalid request body',
+      error: parsed.error.issues[0]?.message ?? 'Invalid request body',
     });
     return;
   }
@@ -77,9 +82,9 @@ export async function putScoutNote(
 export async function getScoutNoteHandler(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
-  const {playerId} = req.params as {playerId: string};
+  const { playerId } = req.params as { playerId: string };
   const row = await getScoutNote(req.params.wallet as string, playerId);
 
   if (!row) {
@@ -108,7 +113,7 @@ export async function getScoutNoteHandler(
 export async function listScoutNotesHandler(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const rows = await getScoutNotes(req.params.wallet as string);
 
@@ -130,12 +135,17 @@ const MAX_NOTE_CONTENT_LENGTH = 2_000;
 /**
  * Zod schema for the note content field used by POST and PUT.
  */
-export const noteContentSchema = z.object({
-  content: z
-    .string()
-    .min(1, 'content is required')
-    .max(MAX_NOTE_CONTENT_LENGTH, `content must be ${MAX_NOTE_CONTENT_LENGTH} characters or fewer`),
-}).strict();
+export const noteContentSchema = z
+  .object({
+    content: z
+      .string()
+      .min(1, 'content is required')
+      .max(
+        MAX_NOTE_CONTENT_LENGTH,
+        `content must be ${MAX_NOTE_CONTENT_LENGTH} characters or fewer`,
+      ),
+  })
+  .strict();
 
 /**
  * POST /api/scouts/:wallet/players/:playerId/notes
@@ -152,18 +162,18 @@ export const noteContentSchema = z.object({
 export async function createPlayerNote(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const parsed = noteContentSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
       success: false,
-      error: parsed.error.errors[0]?.message ?? 'Invalid request body',
+      error: parsed.error.issues[0]?.message ?? 'Invalid request body',
     });
     return;
   }
 
-  const {playerId} = req.params as {playerId: string};
+  const { playerId } = req.params as { playerId: string };
   const sanitized = sanitizeInput(parsed.data.content);
   const now = Math.floor(Date.now() / 1000);
 
@@ -175,7 +185,12 @@ export async function createPlayerNote(
     updated_at: now,
   });
 
-  logger.info({ scout: req.params.wallet as string, playerId, noteId: id, action: 'player_note_created' });
+  logger.info({
+    scout: req.params.wallet as string,
+    playerId,
+    noteId: id,
+    action: 'player_note_created',
+  });
 
   res.status(201).json({
     success: true,
@@ -203,9 +218,9 @@ export async function createPlayerNote(
 export async function listPlayerNotes(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
-  const {playerId} = req.params as {playerId: string};
+  const { playerId } = req.params as { playerId: string };
   const rows = await getScoutPlayerNotes(req.params.wallet as string, playerId);
 
   res.json({
@@ -237,9 +252,9 @@ export async function listPlayerNotes(
 export async function updatePlayerNote(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
-  const {playerId, noteId} = req.params as {playerId: string, noteId: string};
+  const { playerId, noteId } = req.params as { playerId: string; noteId: string };
   const id = parseInt(noteId, 10);
   if (isNaN(id)) {
     res.status(400).json({ success: false, error: 'Invalid note id' });
@@ -250,7 +265,7 @@ export async function updatePlayerNote(
   if (!parsed.success) {
     res.status(400).json({
       success: false,
-      error: parsed.error.errors[0]?.message ?? 'Invalid request body',
+      error: parsed.error.issues[0]?.message ?? 'Invalid request body',
     });
     return;
   }
@@ -270,7 +285,12 @@ export async function updatePlayerNote(
     return;
   }
 
-  logger.info({ scout: req.params.wallet as string, playerId, noteId: id, action: 'player_note_updated' });
+  logger.info({
+    scout: req.params.wallet as string,
+    playerId,
+    noteId: id,
+    action: 'player_note_updated',
+  });
 
   res.json({
     success: true,
@@ -298,9 +318,9 @@ export async function updatePlayerNote(
 export async function deletePlayerNote(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
-  const {playerId, noteId} = req.params as {playerId: string, noteId: string};
+  const { playerId, noteId } = req.params as { playerId: string; noteId: string };
   const id = parseInt(noteId, 10);
   if (isNaN(id)) {
     res.status(400).json({ success: false, error: 'Invalid note id' });
@@ -314,7 +334,12 @@ export async function deletePlayerNote(
     return;
   }
 
-  logger.info({ scout: req.params.wallet as string, playerId, noteId: id, action: 'player_note_deleted' });
+  logger.info({
+    scout: req.params.wallet as string,
+    playerId,
+    noteId: id,
+    action: 'player_note_deleted',
+  });
 
   res.json({ success: true, data: { removed: true, id } });
 }

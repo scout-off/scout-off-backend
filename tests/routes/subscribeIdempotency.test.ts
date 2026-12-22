@@ -92,16 +92,14 @@ jest.mock('../../src/db', () => {
       return true;
     }),
 
-    updateIdempotencyRecord: jest.fn(
-      (key: string, statusCode: number, body: unknown) => {
-        const record = idempotencyStore.get(key);
-        if (record) {
-          record.status_code = statusCode;
-          record.response = JSON.stringify(body);
-          record.status = 'complete';
-        }
-      },
-    ),
+    updateIdempotencyRecord: jest.fn((key: string, statusCode: number, body: unknown) => {
+      const record = idempotencyStore.get(key);
+      if (record) {
+        record.status_code = statusCode;
+        record.response = JSON.stringify(body);
+        record.status = 'complete';
+      }
+    }),
 
     saveIdempotencyRecord: jest.fn((key: string, statusCode: number, body: unknown) => {
       idempotencyStore.set(key, {
@@ -116,11 +114,7 @@ jest.mock('../../src/db', () => {
 
 import app from '../../src/app';
 import { purchaseSubscription } from '../../src/services/stellar';
-import {
-  getIdempotencyRecord,
-  claimIdempotencyKey,
-  updateIdempotencyRecord,
-} from '../../src/db';
+import { getIdempotencyRecord, claimIdempotencyKey, updateIdempotencyRecord } from '../../src/db';
 import { inFlightLock } from '../../src/utils/inflightLock';
 
 const mockPurchase = purchaseSubscription as jest.Mock;
@@ -197,6 +191,7 @@ describe('POST /api/scouts/:wallet/subscribe — idempotency', () => {
       .send(VALID_BODY);
 
     expect(first.status).toBe(201);
+    expect(first.headers['idempotent-replayed']).toBeUndefined();
     expect(mockPurchase).toHaveBeenCalledTimes(1);
 
     // Second request with the same key — must return cached response.
@@ -207,6 +202,7 @@ describe('POST /api/scouts/:wallet/subscribe — idempotency', () => {
       .send(VALID_BODY);
 
     expect(second.status).toBe(201);
+    expect(second.headers['idempotent-replayed']).toBe('true');
     expect(second.body).toEqual(first.body);
     // No additional on-chain call must have been made.
     expect(mockPurchase).toHaveBeenCalledTimes(1);

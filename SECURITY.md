@@ -6,11 +6,11 @@ Security patches are released for the current major version line. Older
 versions are supported for a grace period after a new major release, after
 which they receive critical patches only at maintainer discretion.
 
-| Version | Status            | Support ends     |
-| ------- | ----------------- | ---------------- |
-| 2.x     | ✅ Active support  | Current          |
-| 1.x     | ⚠️ Security-only  | 2026-12-31       |
-| < 1.0   | ❌ Unsupported    | —                |
+| Version | Status            | Support ends |
+| ------- | ----------------- | ------------ |
+| 2.x     | ✅ Active support | Current      |
+| 1.x     | ⚠️ Security-only  | 2026-12-31   |
+| < 1.0   | ❌ Unsupported    | —            |
 
 ### Disclosure SLA
 
@@ -29,7 +29,7 @@ execution, unrestricted data exfiltration, or total auth bypass with no
 preconditions. **High** vulnerabilities require some preconditions (e.g. a
 valid account) but still bypass core security boundaries.
 
-These timelines are commitments to the *reporter*, not guarantees of a public
+These timelines are commitments to the _reporter_, not guarantees of a public
 fix — the complexity of a fix and the need for ecosystem coordination (e.g.
 coordinating with Stellar testnet reset windows) may extend the patch timeline.
 When a delay beyond the targeted window is needed, we will communicate the
@@ -58,12 +58,12 @@ puts all ScoutOff users at risk.
 
 ### What to Expect
 
-| Timeline     | Action                                                                    |
-| ------------ | ------------------------------------------------------------------------- |
-| 0–48 hours   | Acknowledgement of receipt                                                |
-| 0–7 days     | Initial severity assessment and resolution timeline communicated to you   |
-| 7–30 days    | Patch developed and reviewed (timeline depends on severity and complexity) |
-| After patch  | Coordinated public disclosure with credit to the reporter (if desired)    |
+| Timeline    | Action                                                                     |
+| ----------- | -------------------------------------------------------------------------- |
+| 0–48 hours  | Acknowledgement of receipt                                                 |
+| 0–7 days    | Initial severity assessment and resolution timeline communicated to you    |
+| 7–30 days   | Patch developed and reviewed (timeline depends on severity and complexity) |
+| After patch | Coordinated public disclosure with credit to the reporter (if desired)     |
 
 We follow a coordinated disclosure model. We will credit reporters in the
 release notes unless you prefer to remain anonymous.
@@ -105,11 +105,81 @@ We thank all responsible security researchers who help keep ScoutOff safe.
 Reporters who follow this policy will be credited in the relevant release notes
 (unless they request anonymity).
 
+## Supply chain: image signing and SBOM
+
+Container images for staging and mainnet are built by the deploy workflows
+(`.github/workflows/deploy-staging.yml`, `.github/workflows/deploy-mainnet.yml`)
+with Docker Buildx, which produces SLSA provenance (`provenance: mode=max`) and
+an SBOM attestation. The pushed digest is then signed **keyless** with cosign
+using GitHub's OIDC token — there is no long-lived signing key to leak. An SPDX
+SBOM is generated with Syft and attached with `cosign attest`; the same file is
+uploaded as a workflow artifact.
+
+The mainnet workflow verifies the signature (`cosign verify`) before the deploy
+job is allowed to run, so an image that was not produced by this repository's
+`main` branch cannot reach production through the pipeline.
+
+### Verifying an image manually
+
+```bash
+IMAGE=ghcr.io/scout-off/scout-off-backend
+DIGEST=sha256:<digest>
+
+cosign verify \
+  --certificate-identity-regexp '^https://github.com/scout-off/scout-off-backend/\.github/workflows/deploy-mainnet\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "${IMAGE}@${DIGEST}"
+
+cosign verify-attestation --type spdxjson \
+  --certificate-identity-regexp '^https://github.com/scout-off/scout-off-backend/\.github/workflows/deploy-mainnet\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "${IMAGE}@${DIGEST}"
+```
+
+### Enforcing verification with Kyverno
+
+```yaml
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-scout-off-images
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: verify-keyless-signature-and-sbom
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [scout-off]
+      verifyImages:
+        - imageReferences:
+            - 'ghcr.io/scout-off/scout-off-backend*'
+          attestors:
+            - entries:
+                - keyless:
+                    subject: 'https://github.com/scout-off/scout-off-backend/.github/workflows/deploy-mainnet.yml@refs/heads/main'
+                    issuer: 'https://token.actions.githubusercontent.com'
+          attestations:
+            - predicateType: https://spdx.dev/Document
+              attestors:
+                - entries:
+                    - keyless:
+                        subject: 'https://github.com/scout-off/scout-off-backend/.github/workflows/deploy-mainnet.yml@refs/heads/main'
+                        issuer: 'https://token.actions.githubusercontent.com'
+```
+
+Sigstore's policy-controller (`ClusterImagePolicy`) can express the same rules;
+the important parts are the keyless issuer, the exact workflow identity, and
+requiring the SPDX attestation rather than only the signature.
+
 ## Incident Response & Audit Trails
 
 When a security incident or audit occurs, the platform provides a tamper-evident audit trail for investigation and compliance:
 
 **See [docs/audit-log.md](docs/audit-log.md)** for:
+
 - Complete audit schema and what actions are logged
 - Hash-chain verification procedures to detect tampering
 - Using `GET /api/admin/audit/verify` to validate chain integrity

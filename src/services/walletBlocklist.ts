@@ -27,19 +27,13 @@
  */
 
 import { EventEmitter } from 'events';
+import { encodeTracedMessage } from '../utils/traceContext';
 import { logger } from '../utils/logger';
+import config from '../config';
 import { getRedisClient } from './redis';
-import {
-  blockWalletDb,
-  unblockWalletDb,
-  isWalletBlocklistedDb,
-  listBlockedWalletsDb,
-} from '../db';
+import { blockWalletDb, unblockWalletDb, isWalletBlocklistedDb, listBlockedWalletsDb } from '../db';
 
 // ─── Configuration ────────────────────────────────────────────────────────────
-
-/** How long a cached blocklist entry is trusted before a fresh DB read. */
-const CACHE_TTL_MS = parseInt(process.env.WALLET_BLOCKLIST_CACHE_TTL_MS ?? '30000', 10);
 
 /** Redis pub/sub channels for cross-instance security events. */
 const REDIS_CHANNEL_WALLET_BLOCKED = 'security:wallet_blocked';
@@ -84,21 +78,21 @@ export async function blocklistWallet(wallet: string, reason: string | null = nu
   try {
     await blockWalletDb(wallet, reason);
     blockedCache.set(wallet, Date.now());
-    
+
     // Emit locally to terminate this instance's SSE sessions immediately
     emitter.emit(BLOCKED_EVENT, wallet);
-    
+
     // Publish to Redis pub/sub so other instances receive the event within ~1s
     const redis = getRedisClient();
     if (redis) {
       try {
-        await redis.publish(REDIS_CHANNEL_WALLET_BLOCKED, JSON.stringify({ wallet }));
+        await redis.publish(REDIS_CHANNEL_WALLET_BLOCKED, encodeTracedMessage({ wallet }));
       } catch (err) {
         logger.warn(`[walletBlocklist] Redis publish failed for ${wallet}:`, err);
         // Continue; in-process effect still works, cross-instance effect deferred to sweep
       }
     }
-    
+
     logger.warn(`[walletBlocklist] wallet blocked: ${wallet}`);
   } catch (err) {
     logger.error(`[walletBlocklist] block failed for ${wallet}:`, err);
@@ -111,13 +105,13 @@ export async function unblocklistWallet(wallet: string): Promise<boolean> {
   try {
     const removed = await unblockWalletDb(wallet);
     blockedCache.delete(wallet);
-    
+
     if (removed) {
       // Publish unblock event to Redis pub/sub
       const redis = getRedisClient();
       if (redis) {
         try {
-          await redis.publish(REDIS_CHANNEL_WALLET_UNBLOCKED, JSON.stringify({ wallet }));
+          await redis.publish(REDIS_CHANNEL_WALLET_UNBLOCKED, encodeTracedMessage({ wallet }));
         } catch (err) {
           logger.warn(`[walletBlocklist] Redis publish failed for unblock ${wallet}:`, err);
         }
@@ -133,11 +127,13 @@ export async function unblocklistWallet(wallet: string): Promise<boolean> {
 
 /**
  * Cache-first blocklist check. At most one fresh DB read per wallet per
- * CACHE_TTL_MS — safe to call on connection setup, never on keep-alive ticks.
+ * config.cache.walletBlocklistTtlMs — safe to call on connection setup, never
+ * on keep-alive ticks.
  */
 export async function isWalletBlocklisted(wallet: string): Promise<boolean> {
   const lastChecked = blockedCache.get(wallet);
-  const cacheFresh = lastChecked !== undefined && Date.now() - lastChecked < CACHE_TTL_MS;
+  const cacheFresh =
+    lastChecked !== undefined && Date.now() - lastChecked < config.cache.walletBlocklistTtlMs;
   if (cacheFresh) return true; // cached as blocked
   return refreshWallet(wallet);
 }

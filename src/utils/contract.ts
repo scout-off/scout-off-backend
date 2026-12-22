@@ -10,6 +10,8 @@ import {
 } from '@stellar/stellar-sdk';
 import { server, networkPassphrase } from '../services/stellar';
 import { correlationMemoFromContext, recordTxCorrelation } from '../services/txCorrelation';
+import { ContractExecutionError } from './contractErrors';
+export { ContractExecutionError } from './contractErrors';
 import config from '../config';
 
 // ─── Typed errors ─────────────────────────────────────────────────────────────
@@ -25,13 +27,6 @@ export class ContractTimeoutError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ContractTimeoutError';
-  }
-}
-
-export class ContractExecutionError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ContractExecutionError';
   }
 }
 
@@ -96,7 +91,7 @@ export async function invokeContract(
   let sendResult;
   try {
     sendResult = await server.sendTransaction(preparedTx);
-    if (sendResult.hash) recordTxCorrelation(sendResult.hash);
+    if (sendResult.hash) await recordTxCorrelation(sendResult.hash);
   } catch (err) {
     throw new ContractNetworkError(`Submit request failed: ${(err as Error).message}`);
   }
@@ -110,7 +105,9 @@ export async function invokeContract(
 
   while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
     if (Date.now() >= deadline) {
-      throw new ContractTimeoutError(`Transaction ${sendResult.hash} not confirmed within ${timeoutMs}ms`);
+      throw new ContractTimeoutError(
+        `Transaction ${sendResult.hash} not confirmed within ${timeoutMs}ms`,
+      );
     }
     await new Promise((r) => setTimeout(r, 1000));
     getResult = await server.getTransaction(sendResult.hash);

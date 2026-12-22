@@ -1,5 +1,4 @@
-import { Router } from 'express';
-import express from 'express';
+import express, { Router } from 'express';
 import {
   getStats,
   getAllEvents,
@@ -30,26 +29,80 @@ import {
 } from '../controllers/adminController';
 import { withdrawFeesSchema, withdrawFeesV2Schema } from '../controllers/adminFeesController';
 import { revokeTokenSchema } from '../controllers/adminTokenController';
-import { reindexSchema } from '../controllers/adminIndexerController';
-import { bulkValidatorImportSchema, updatePlatformFeeSchema } from '../controllers/adminActionsController';
+import {
+  reindexSchema,
+  listUnprocessed,
+  retryUnprocessed,
+  listUnprocessedQuerySchema,
+} from '../controllers/adminIndexerController';
+import {
+  bulkValidatorImportSchema,
+  updatePlatformFeeSchema,
+} from '../controllers/adminActionsController';
 import { importPlayers, importPlayersBodySchema } from '../controllers/adminPlayerImportController';
-import { adminDeactivatePlayer, adminReactivatePlayer, deactivateBodySchema } from '../controllers/adminPlayerDeactivationController';
-import { getFeatureFlags, updateFeatureFlag, toggleFeatureFlag, updateFeatureFlagBodySchema, toggleFlagBodySchema } from '../controllers/featureFlagsController';
+import {
+  adminDeactivatePlayer,
+  adminReactivatePlayer,
+  deactivateBodySchema,
+} from '../controllers/adminPlayerDeactivationController';
+import {
+  getFeatureFlags,
+  updateFeatureFlag,
+  toggleFeatureFlag,
+  updateFeatureFlagBodySchema,
+  toggleFlagBodySchema,
+} from '../controllers/featureFlagsController';
 import { exportEvents } from '../controllers/exportController';
-import { listDeadLetters, replayDeadLetter, purgeOldDeadLetters, requeueDeadLetter, purgeDeadLetter } from '../controllers/webhookAdminController';
-import { setIpReputationController, getIpReputationController, setIpReputationSchema } from '../controllers/ipReputationController';
-import { triggerReindex, reindexStatusHandler, reindexBodySchema, reindexBodyShapeSchema, cancelReindexHandler } from '../controllers/reindexController';
-import { triggerReplay, replayStatusHandler, replayBodySchema, replayBodyShapeSchema } from '../controllers/replayController';
+import {
+  listWalletSessions,
+  revokeAllWalletSessions,
+} from '../controllers/adminWalletSessionsController';
+import {
+  listDeadLetters,
+  replayDeadLetter,
+  purgeOldDeadLetters,
+  requeueDeadLetter,
+  purgeDeadLetter,
+} from '../controllers/webhookAdminController';
+import {
+  setIpReputationController,
+  getIpReputationController,
+  setIpReputationSchema,
+} from '../controllers/ipReputationController';
+import {
+  triggerReindex,
+  reindexStatusHandler,
+  reindexBodyShapeSchema,
+  cancelReindexHandler,
+} from '../controllers/reindexController';
+import {
+  triggerReplay,
+  replayStatusHandler,
+  replayBodyShapeSchema,
+} from '../controllers/replayController';
 import { requireRole } from '../middleware/auth';
+import { auditRead } from '../middleware/auditRead';
 import { idempotency } from '../middleware/idempotency';
-import { ipAllowlistMiddleware } from '../middleware/ipAllowlist';
+import { ipAllowlistMiddleware, noStoreMiddleware } from '../middleware/ipAllowlist';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
 import { rateLimit } from '../middleware/rateLimit';
 import { createTimeout } from '../middleware/timeout';
-import { validateBody, validateJsonBodyOrPassThrough } from '../middleware/validate';
-import { validatorWalletSchema } from '../validators/admin';
+import {
+  validateBody,
+  validateJsonBodyOrPassThrough,
+  validateQuery,
+  validateParams,
+} from '../middleware/validate';
+import {
+  validatorWalletSchema,
+  validatorStatsRangeSchema,
+  walletAddressSchema,
+} from '../validators/admin';
 import { emptyBodySchema, ignoredBodySchema } from '../validators/emptyBody';
 import config from '../config';
+import { getRetentionDryRun } from '../controllers/retentionController';
+import { getEncryptionStatusEndpoint } from '../controllers/encryptionController';
+import { adminReactivateWebhook } from '../controllers/webhookSubscriptionController';
 
 /** Stricter rate limit for bulk import — 5 requests per minute per IP (relaxed in tests). */
 const importRateLimit = rateLimit({
@@ -59,6 +112,11 @@ const importRateLimit = rateLimit({
 });
 
 const router = Router();
+
+// Admin responses (including exports and errors) must never be cached by a
+// browser, proxy or CDN. Registered first so the headers are set even when a
+// later middleware (e.g. the IP allowlist) rejects the request.
+router.use(noStoreMiddleware);
 
 // Enforce IP allowlist for all admin endpoints (no-op when ADMIN_IP_ALLOWLIST is unset)
 router.use(ipAllowlistMiddleware);
@@ -71,7 +129,8 @@ router.use(ipAllowlistMiddleware);
  * @response 200 { success: true, data: { players, milestones, subscriptions, events } }
  * @auth Bearer (admin role required)
  */
-router.route('/stats')
+router
+  .route('/stats')
   .get(requireRole('admin'), getStats)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
@@ -85,7 +144,8 @@ router.route('/stats')
  * @response 400 { success: false, error: string } - Invalid date range
  * @auth Bearer (admin role required)
  */
-router.route('/events')
+router
+  .route('/events')
   .get(requireRole('admin'), getAllEvents)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
@@ -107,8 +167,9 @@ router.route('/events')
  * @response 403 { success: false, error: string } - Non-admin role
  * @auth Bearer (admin role required)
  */
-router.route('/events/export')
-  .get(createTimeout(120_000), requireRole('admin'), exportEvents)
+router
+  .route('/events/export')
+  .get(createTimeout(120_000), requireRole('admin'), auditRead('admin_events_export'), exportEvents)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
 /**
@@ -132,7 +193,8 @@ router.route('/events/export')
  * @response 409 { success: false, error: string } - No fees available
  * @auth Bearer (admin role required)
  */
-router.route('/fees')
+router
+  .route('/fees')
   .get(requireRole('admin'), getFeeSummary)
   .post(requireRole('admin'), validateBody(withdrawFeesSchema), withdrawFeesController)
   .all(methodNotAllowed(['GET', 'POST', 'HEAD']));
@@ -160,8 +222,14 @@ router.route('/fees')
  * @response 503 { success: false, error } — transient network error (retryable)
  * @auth Bearer (admin role required)
  */
-router.route('/fees/withdraw')
-  .post(requireRole('admin'), idempotency, validateBody(withdrawFeesV2Schema), withdrawFeesV2Controller)
+router
+  .route('/fees/withdraw')
+  .post(
+    requireRole('admin'),
+    idempotency,
+    validateBody(withdrawFeesV2Schema),
+    withdrawFeesV2Controller,
+  )
   .all(methodNotAllowed(['POST']));
 
 /**
@@ -173,8 +241,9 @@ router.route('/fees/withdraw')
  * @response 200 { success: true, data: AuditLogRow[], total, limit, offset }
  * @auth Bearer (admin role required)
  */
-router.route('/audit')
-  .get(requireRole('admin'), getAuditLog)
+router
+  .route('/audit')
+  .get(requireRole('admin'), auditRead('admin_audit_log'), getAuditLog)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
 /**
@@ -190,8 +259,9 @@ router.route('/audit')
  * @response 400 { success: false, error: string } - Invalid eventType or date range
  * @auth Bearer (admin role required)
  */
-router.route('/audit/trail')
-  .get(requireRole('admin'), getAuditTrail)
+router
+  .route('/audit/trail')
+  .get(requireRole('admin'), auditRead('admin_audit_trail'), getAuditTrail)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
 /**
@@ -202,7 +272,8 @@ router.route('/audit/trail')
  * @response 200 { success: true, data: { valid, brokenAtId, reason?, rowsChecked } }
  * @auth Bearer (admin role required)
  */
-router.route('/audit/verify')
+router
+  .route('/audit/verify')
   .get(requireRole('admin'), getAuditChainVerification)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
@@ -216,7 +287,8 @@ router.route('/audit/verify')
  * @response 200 { success: true, data: ValidatorRow[] }
  * @auth Bearer (admin role required)
  */
-router.route('/validators')
+router
+  .route('/validators')
   .get(requireRole('admin'), listValidators)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
@@ -233,7 +305,8 @@ router.route('/validators')
  * @response 403 { success: false, error: string } - Non-admin role
  * @auth Bearer (admin role required)
  */
-router.route('/validators/register')
+router
+  .route('/validators/register')
   .post(requireRole('admin'), validateBody(validatorWalletSchema), registerValidator)
   .all(methodNotAllowed(['POST']));
 
@@ -250,7 +323,10 @@ router.route('/validators/register')
  * @response 400 { success: false, error: string } - Validation error
  * @auth Bearer (admin role required)
  */
-router.post('/validators/bulk-import', requireRole('admin'), validateBody(bulkValidatorImportSchema), bulkValidatorImport);
+router
+  .route('/validators/bulk-import')
+  .post(requireRole('admin'), validateBody(bulkValidatorImportSchema), bulkValidatorImport)
+  .all(methodNotAllowed(['POST']));
 
 /**
  * POST /api/admin/validators/revoke
@@ -265,7 +341,8 @@ router.post('/validators/bulk-import', requireRole('admin'), validateBody(bulkVa
  * @response 403 { success: false, error: string } - Non-admin role
  * @auth Bearer (admin role required)
  */
-router.route('/validators/revoke')
+router
+  .route('/validators/revoke')
   .post(requireRole('admin'), validateBody(validatorWalletSchema), revokeValidator)
   .all(methodNotAllowed(['POST']));
 
@@ -288,16 +365,18 @@ router.route('/validators/revoke')
  * @response 403 { success: false, error: string } - Non-admin role
  * @auth Bearer (admin role required)
  */
-router.post(
-  '/validators/import',
-  requireRole('admin'),
-  // Parse text/csv and text/plain bodies as raw strings so the controller
-  // can handle CSV formatting. JSON bodies are already parsed by the global
-  // express.json() middleware in app.ts.
-  express.text({ type: ['text/csv', 'text/plain'], limit: '1mb' }),
-  validateJsonBodyOrPassThrough(importValidatorsBodySchema),
-  importValidators,
-);
+router
+  .route('/validators/import')
+  .post(
+    requireRole('admin'),
+    // Parse text/csv and text/plain bodies as raw strings so the controller
+    // can handle CSV formatting. JSON bodies are already parsed by the global
+    // express.json() middleware in app.ts.
+    express.text({ type: ['text/csv', 'text/plain'], limit: '1mb' }),
+    validateJsonBodyOrPassThrough(importValidatorsBodySchema),
+    importValidators,
+  )
+  .all(methodNotAllowed(['POST']));
 
 /**
  * POST /api/admin/players/import
@@ -320,14 +399,16 @@ router.post(
  * @response 403 { success: false, error: string } - Non-admin role
  * @auth Bearer (admin role required)
  */
-router.post(
-  '/players/import',
-  importRateLimit,
-  requireRole('admin'),
-  express.text({ type: ['text/csv', 'text/plain'], limit: '1mb' }),
-  validateJsonBodyOrPassThrough(importPlayersBodySchema),
-  importPlayers,
-);
+router
+  .route('/players/import')
+  .post(
+    importRateLimit,
+    requireRole('admin'),
+    express.text({ type: ['text/csv', 'text/plain'], limit: '1mb' }),
+    validateJsonBodyOrPassThrough(importPlayersBodySchema),
+    importPlayers,
+  )
+  .all(methodNotAllowed(['POST']));
 
 /**
  * POST /api/admin/players/:playerId/deactivate
@@ -343,7 +424,8 @@ router.post(
  * @response 409 { success: false, error } — player already deactivated
  * @auth Bearer (admin role required)
  */
-router.route('/players/:playerId/deactivate')
+router
+  .route('/players/:playerId/deactivate')
   .post(requireRole('admin'), validateBody(deactivateBodySchema), adminDeactivatePlayer)
   .all(methodNotAllowed(['POST']));
 
@@ -359,7 +441,8 @@ router.route('/players/:playerId/deactivate')
  * @response 409 { success: false, error } — player already active
  * @auth Bearer (admin role required)
  */
-router.route('/players/:playerId/reactivate')
+router
+  .route('/players/:playerId/reactivate')
   .post(requireRole('admin'), validateBody(emptyBodySchema), adminReactivatePlayer)
   .all(methodNotAllowed(['POST']));
 
@@ -374,7 +457,8 @@ router.route('/players/:playerId/reactivate')
  * @response 403 { success: false, error: string } - Non-admin role
  * @auth Bearer (admin role required)
  */
-router.route('/contract/pause')
+router
+  .route('/contract/pause')
   .post(requireRole('admin'), validateBody(emptyBodySchema), pauseContract)
   .all(methodNotAllowed(['POST']));
 
@@ -389,7 +473,8 @@ router.route('/contract/pause')
  * @response 403 { success: false, error: string } - Non-admin role
  * @auth Bearer (admin role required)
  */
-router.route('/contract/unpause')
+router
+  .route('/contract/unpause')
   .post(requireRole('admin'), validateBody(emptyBodySchema), unpauseContract)
   .all(methodNotAllowed(['POST']));
 
@@ -407,8 +492,14 @@ router.route('/contract/unpause')
  * @response 403 { success: false, error: string } - Non-admin role
  * @auth Bearer (admin role required)
  */
-router.route('/introspect')
-  .post(requireRole('admin'), validateBody(ignoredBodySchema), introspectToken)
+router
+  .route('/introspect')
+  .post(
+    requireRole('admin'),
+    auditRead('token_introspection'),
+    validateBody(ignoredBodySchema),
+    introspectToken,
+  )
   .all(methodNotAllowed(['POST']));
 
 /**
@@ -426,8 +517,54 @@ router.route('/introspect')
  * @response 403 { success: false, error: string } - Non-admin role
  * @auth Bearer (admin role required)
  */
-router.route('/tokens/revoke')
+router
+  .route('/tokens/revoke')
   .post(requireRole('admin'), validateBody(revokeTokenSchema), revokeTokenController)
+  .all(methodNotAllowed(['POST']));
+
+/**
+ * GET /api/admin/wallets/:wallet/sessions
+ *
+ * Lists every active (not superseded, not revoked, not expired)
+ * refresh-token session for a wallet: jti, issuedAt, expiresAt,
+ * userAgent/IP hash.
+ *
+ * @param wallet {string} - Stellar public key of the wallet
+ * @response 200 { success: true, data: { wallet, sessions: SessionView[], count } }
+ * @response 400 { success: false, error: string } - Invalid wallet address
+ * @response 401 { success: false, error: string } - Missing token
+ * @response 403 { success: false, error: string } - Non-admin role
+ * @auth Bearer (admin role required)
+ */
+router
+  .route('/wallets/:wallet/sessions')
+  .get(requireRole('admin'), validateParams(walletAddressSchema), listWalletSessions)
+  .all(methodNotAllowed(['GET', 'HEAD']));
+
+/**
+ * POST /api/admin/wallets/:wallet/sessions/revoke-all
+ *
+ * Revokes every active refresh-token session for a wallet: blocks every
+ * active jti in the token blocklist (Redis pipeline), sets the per-wallet
+ * `tokens_valid_after` cutoff so access tokens issued before it are rejected
+ * by requireAuth even before they expire, terminates the wallet's open SSE
+ * streams, and audit-logs the action.
+ *
+ * @param wallet {string} - Stellar public key of the wallet
+ * @response 200 { success: true, data: { wallet, revokedCount, tokensValidAfter, message } }
+ * @response 400 { success: false, error: string } - Invalid wallet address
+ * @response 401 { success: false, error: string } - Missing token
+ * @response 403 { success: false, error: string } - Non-admin role
+ * @auth Bearer (admin role required)
+ */
+router
+  .route('/wallets/:wallet/sessions/revoke-all')
+  .post(
+    requireRole('admin'),
+    validateParams(walletAddressSchema),
+    validateBody(emptyBodySchema),
+    revokeAllWalletSessions,
+  )
   .all(methodNotAllowed(['POST']));
 
 /**
@@ -442,23 +579,69 @@ router.route('/tokens/revoke')
  * @response 400 { success: false, error: string } - Invalid fromLedger
  * @auth Bearer (admin role required)
  */
-router.route('/indexer/reindex')
+router
+  .route('/indexer/reindex')
   .post(requireRole('admin'), validateBody(reindexSchema), reindex)
+  .all(methodNotAllowed(['POST']));
+
+/**
+ * GET /api/admin/indexer/unprocessed
+ *
+ * Paginated list of contract events the indexer could not apply (unknown topic
+ * or decode failure), newest first. Each row carries the raw topic/value XDR
+ * needed to replay the event once the decoder is fixed.
+ *
+ * @summary List contract events the indexer could not apply.
+ * @query page {number} - 1-based page number (default 1)
+ * @query pageSize {number} - Page size, 1-100 (default 20)
+ * @query reason {unknown_type|decode_error} - Optional filter by failure reason
+ * @response 200 { success: true, data: UnprocessedEvent[], total, page, pageSize }
+ * @response 400 { success: false, error: string } - Invalid query parameters
+ * @auth Bearer (admin role required)
+ */
+router
+  .route('/indexer/unprocessed')
+  .get(requireRole('admin'), validateQuery(listUnprocessedQuerySchema), listUnprocessed)
+  .all(methodNotAllowed(['GET', 'HEAD']));
+
+/**
+ * POST /api/admin/indexer/unprocessed/:id/retry
+ *
+ * Reruns the indexer's apply path for a stored unprocessed event after a
+ * decoder fix. On success the unprocessed row is removed; on failure it is
+ * kept and the failure detail is returned.
+ *
+ * @summary Replay a stored unprocessed event after a decoder fix.
+ * @param id {number} - Id of the stored unprocessed event
+ * @response 200 { success: true, data: { id, status, detail } }
+ * @response 404 { success: false, error: string } - Unknown id
+ * @auth Bearer (admin role required)
+ */
+router
+  .route('/indexer/unprocessed/:id/retry')
+  .post(requireRole('admin'), validateBody(emptyBodySchema), retryUnprocessed)
   .all(methodNotAllowed(['POST']));
 
 /**
  * GET /api/admin/validators/:wallet/stats
  *
- * Returns a validator's lifetime milestone approval/rejection counts.
- * Unknown wallets return zeroed counts rather than 404.
+ * Returns stats for a registered validator wallet. Unknown wallets (never
+ * registered) return 404 VALIDATOR_NOT_FOUND; revoked validators return stats
+ * with status 'revoked'. Optional from/to query params restrict the
+ * approval/rejection counts, median approval latency and last_action_at to the
+ * given window.
  *
  * @param wallet {string} - Validator's Stellar public key
- * @response 200 { success: true, data: { wallet, milestones_approved, milestones_rejected } }
- * @response 400 { success: false, error: string } - Invalid Stellar address
+ * @query from {string} - Optional inclusive lower bound (ISO 8601) on event time
+ * @query to {string} - Optional inclusive upper bound (ISO 8601) on event time (max 366-day range)
+ * @response 200 { success: true, data: { wallet, status, milestones_approved, milestones_rejected, pending_assigned, median_approval_seconds, last_action_at } }
+ * @response 400 { success: false, error: string } - Invalid Stellar address or query parameters
+ * @response 404 { success: false, error: string } - Wallet was never registered as a validator
  * @auth Bearer (admin role required)
  */
-router.route('/validators/:wallet/stats')
-  .get(requireRole('admin'), getValidatorStatsEndpoint)
+router
+  .route('/validators/:wallet/stats')
+  .get(requireRole('admin'), validateQuery(validatorStatsRangeSchema), getValidatorStatsEndpoint)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
 /**
@@ -479,7 +662,8 @@ router.route('/validators/:wallet/stats')
  * @response 200 { success: true, data: FeatureFlag }
  * @auth Bearer (admin role required)
  */
-router.route('/feature-flags')
+router
+  .route('/feature-flags')
   .get(requireRole('admin'), getFeatureFlags)
   .put(requireRole('admin'), validateBody(updateFeatureFlagBodySchema), updateFeatureFlag)
   .all(methodNotAllowed(['GET', 'PUT', 'HEAD']));
@@ -498,7 +682,8 @@ router.route('/feature-flags')
  * @response 404 Flag not found
  * @auth Bearer (admin role required)
  */
-router.route('/feature-flags/:name')
+router
+  .route('/feature-flags/:name')
   .put(requireRole('admin'), validateBody(toggleFlagBodySchema), toggleFeatureFlag)
   .all(methodNotAllowed(['PUT']));
 
@@ -512,7 +697,8 @@ router.route('/feature-flags/:name')
  * @response 200 { success: true, data: PendingAction[] }
  * @auth Bearer (admin role required)
  */
-router.route('/actions/pending')
+router
+  .route('/actions/pending')
   .get(requireRole('admin'), getPendingActions)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
@@ -526,7 +712,8 @@ router.route('/actions/pending')
  * @response 404 { success: false, error: string } - Action not found
  * @auth Bearer (admin role required)
  */
-router.route('/actions/:id')
+router
+  .route('/actions/:id')
   .get(requireRole('admin'), getPendingActionById)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
@@ -546,7 +733,8 @@ router.route('/actions/:id')
  * @response 410 { success: false, error } - Action expired
  * @auth Bearer (admin role required)
  */
-router.route('/actions/:id/approve')
+router
+  .route('/actions/:id/approve')
   .post(requireRole('admin'), validateBody(emptyBodySchema), approvePendingAction)
   .all(methodNotAllowed(['POST']));
 
@@ -567,8 +755,14 @@ router.route('/actions/:id/approve')
  * @response 422 { success: false, error: string } - range > 10 000 ledgers or invalid range
  * @auth Bearer (admin role required)
  */
-router.route('/reindex')
-  .post(createTimeout(0), requireRole('admin'), validateBody(reindexBodyShapeSchema), triggerReindex)
+router
+  .route('/reindex')
+  .post(
+    createTimeout(0),
+    requireRole('admin'),
+    validateBody(reindexBodyShapeSchema),
+    triggerReindex,
+  )
   .all(methodNotAllowed(['POST']));
 
 /**
@@ -588,7 +782,8 @@ router.route('/reindex')
  * }
  * @auth Bearer (admin role required)
  */
-router.route('/reindex/status')
+router
+  .route('/reindex/status')
   .get(requireRole('admin'), reindexStatusHandler)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
@@ -608,7 +803,8 @@ router.route('/reindex/status')
  * @response 409 { success: false, error: string } - no job running
  * @auth Bearer (admin role required)
  */
-router.route('/reindex/cancel')
+router
+  .route('/reindex/cancel')
   .post(requireRole('admin'), validateBody(emptyBodySchema), cancelReindexHandler)
   .all(methodNotAllowed(['POST']));
 
@@ -629,7 +825,8 @@ router.route('/reindex/cancel')
  * @response 422 { success: false, error: string } - range ≥ 200 or invalid range
  * @auth Bearer (admin role required)
  */
-router.route('/events/replay')
+router
+  .route('/events/replay')
   .post(requireRole('admin'), validateBody(replayBodyShapeSchema), triggerReplay)
   .all(methodNotAllowed(['POST']));
 
@@ -654,7 +851,8 @@ router.route('/events/replay')
  * }
  * @auth Bearer (admin role required)
  */
-router.route('/events/replay/status')
+router
+  .route('/events/replay/status')
   .get(requireRole('admin'), replayStatusHandler)
   .all(methodNotAllowed(['GET', 'HEAD']));
 
@@ -677,8 +875,9 @@ router.route('/events/replay/status')
  * @response 400 { success: false, error: string } - Invalid olderThanDays
  * @auth Bearer (admin role required)
  */
-router.route('/webhooks/dead-letters')
-  .get(requireRole('admin'), listDeadLetters)
+router
+  .route('/webhooks/dead-letters')
+  .get(requireRole('admin'), auditRead('webhook_dead_letters'), listDeadLetters)
   .delete(requireRole('admin'), purgeOldDeadLetters)
   .all(methodNotAllowed(['GET', 'DELETE', 'HEAD']));
 
@@ -696,7 +895,8 @@ router.route('/webhooks/dead-letters')
  * @response 502 { success: false, message, error, data: { id, status: 'pending', retryCount } } - Delivery failed
  * @auth Bearer (admin role required)
  */
-router.route('/webhooks/dead-letters/:id/requeue')
+router
+  .route('/webhooks/dead-letters/:id/requeue')
   .post(requireRole('admin'), validateBody(emptyBodySchema), requeueDeadLetter)
   .all(methodNotAllowed(['POST']));
 
@@ -711,7 +911,8 @@ router.route('/webhooks/dead-letters/:id/requeue')
  * @response 404 { success: false, error: string } - Not found
  * @auth Bearer (admin role required)
  */
-router.route('/webhooks/dead-letters/:id')
+router
+  .route('/webhooks/dead-letters/:id')
   .delete(requireRole('admin'), purgeDeadLetter)
   .all(methodNotAllowed(['DELETE']));
 
@@ -730,8 +931,26 @@ router.route('/webhooks/dead-letters/:id')
  * @response 502 { success: false, message, error, data: { id, status: 'pending', retryCount } } - Delivery failed
  * @auth Bearer (admin role required)
  */
-router.route('/webhooks/:id/replay')
+router
+  .route('/webhooks/:id/replay')
   .post(requireRole('admin'), validateBody(emptyBodySchema), replayDeadLetter)
+  .all(methodNotAllowed(['POST']));
+
+/**
+ * POST /api/admin/webhooks/:id/reactivate
+ *
+ * Reactivate a suspended webhook subscription (#1512). Sends a test ping first
+ * and reactivates only if it succeeds.
+ *
+ * @param id {integer} - Webhook subscription row ID
+ * @response 200 { success: true, data: { id, url, status: 'active' } }
+ * @response 404 { success: false, error: string } - Subscription not found
+ * @response 502 { success: false, error: string } - Test ping failed
+ * @auth Bearer (admin role required)
+ */
+router
+  .route('/webhooks/:id/reactivate')
+  .post(requireRole('admin'), validateBody(emptyBodySchema), adminReactivateWebhook)
   .all(methodNotAllowed(['POST']));
 
 /**
@@ -747,7 +966,8 @@ router.route('/webhooks/:id/replay')
  * @response 400 { success: false, error: string } - Validation error
  * @auth Bearer (admin role required)
  */
-router.route('/ip-allowlist')
+router
+  .route('/ip-allowlist')
   .post(requireRole('admin'), validateBody(setIpReputationSchema), setIpReputationController)
   .all(methodNotAllowed(['POST']));
 
@@ -760,8 +980,13 @@ router.route('/ip-allowlist')
  * @response 400 { success: false, error: string } - :ip is not a valid IPv4/IPv6 address
  * @auth Bearer (admin role required)
  */
-router.route('/ip-reputation/:ip')
-  .get(requireRole('admin'), getIpReputationController)
+router
+  .route('/ip-reputation/:ip')
+  .get(
+    requireRole('admin'),
+    auditRead('ip_reputation', (req) => String(req.params.ip)),
+    getIpReputationController,
+  )
   .all(methodNotAllowed(['GET', 'HEAD']));
 
 /**
@@ -776,7 +1001,14 @@ router.route('/ip-reputation/:ip')
  * @response 200 { success: true, data: WebhookDeliveryRow[], total, limit, offset }
  * @auth Bearer (admin role required)
  */
-router.get('/webhooks/:id/deliveries', requireRole('admin'), getWebhookDeliveriesEndpoint);
+router
+  .route('/webhooks/:id/deliveries')
+  .get(
+    requireRole('admin'),
+    auditRead('webhook_deliveries', (req) => String(req.params.id)),
+    getWebhookDeliveriesEndpoint,
+  )
+  .all(methodNotAllowed(['GET', 'HEAD']));
 
 /**
  * GET /api/admin/webhooks/:id/summary
@@ -788,7 +1020,10 @@ router.get('/webhooks/:id/deliveries', requireRole('admin'), getWebhookDeliverie
  * @response 200 { success: true, data: WebhookDeliverySummary }
  * @auth Bearer (admin role required)
  */
-router.get('/webhooks/:id/summary', requireRole('admin'), getWebhookDeliverySummaryEndpoint);
+router
+  .route('/webhooks/:id/summary')
+  .get(requireRole('admin'), getWebhookDeliverySummaryEndpoint)
+  .all(methodNotAllowed(['GET', 'HEAD']));
 
 /**
  * POST /api/admin/fees/config
@@ -802,6 +1037,31 @@ router.get('/webhooks/:id/summary', requireRole('admin'), getWebhookDeliverySumm
  * @response 400 { success: false, error: string }
  * @auth Bearer (admin role required)
  */
-router.post('/fees/config', requireRole('admin'), validateBody(updatePlatformFeeSchema), updatePlatformFeeController);
+router
+  .route('/fees/config')
+  .post(requireRole('admin'), validateBody(updatePlatformFeeSchema), updatePlatformFeeController)
+  .all(methodNotAllowed(['POST']));
+
+/**
+ * GET /api/admin/retention/dry-run
+ * Preview retention candidate counts without deleting rows or writing archives.
+ * @response 200 { success: true, dryRun: true, data: RetentionResult[] }
+ */
+router
+  .route('/retention/dry-run')
+  .get(requireRole('admin'), getRetentionDryRun)
+  .all(methodNotAllowed(['GET']));
+
+/**
+ * GET /api/admin/encryption/status
+ * Ciphertext counts per encryption key id for scout notes and webhook secrets
+ * (#1513). A key can be retired once its count is 0 everywhere.
+ * @response 200 { success: true, data: { notes, webhook } }
+ * @auth Bearer (admin role required)
+ */
+router
+  .route('/encryption/status')
+  .get(requireRole('admin'), getEncryptionStatusEndpoint)
+  .all(methodNotAllowed(['GET']));
 
 export default router;

@@ -131,7 +131,8 @@ function applyZodBase(name, args, scope, seen, state) {
       return { schema: { type: 'array', items: inner.schema } };
     }
     case 'record': {
-      const inner = convert(args[0], scope, seen, { required: true });
+      // z.record(value) or z.record(key, value) — the value schema is always last.
+      const inner = convert(args[args.length - 1], scope, seen, { required: true });
       return { schema: { type: 'object', additionalProperties: inner.schema } };
     }
     case 'union': {
@@ -262,7 +263,10 @@ function applyModifier(methodName, args, base, state, scope, seen) {
       // shape of what a client is expected to send.
       break;
     case 'refine': {
-      description = [description, 'Additional validation is applied beyond this schema — see the route handler.']
+      description = [
+        description,
+        'Additional validation is applied beyond this schema — see the route handler.',
+      ]
         .filter(Boolean)
         .join(' ');
       break;

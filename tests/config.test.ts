@@ -326,10 +326,7 @@ describe('config.pinata.gateways fallback', () => {
     process.env.IPFS_GATEWAYS = 'https://a.example.com, https://b.example.com';
     jest.resetModules();
     const { default: config } = await import('../src/config');
-    expect(config.pinata.gateways).toEqual([
-      'https://a.example.com',
-      'https://b.example.com',
-    ]);
+    expect(config.pinata.gateways).toEqual(['https://a.example.com', 'https://b.example.com']);
   });
 });
 
@@ -361,6 +358,7 @@ describe('parseNumericEnv validation', () => {
     'EVIDENCE_MAX_BYTES',
     'ADMIN_ACTION_TTL_MS',
     'COMPRESSION_THRESHOLD',
+    'SLOW_QUERY_THRESHOLD_MS',
   ];
 
   beforeEach(() => {
@@ -648,5 +646,591 @@ describe('parseNumericEnv validation', () => {
     const cfg = await loadConfig();
     expect(cfg.compressionThresholdBytes).toBe(512);
     delete process.env.COMPRESSION_THRESHOLD_BYTES;
+  });
+
+  // ── SLOW_QUERY_THRESHOLD_MS (#1828) ─────────────────────────────────────────
+  //
+  // The threshold is read once into config.slowQueryThresholdMs (src/config.ts)
+  // and src/db/query.ts uses that value for slow-query logging instead of
+  // reading the env var directly. These cover the default, an override, the
+  // min boundary, and that bad values fail validation with a clear message.
+
+  it('SLOW_QUERY_THRESHOLD_MS: default is 50 when unset', async () => {
+    delete process.env.SLOW_QUERY_THRESHOLD_MS;
+    const cfg = await loadConfig();
+    expect(cfg.slowQueryThresholdMs).toBe(50);
+  });
+
+  it('SLOW_QUERY_THRESHOLD_MS: valid value 100 loads without error', async () => {
+    process.env.SLOW_QUERY_THRESHOLD_MS = '100';
+    const cfg = await loadConfig();
+    expect(cfg.slowQueryThresholdMs).toBe(100);
+  });
+
+  it('SLOW_QUERY_THRESHOLD_MS: 0 is valid (min is 0, logs every query)', async () => {
+    process.env.SLOW_QUERY_THRESHOLD_MS = '0';
+    const cfg = await loadConfig();
+    expect(cfg.slowQueryThresholdMs).toBe(0);
+  });
+
+  it('SLOW_QUERY_THRESHOLD_MS: non-numeric string throws naming SLOW_QUERY_THRESHOLD_MS', async () => {
+    process.env.SLOW_QUERY_THRESHOLD_MS = 'not-a-number';
+    await expectThrowsContaining('SLOW_QUERY_THRESHOLD_MS');
+  });
+
+  it('SLOW_QUERY_THRESHOLD_MS: -1 is below min (0) and throws naming SLOW_QUERY_THRESHOLD_MS', async () => {
+    process.env.SLOW_QUERY_THRESHOLD_MS = '-1';
+    await expectThrowsContaining('SLOW_QUERY_THRESHOLD_MS');
+  });
+});
+
+describe('config.reindex validation', () => {
+  const vars = [
+    'REINDEX_BATCH_SIZE',
+    'REINDEX_BATCH_DELAY_MS',
+    'REINDEX_CATCHUP_BATCH_SIZE',
+    'REINDEX_CATCHUP_THRESHOLD',
+    'REINDEX_RATE_LIMIT_BACKOFF_MS',
+  ];
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of vars) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    process.env.JWT_SECRET = 'test-secret';
+  });
+
+  afterEach(() => {
+    for (const key of vars) {
+      if (savedEnv[key] !== undefined) {
+        process.env[key] = savedEnv[key];
+      } else {
+        delete process.env[key];
+      }
+    }
+    jest.resetModules();
+  });
+
+  async function loadConfig() {
+    jest.resetModules();
+    return (await import('../src/config')).default;
+  }
+
+  it('uses defaults when unset', async () => {
+    const cfg = await loadConfig();
+    expect(cfg.reindex).toEqual({
+      batchSize: 100,
+      batchDelayMs: 50,
+      catchupBatchSize: 500,
+      catchupThreshold: 500,
+      rateLimitBackoffMs: 2000,
+    });
+  });
+
+  it('reads valid values from the environment', async () => {
+    process.env.REINDEX_BATCH_SIZE = '250';
+    process.env.REINDEX_BATCH_DELAY_MS = '0';
+    process.env.REINDEX_CATCHUP_BATCH_SIZE = '800';
+    process.env.REINDEX_CATCHUP_THRESHOLD = '1000';
+    process.env.REINDEX_RATE_LIMIT_BACKOFF_MS = '5000';
+    const cfg = await loadConfig();
+    expect(cfg.reindex).toEqual({
+      batchSize: 250,
+      batchDelayMs: 0,
+      catchupBatchSize: 800,
+      catchupThreshold: 1000,
+      rateLimitBackoffMs: 5000,
+    });
+  });
+
+  it.each([
+    ['REINDEX_BATCH_SIZE', '0'],
+    ['REINDEX_BATCH_SIZE', '10001'],
+    ['REINDEX_BATCH_SIZE', 'abc'],
+    ['REINDEX_BATCH_DELAY_MS', '-1'],
+    ['REINDEX_CATCHUP_BATCH_SIZE', '0'],
+    ['REINDEX_CATCHUP_BATCH_SIZE', '10001'],
+    ['REINDEX_CATCHUP_THRESHOLD', '0'],
+    ['REINDEX_RATE_LIMIT_BACKOFF_MS', '0'],
+  ])('%s=%s fails at startup', async (name, value) => {
+    process.env[name] = value;
+    jest.resetModules();
+    await expect(import('../src/config')).rejects.toThrow(name);
+  });
+});
+
+describe('config .env loading', () => {
+  const PROBE = 'DOTENV_LOADING_PROBE';
+  const saved = { ...process.env };
+  let tmpDir: string;
+  let cwdSpy: jest.SpyInstance;
+  let infoSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const fs = require('fs') as typeof import('fs');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const os = require('os') as typeof import('os');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const path = require('path') as typeof import('path');
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scout-off-dotenv-'));
+    fs.writeFileSync(path.join(tmpDir, '.env'), `${PROBE}=from-dotenv\n`);
+    cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(tmpDir);
+    infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
+    delete process.env[PROBE];
+    delete process.env.DOTENV_ENABLED;
+  });
+
+  afterEach(() => {
+    cwdSpy.mockRestore();
+    infoSpy.mockRestore();
+    process.env = { ...saved };
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    (require('fs') as typeof import('fs')).rmSync(tmpDir, { recursive: true, force: true });
+    jest.resetModules();
+  });
+
+  async function importConfigAs(env: string) {
+    process.env.NODE_ENV = env;
+    process.env.ADMIN_WALLET = 'GADMINWALLET1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    process.env.JWT_SECRET = 'k8Zq3vN1pW7xR4tY9bM2cF6hJ0lD5sGaQe';
+    process.env.PLATFORM_SECRET_KEY = 'SPLATFORMSECRETKEY1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    process.env.SEP10_SERVER_SECRET = 'SSEP10SERVERSECRET1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    process.env.API_KEY_LOOKUP_SECRET = 'a'.repeat(64);
+    jest.resetModules();
+    await import('../src/config');
+  }
+
+  it.each(['production', 'staging'])('does not load .env when NODE_ENV=%s', async (env) => {
+    await importConfigAs(env);
+    expect(process.env[PROBE]).toBeUndefined();
+  });
+
+  it('loads .env in production when DOTENV_ENABLED=true', async () => {
+    process.env.DOTENV_ENABLED = 'true';
+    await importConfigAs('production');
+    expect(process.env[PROBE]).toBe('from-dotenv');
+    expect(infoSpy).toHaveBeenCalledWith('[config] loaded .env file');
+  });
+
+  it.each(['development', 'test'])('still loads .env when NODE_ENV=%s', async (env) => {
+    await importConfigAs(env);
+    expect(process.env[PROBE]).toBe('from-dotenv');
+  });
+});
+
+describe('config.sse validation', () => {
+  const vars = [
+    'SSE_KEEPALIVE_INTERVAL_MS',
+    'SSE_AUTH_SWEEP_INTERVAL_MS',
+    'SSE_MAX_CONNECTIONS',
+    'SSE_MAX_CONNECTIONS_PER_WALLET',
+    'SSE_RETRY_MS',
+  ];
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of vars) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    process.env.JWT_SECRET = 'test-secret';
+  });
+
+  afterEach(() => {
+    for (const key of vars) {
+      if (savedEnv[key] !== undefined) {
+        process.env[key] = savedEnv[key];
+      } else {
+        delete process.env[key];
+      }
+    }
+    jest.resetModules();
+  });
+
+  async function loadConfig() {
+    jest.resetModules();
+    return (await import('../src/config')).default;
+  }
+
+  it('uses defaults when unset', async () => {
+    const cfg = await loadConfig();
+    expect(cfg.sse).toEqual({
+      keepaliveIntervalMs: 15000,
+      authSweepIntervalMs: 30000,
+      maxConnections: 0,
+      maxConnectionsPerWallet: 5,
+      retryMs: 5000,
+    });
+  });
+
+  it('reads valid values from the environment', async () => {
+    process.env.SSE_KEEPALIVE_INTERVAL_MS = '20000';
+    process.env.SSE_AUTH_SWEEP_INTERVAL_MS = '60000';
+    process.env.SSE_MAX_CONNECTIONS = '100';
+    process.env.SSE_MAX_CONNECTIONS_PER_WALLET = '0';
+    process.env.SSE_RETRY_MS = '2500';
+    const cfg = await loadConfig();
+    expect(cfg.sse).toEqual({
+      keepaliveIntervalMs: 20000,
+      authSweepIntervalMs: 60000,
+      maxConnections: 100,
+      maxConnectionsPerWallet: 0,
+      retryMs: 2500,
+    });
+  });
+
+  it.each([
+    ['SSE_KEEPALIVE_INTERVAL_MS', 'abc'],
+    ['SSE_KEEPALIVE_INTERVAL_MS', '999'],
+    ['SSE_KEEPALIVE_INTERVAL_MS', '120001'],
+    ['SSE_AUTH_SWEEP_INTERVAL_MS', '0'],
+    ['SSE_AUTH_SWEEP_INTERVAL_MS', '600001'],
+    ['SSE_MAX_CONNECTIONS', '-1'],
+    ['SSE_MAX_CONNECTIONS_PER_WALLET', 'abc'],
+    ['SSE_MAX_CONNECTIONS_PER_WALLET', '-1'],
+    ['SSE_RETRY_MS', '0'],
+  ])('%s=%s fails at startup', async (name, value) => {
+    process.env[name] = value;
+    jest.resetModules();
+    await expect(import('../src/config')).rejects.toThrow(name);
+  });
+});
+
+describe('config.cache validation', () => {
+  const vars = [
+    'CACHE_MAX_ENTRIES',
+    'CACHE_MAX_SIZE',
+    'PLAYER_CACHE_MAX_SIZE',
+    'FEATURE_FLAG_CACHE_TTL_MS',
+    'WALLET_BLOCKLIST_CACHE_TTL_MS',
+  ];
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of vars) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    process.env.JWT_SECRET = 'test-secret';
+  });
+
+  afterEach(() => {
+    for (const key of vars) {
+      if (savedEnv[key] !== undefined) {
+        process.env[key] = savedEnv[key];
+      } else {
+        delete process.env[key];
+      }
+    }
+    jest.resetModules();
+  });
+
+  async function loadConfig() {
+    jest.resetModules();
+    return (await import('../src/config')).default;
+  }
+
+  it('uses defaults when unset', async () => {
+    const cfg = await loadConfig();
+    expect(cfg.cache).toEqual({
+      maxEntries: 1000,
+      maxSize: 1000,
+      playerMaxSize: 1000,
+      featureFlagTtlMs: 5000,
+      walletBlocklistTtlMs: 30000,
+    });
+  });
+
+  it('reads valid values from the environment', async () => {
+    process.env.CACHE_MAX_ENTRIES = '200';
+    process.env.CACHE_MAX_SIZE = '300';
+    process.env.PLAYER_CACHE_MAX_SIZE = '400';
+    process.env.FEATURE_FLAG_CACHE_TTL_MS = '0';
+    process.env.WALLET_BLOCKLIST_CACHE_TTL_MS = '10000';
+    const cfg = await loadConfig();
+    expect(cfg.cache).toEqual({
+      maxEntries: 200,
+      maxSize: 300,
+      playerMaxSize: 400,
+      featureFlagTtlMs: 0,
+      walletBlocklistTtlMs: 10000,
+    });
+  });
+
+  it.each([
+    ['CACHE_MAX_ENTRIES', '0'],
+    ['CACHE_MAX_ENTRIES', 'abc'],
+    ['CACHE_MAX_SIZE', '0'],
+    ['PLAYER_CACHE_MAX_SIZE', '-5'],
+    ['FEATURE_FLAG_CACHE_TTL_MS', '-1'],
+    ['FEATURE_FLAG_CACHE_TTL_MS', 'abc'],
+    ['WALLET_BLOCKLIST_CACHE_TTL_MS', '-1'],
+  ])('%s=%s fails at startup', async (name, value) => {
+    process.env[name] = value;
+    jest.resetModules();
+    await expect(import('../src/config')).rejects.toThrow(name);
+  });
+});
+
+describe('config.admin.ipAllowlist validation', () => {
+  const savedAdminIpAllowlist = process.env.ADMIN_IP_ALLOWLIST;
+  const savedContractId = process.env.CONTRACT_ID;
+  const savedJwtSecret = process.env.JWT_SECRET;
+
+  beforeEach(() => {
+    process.env.CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+    process.env.JWT_SECRET = 'test-secret';
+  });
+
+  afterEach(() => {
+    if (savedAdminIpAllowlist !== undefined) {
+      process.env.ADMIN_IP_ALLOWLIST = savedAdminIpAllowlist;
+    } else {
+      delete process.env.ADMIN_IP_ALLOWLIST;
+    }
+    process.env.CONTRACT_ID = savedContractId;
+    process.env.JWT_SECRET = savedJwtSecret;
+    jest.resetModules();
+  });
+
+  it('defaults to an empty array when ADMIN_IP_ALLOWLIST is unset', async () => {
+    delete process.env.ADMIN_IP_ALLOWLIST;
+    jest.resetModules();
+    const { default: cfg } = await import('../src/config');
+    expect(cfg.admin.ipAllowlist).toEqual([]);
+  });
+
+  it('defaults to an empty array when ADMIN_IP_ALLOWLIST is empty/whitespace', async () => {
+    process.env.ADMIN_IP_ALLOWLIST = '  ,  ';
+    jest.resetModules();
+    const { default: cfg } = await import('../src/config');
+    expect(cfg.admin.ipAllowlist).toEqual([]);
+  });
+
+  it('parses a comma-separated list of IPs and CIDRs, trimmed', async () => {
+    process.env.ADMIN_IP_ALLOWLIST = '10.0.0.1, 192.168.1.0/24 , 10.0.0.0/8';
+    jest.resetModules();
+    const { default: cfg } = await import('../src/config');
+    expect(cfg.admin.ipAllowlist).toEqual(['10.0.0.1', '192.168.1.0/24', '10.0.0.0/8']);
+  });
+
+  it.each(['not-an-ip', '999.999.999.999/24', '10.0.0.0/33', '10.0.0.0/abc', 'bad-entry,10.0.0.1'])(
+    'throws naming ADMIN_IP_ALLOWLIST for an invalid entry %s',
+    async (value) => {
+      process.env.ADMIN_IP_ALLOWLIST = value;
+      jest.resetModules();
+      await expect(import('../src/config')).rejects.toThrow('ADMIN_IP_ALLOWLIST');
+    },
+  );
+});
+
+describe('config.graphql.milestoneLoaderConcurrency', () => {
+  const VAR = 'MILESTONE_LOADER_CONCURRENCY';
+  let savedEnv: string | undefined;
+
+  beforeEach(() => {
+    savedEnv = process.env[VAR];
+    delete process.env[VAR];
+    process.env.JWT_SECRET = 'test-secret';
+  });
+
+  afterEach(() => {
+    if (savedEnv !== undefined) {
+      process.env[VAR] = savedEnv;
+    } else {
+      delete process.env[VAR];
+    }
+    jest.resetModules();
+  });
+
+  async function loadConfig() {
+    jest.resetModules();
+    return (await import('../src/config')).default;
+  }
+
+  it('defaults to 8 when env var is unset', async () => {
+    const cfg = await loadConfig();
+    expect(cfg.graphql.milestoneLoaderConcurrency).toBe(8);
+  });
+
+  it('reads override from MILESTONE_LOADER_CONCURRENCY', async () => {
+    process.env[VAR] = '4';
+    const cfg = await loadConfig();
+    expect(cfg.graphql.milestoneLoaderConcurrency).toBe(4);
+  });
+
+  it('throws at startup when MILESTONE_LOADER_CONCURRENCY is invalid', async () => {
+    process.env[VAR] = 'abc';
+    jest.resetModules();
+    await expect(import('../src/config')).rejects.toThrow(VAR);
+  });
+});
+
+describe('config.authLockout validation', () => {
+  const vars = [
+    'AUTH_FAIL_THRESHOLD',
+    'AUTH_FAIL_WINDOW_MS',
+    'AUTH_LOCKOUT_BASE_MS',
+    'AUTH_LOCKOUT_MAX_MS',
+  ];
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of vars) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    process.env.JWT_SECRET = 'test-secret';
+  });
+
+  afterEach(() => {
+    for (const key of vars) {
+      if (savedEnv[key] !== undefined) {
+        process.env[key] = savedEnv[key];
+      } else {
+        delete process.env[key];
+      }
+    }
+    jest.resetModules();
+  });
+
+  async function loadConfig() {
+    jest.resetModules();
+    return (await import('../src/config')).default;
+  }
+
+  it('uses correct defaults when unset', async () => {
+    const cfg = await loadConfig();
+    expect(cfg.authLockout).toEqual({
+      threshold: 5,
+      windowMs: 15 * 60 * 1000,
+      baseMs: 30_000,
+      maxMs: 15 * 60 * 1000,
+    });
+  });
+
+  it('reads valid overrides from the environment', async () => {
+    process.env.AUTH_FAIL_THRESHOLD = '10';
+    process.env.AUTH_FAIL_WINDOW_MS = '60000';
+    process.env.AUTH_LOCKOUT_BASE_MS = '5000';
+    process.env.AUTH_LOCKOUT_MAX_MS = '300000';
+    const cfg = await loadConfig();
+    expect(cfg.authLockout).toEqual({
+      threshold: 10,
+      windowMs: 60000,
+      baseMs: 5000,
+      maxMs: 300000,
+    });
+  });
+
+  it.each([
+    ['AUTH_FAIL_THRESHOLD', '0'],
+    ['AUTH_FAIL_THRESHOLD', 'abc'],
+    ['AUTH_FAIL_WINDOW_MS', '0'],
+    ['AUTH_FAIL_WINDOW_MS', 'xyz'],
+    ['AUTH_LOCKOUT_BASE_MS', '0'],
+    ['AUTH_LOCKOUT_BASE_MS', 'nan'],
+    ['AUTH_LOCKOUT_MAX_MS', '0'],
+    ['AUTH_LOCKOUT_MAX_MS', 'nan'],
+  ])('%s=%s fails validation at startup', async (name, value) => {
+    process.env[name] = value;
+    jest.resetModules();
+    await expect(import('../src/config')).rejects.toThrow(name);
+  });
+
+  it('fails when AUTH_LOCKOUT_BASE_MS > AUTH_LOCKOUT_MAX_MS', async () => {
+    process.env.AUTH_LOCKOUT_BASE_MS = '60000';
+    process.env.AUTH_LOCKOUT_MAX_MS = '30000';
+    jest.resetModules();
+    await expect(import('../src/config')).rejects.toThrow('AUTH_LOCKOUT_BASE_MS');
+  });
+});
+
+describe('central metrics and API docs config (#1832, #1834)', () => {
+  const names = [
+    'NODE_ENV',
+    'METRICS_ENABLED',
+    'METRICS_LEGACY_MS',
+    'API_DOCS_MODE',
+    'API_DOCS_HIDE_ADMIN',
+    'JWT_SECRET',
+    'CONTRACT_ID',
+    'ADMIN_WALLET',
+    'PLATFORM_SECRET_KEY',
+    'SEP10_SERVER_SECRET',
+    'API_KEY_LOOKUP_SECRET',
+  ];
+  const saved = new Map<string, string | undefined>();
+
+  beforeEach(() => {
+    for (const key of names) {
+      saved.set(key, process.env[key]);
+      delete process.env[key];
+    }
+    process.env.NODE_ENV = 'test';
+    process.env.JWT_SECRET = 'test-secret';
+    process.env.CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+  });
+  afterEach(() => {
+    for (const key of names) {
+      const original = saved.get(key);
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    }
+    jest.resetModules();
+  });
+  async function load(nodeEnv = 'test') {
+    process.env.NODE_ENV = nodeEnv;
+    if (nodeEnv === 'production' || nodeEnv === 'staging') {
+      process.env.ADMIN_WALLET = 'GADMINWALLET1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+      process.env.JWT_SECRET = 'k8Zq3vN1pW7xR4tY9bM2cF6hJ0lD5sGaQe';
+    }
+    if (nodeEnv !== 'test') {
+      process.env.PLATFORM_SECRET_KEY = 'SPLATFORMSECRETKEY1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    }
+    if (nodeEnv === 'production') {
+      process.env.SEP10_SERVER_SECRET = 'SSEP10SERVERSECRET1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+      process.env.API_KEY_LOOKUP_SECRET = 'a'.repeat(64);
+    }
+    jest.resetModules();
+    return (await import('../src/config')).default;
+  }
+  it.each([
+    ['development', 'public'],
+    ['test', 'public'],
+    ['staging', 'admin'],
+    ['production', 'admin'],
+  ])('defaults API docs to %s -> %s', async (env, mode) => {
+    const cfg = await load(env);
+    expect(cfg.apiDocs).toEqual({ mode, hideAdminPaths: false });
+    expect(cfg.metrics.enabled).toBe(true);
+    expect(cfg.metrics.legacyMs).toBe(true);
+  });
+  it('honours explicit boolean and docs mode overrides', async () => {
+    process.env.METRICS_ENABLED = 'false';
+    process.env.METRICS_LEGACY_MS = '0';
+    process.env.API_DOCS_MODE = ' DISABLED ';
+    process.env.API_DOCS_HIDE_ADMIN = 'yes';
+    const cfg = await load();
+    expect(cfg.metrics.enabled).toBe(false);
+    expect(cfg.metrics.legacyMs).toBe(false);
+    expect(cfg.apiDocs).toEqual({ mode: 'disabled', hideAdminPaths: true });
+  });
+  it.each(['public', 'admin', 'disabled'])('accepts API_DOCS_MODE=%s', async (mode) => {
+    process.env.API_DOCS_MODE = mode;
+    expect((await load()).apiDocs.mode).toBe(mode);
+  });
+  it.each([
+    ['METRICS_ENABLED', 'maybe'],
+    ['METRICS_LEGACY_MS', 'not-a-boolean'],
+    ['API_DOCS_HIDE_ADMIN', 'perhaps'],
+    ['API_DOCS_MODE', 'secret'],
+  ])('rejects invalid %s at startup', async (name, value) => {
+    process.env[name] = value;
+    jest.resetModules();
+    await expect(import('../src/config')).rejects.toThrow(name);
   });
 });

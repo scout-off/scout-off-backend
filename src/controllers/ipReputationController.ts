@@ -1,12 +1,15 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
+import { requiredError } from '../validators/requiredError';
 import { setIpScore, getReputation } from '../services/ipReputation';
 import { isValidIpAddress } from '../utils/validators';
 
-export const setIpReputationSchema = z.object({
-  ip: z.string({ required_error: 'ip is required' }).min(1, 'ip is required'),
-  score: z.number().int().min(0).max(100),
-}).strict();
+export const setIpReputationSchema = z
+  .object({
+    ip: z.string(requiredError('ip is required')).trim().min(1, 'ip is required'),
+    score: z.union([z.literal(0), z.literal(100)]),
+  })
+  .strict();
 
 /**
  * POST /api/admin/ip-allowlist
@@ -20,25 +23,20 @@ export const setIpReputationSchema = z.object({
  * @response 400 { success: false, error: string } - ip missing, malformed, or score out of range
  */
 export function setIpReputationController(req: Request, res: Response): void {
-  const parsed = setIpReputationSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({
-      success: false,
-      error: parsed.error.errors[0]?.message ?? 'Validation error',
-    });
+  const { ip, score } = req.body as { ip: string; score: number };
+
+  if (typeof ip !== 'string' || ip.trim() === '') {
+    res.status(400).json({ success: false, error: 'ip is required' });
     return;
   }
-
-  const { ip, score } = parsed.data;
-
-  if (!isValidIpAddress(ip.trim())) {
+  if (!isValidIpAddress(ip)) {
     res.status(400).json({ success: false, error: 'ip must be a valid IPv4 or IPv6 address' });
     return;
   }
 
-  setIpScore(ip.trim(), score, true);
+  setIpScore(ip, score, true);
 
-  res.json({ success: true, data: { ip: ip.trim(), score } });
+  res.json({ success: true, data: { ip, score } });
 }
 
 /**

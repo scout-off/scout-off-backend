@@ -12,8 +12,11 @@ import {
   _stubSeedTokens,
   _stubReset,
 } from '../../src/controllers/playerTokenController';
-import { clearFeatureFlagCache, setFeatureFlag } from '../../src/services/featureFlags';
-import { FeatureFlags } from '../../src/services/featureFlags';
+import {
+  clearFeatureFlagCache,
+  setFeatureFlag,
+  FeatureFlags,
+} from '../../src/services/featureFlags';
 
 // ── Mock helpers ──────────────────────────────────────────────────────────────
 
@@ -59,13 +62,13 @@ function mockReqRes(
 describe('playerTokenController', () => {
   beforeEach(async () => {
     // Enable the feature flag so the guards pass.
-    setFeatureFlag(FeatureFlags.PLAYER_TOKENS, true, 'test');
+    await setFeatureFlag(FeatureFlags.PLAYER_TOKENS_ENABLED, true, 'test');
     await _stubReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     // Disable the flag and flush cache so other test suites are unaffected.
-    setFeatureFlag(FeatureFlags.PLAYER_TOKENS, false, 'test');
+    await setFeatureFlag(FeatureFlags.PLAYER_TOKENS_ENABLED, false, 'test');
     clearFeatureFlagCache();
     jest.restoreAllMocks();
   });
@@ -73,8 +76,8 @@ describe('playerTokenController', () => {
   // ── Feature flag guard ──────────────────────────────────────────────────────
 
   describe('feature flag guard', () => {
-    it('returns 404 when player_tokens flag is disabled', async () => {
-      setFeatureFlag(FeatureFlags.PLAYER_TOKENS, false, 'test');
+    it('returns 404 when player_tokens_enabled flag is disabled', async () => {
+      await setFeatureFlag(FeatureFlags.PLAYER_TOKENS_ENABLED, false, 'test');
       clearFeatureFlagCache();
 
       const { req, res, next, getStatus, getBody } = mockReqRes('player-1', {
@@ -86,6 +89,17 @@ describe('playerTokenController', () => {
       expect(getStatus()).toBe(404);
       expect(getBody().success).toBe(false);
       expect(next).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 from getPlayerTokenHolders when the flag is disabled', async () => {
+      await setFeatureFlag(FeatureFlags.PLAYER_TOKENS_ENABLED, false, 'test');
+      clearFeatureFlagCache();
+
+      const { req, res, next, getStatus, getBody } = mockReqRes('player-1');
+      await getPlayerTokenHolders(req, res, next);
+
+      expect(getStatus()).toBe(404);
+      expect(getBody().success).toBe(false);
     });
   });
 
@@ -105,9 +119,18 @@ describe('playerTokenController', () => {
       await _stubSeedTokens('player-a', 100);
 
       // Buy some tokens first so holders list is non-empty.
-      const buyReq = { params: { playerId: 'player-a' }, body: { amount: 10, buyerWallet: 'WALLET_A' }, account: 'WALLET_A' } as any;
+      const buyReq = {
+        params: { playerId: 'player-a' },
+        body: { amount: 10, buyerWallet: 'WALLET_A' },
+        account: 'WALLET_A',
+      } as any;
       let ignored: unknown;
-      const buyRes = { status: () => buyRes, json: (d: unknown) => { ignored = d; } } as any;
+      const buyRes = {
+        status: () => buyRes,
+        json: (d: unknown) => {
+          ignored = d;
+        },
+      } as any;
       await buyPlayerToken(buyReq, buyRes, jest.fn());
 
       const { req, res, getStatus, getBody } = mockReqRes('player-a');
@@ -236,9 +259,13 @@ describe('playerTokenController', () => {
     it('uses the authenticated wallet when buyerWallet is omitted from body', async () => {
       await _stubSeedTokens('player-5', 50);
 
-      const { req, res, next, getStatus, getBody } = mockReqRes('player-5', {
-        amount: 5,
-      }, 'AUTHENTICATED_BUYER');
+      const { req, res, next, getStatus, getBody } = mockReqRes(
+        'player-5',
+        {
+          amount: 5,
+        },
+        'AUTHENTICATED_BUYER',
+      );
       await buyPlayerToken(req, res, next);
 
       expect(getStatus()).toBe(200);
@@ -275,7 +302,11 @@ describe('playerTokenController', () => {
       await _stubSeedTokens('player-8', 5);
 
       // First, exhaust the supply.
-      const { req: r1, res: res1, next: n1 } = mockReqRes('player-8', {
+      const {
+        req: r1,
+        res: res1,
+        next: n1,
+      } = mockReqRes('player-8', {
         amount: 5,
         buyerWallet: 'BUYER_FIRST',
       });
@@ -283,7 +314,13 @@ describe('playerTokenController', () => {
       expect(n1).not.toHaveBeenCalled();
 
       // Now attempt to buy more than what remains (0 left).
-      const { req: r2, res: res2, next: n2, getStatus, getBody } = mockReqRes('player-8', {
+      const {
+        req: r2,
+        res: res2,
+        next: n2,
+        getStatus,
+        getBody,
+      } = mockReqRes('player-8', {
         amount: 1,
         buyerWallet: 'BUYER_SECOND',
       });

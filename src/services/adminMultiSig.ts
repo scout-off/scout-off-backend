@@ -1,3 +1,14 @@
+/**
+ * Multi-signature approval workflow for privileged admin actions.
+ *
+ * Proposals are persisted in `pending_admin_actions` and co-signed by distinct
+ * wallets from `ADMIN_WALLETS` until `ADMIN_THRESHOLD` is reached, at which
+ * point the on-chain operation runs exactly once. Pending actions expire after
+ * `ADMIN_ACTION_TTL_MS`.
+ *
+ * See {@link ../../docs/admin-multisig.md} for the full workflow, endpoints,
+ * configuration and error catalogue.
+ */
 import { createId } from '@paralleldrive/cuid2';
 import config from '../config';
 import {
@@ -102,7 +113,11 @@ async function runAdminActionInternal(
         // Accept either so quorum-reached execution works for both.
         const recipient = (payload.treasuryAddress ?? payload.recipient) as string | undefined;
         if (!recipient) {
-          return { success: false, error: 'Missing recipient in payload', errorCode: 'INVALID_PAYLOAD' };
+          return {
+            success: false,
+            error: 'Missing recipient in payload',
+            errorCode: 'INVALID_PAYLOAD',
+          };
         }
         const amountStroops = payload.amountStroops as string | undefined;
         const result: FeeWithdrawalResult =
@@ -138,12 +153,16 @@ async function runAdminActionInternal(
       case 'register_validator': {
         const validatorWallet = payload.validatorWallet as string;
         if (!validatorWallet) {
-          return { success: false, error: 'Missing validatorWallet in payload', errorCode: 'INVALID_PAYLOAD' };
+          return {
+            success: false,
+            error: 'Missing validatorWallet in payload',
+            errorCode: 'INVALID_PAYLOAD',
+          };
         }
         const result: ContractActionResult = await registerValidatorOnChain(validatorWallet);
 
         // Record the validator in the database
-        insertValidator(validatorWallet, result.transactionId);
+        await insertValidator(validatorWallet, result.transactionId);
 
         return { success: true, transactionId: result.transactionId };
       }
@@ -151,12 +170,16 @@ async function runAdminActionInternal(
       case 'revoke_validator': {
         const validatorWallet = payload.validatorWallet as string;
         if (!validatorWallet) {
-          return { success: false, error: 'Missing validatorWallet in payload', errorCode: 'INVALID_PAYLOAD' };
+          return {
+            success: false,
+            error: 'Missing validatorWallet in payload',
+            errorCode: 'INVALID_PAYLOAD',
+          };
         }
         const result: ContractActionResult = await revokeValidatorOnChain(validatorWallet);
 
         // Record the revocation in the database
-        revokeValidatorRow(validatorWallet, result.transactionId);
+        await revokeValidatorRow(validatorWallet, result.transactionId);
 
         return { success: true, transactionId: result.transactionId };
       }
@@ -164,12 +187,16 @@ async function runAdminActionInternal(
       case 'bulk_validator_import': {
         const { wallet } = payload;
         if (!wallet) {
-          return { success: false, error: 'Missing wallet in payload', errorCode: 'INVALID_PAYLOAD' };
+          return {
+            success: false,
+            error: 'Missing wallet in payload',
+            errorCode: 'INVALID_PAYLOAD',
+          };
         }
         const result: ContractActionResult = await registerValidatorOnChain(wallet as string);
 
         // Record the validator in the database
-        insertValidator(wallet as string, result.transactionId);
+        await insertValidator(wallet as string, result.transactionId);
 
         return { success: true, transactionId: result.transactionId };
       }
@@ -177,7 +204,11 @@ async function runAdminActionInternal(
       case 'update_platform_fee': {
         const newFeeBps = Number(payload.newFeeBps);
         if (!Number.isInteger(newFeeBps) || newFeeBps < 0 || newFeeBps > 10000) {
-          return { success: false, error: 'newFeeBps must be an integer between 0 and 10000', errorCode: 'INVALID_PAYLOAD' };
+          return {
+            success: false,
+            error: 'newFeeBps must be an integer between 0 and 10000',
+            errorCode: 'INVALID_PAYLOAD',
+          };
         }
         let result;
         try {
@@ -185,11 +216,15 @@ async function runAdminActionInternal(
         } catch (feeErr) {
           const code = (feeErr as { code?: string }).code ?? 'EXECUTION_FAILED';
           const mapped =
-            code === 'INVALID_INPUT' ? 'INVALID_PAYLOAD'
-            : code === 'UNAUTHORIZED' ? 'UNAUTHORIZED'
-            : code === 'CONTRACT_PAUSED' ? 'CONTRACT_PAUSED'
-            : code === 'NOT_INITIALIZED' ? 'CONTRACT_NOT_INITIALIZED'
-            : 'NETWORK_ERROR';
+            code === 'INVALID_INPUT'
+              ? 'INVALID_PAYLOAD'
+              : code === 'UNAUTHORIZED'
+                ? 'UNAUTHORIZED'
+                : code === 'CONTRACT_PAUSED'
+                  ? 'CONTRACT_PAUSED'
+                  : code === 'NOT_INITIALIZED'
+                    ? 'CONTRACT_NOT_INITIALIZED'
+                    : 'NETWORK_ERROR';
           return { success: false, error: (feeErr as Error).message, errorCode: mapped };
         }
         // Persist an audit row for the fee change so it appears in the fee_withdrawals-style log.
@@ -237,6 +272,36 @@ async function runAdminActionInternal(
 // operation runs immediately; the caller-supplied actionId is echoed back for
 // audit correlation and, for bulk imports, a per-wallet manifest is returned so
 // a partial failure can be retried for exactly the wallets that failed.
+
+/**
+ * Propose *and* execute a privileged admin action in a single call, bypassing
+ * the multi-signature quorum. Used by admin endpoints that run the operation
+ * immediately (bulk validator import, update platform fee).
+ *
+ * The caller-supplied `actionId` is echoed back for audit correlation. For
+ * `bulk_validator_import`, each wallet in `payload.wallets` is processed
+ * independently and a per-wallet manifest is returned so a partial failure can
+ * be retried for exactly the wallets that failed.
+ *
+ * Status transitions: no pending row is created; the action is executed
+ * directly and an audit event (`{type}_proposed` then `{type}_executed` or
+ * `{type}_execution_failed`) is recorded.
+ *
+ * @param actionId Caller-supplied identifier used for audit correlation.
+ * @param actionType One of the supported {@link AdminActionType} values.
+ * @param payload Action-specific payload (e.g. `{ wallets }` for
+ *   `bulk_validator_import`, `{ newFeeBps }` for `update_platform_fee`).
+ * @param proposer Admin wallet performing the action.
+ * @returns The action id, type, success flag, optional `transactionId` /
+ *   `newFeeBps`, and — for bulk imports — the per-wallet `manifest` plus an
+ *   `error` summary when any wallet failed.
+ * @throws Never throws for execution failures: on-chain and payload errors are
+ *   reported in the returned `success: false` / `error` fields (error codes
+ *   such as `INVALID_PAYLOAD`, `INVALID_ACTION_TYPE`, `UNAUTHORIZED`,
+ *   `CONTRACT_PAUSED`, `CONTRACT_NOT_INITIALIZED`, `NETWORK_ERROR`,
+ *   `EXECUTION_FAILED`). Only unexpected errors from the audit-log path
+ *   propagate.
+ */
 export async function executeAdminAction(
   actionId: string,
   actionType: AdminActionType,
@@ -307,6 +372,26 @@ export async function executeAdminAction(
 // If threshold is 1, executes immediately (returns 'immediate').
 // Otherwise persists a pending action for co-signing.
 
+/**
+ * Propose a high-value admin action.
+ *
+ * If `ADMIN_THRESHOLD <= 1` the action is not persisted and the caller is
+ * expected to execute it immediately (`status: 'immediate'`, empty
+ * `actionId`). Otherwise a pending action is created with the proposer as the
+ * first signature and `status: 'proposed'`.
+ *
+ * Status transitions: `(none)` → `pending` (persisted proposal, 1 signature
+ * collected) or `(none)` → `immediate` (threshold 1). Stale pending actions are
+ * swept to `expired` before the new proposal is created.
+ *
+ * @param actionType One of the supported {@link AdminActionType} values.
+ * @param payload Action-specific payload, serialised as JSON in the DB.
+ * @param proposer Admin wallet proposing the action; counted as first signer.
+ * @returns `{ actionId, status }` where `status` is `'proposed'` or
+ *   `'immediate'`.
+ * @throws {Error} `500` with the underlying database error code if the pending
+ *   action or its first signature cannot be persisted.
+ */
 export async function proposeAction(
   actionType: AdminActionType,
   payload: Record<string, unknown>,
@@ -373,15 +458,44 @@ export async function proposeAction(
 // Idempotency: the 'executed' status check at the top ensures that a retried
 // call after successful quorum does not re-trigger execution.
 
-export async function approveAction(
-  actionId: string,
-  signer: string,
-): Promise<ApprovalResult> {
+/**
+ * Co-sign an existing pending admin action.
+ *
+ * Each signer must be a distinct wallet from `config.adminWallets`; the same
+ * wallet cannot count twice. Expired proposals are rejected. Once the threshold
+ * is reached the action is marked `executed` and the privileged on-chain
+ * operation runs exactly once; if that operation fails the status is reverted
+ * to `pending` so an operator can retry.
+ *
+ * Status transitions: `pending` → `pending` (threshold not yet met),
+ * `pending` → `executed` (threshold met and operation succeeded),
+ * `pending` → `expired` (TTL elapsed), `pending` → `pending` (execution failed,
+ * reverted). A duplicate signature is a no-op returning `status: 'duplicate'`.
+ *
+ * @param actionId Identifier of the pending action to co-sign.
+ * @param signer Admin wallet co-signing the action.
+ * @returns `{ actionId, collected, required, status }` where `status` is
+ *   `'approved'` (threshold met and executed), `'pending'`, `'expired'` or
+ *   `'duplicate'`.
+ * @throws {Error} `404` `ACTION_NOT_FOUND` — no pending action with that id.
+ * @throws {Error} `410` `EXPIRED_ACTION` — the action is expired or its TTL
+ *   elapsed (the row is marked `expired`).
+ * @throws {Error} `409` `ACTION_EXECUTED` — the action was already executed.
+ * @throws {Error} `400` `CONFLICT` — the action is not in a pending state.
+ * @throws {Error} `403` `FORBIDDEN` — the signer is not in `ADMIN_WALLETS`.
+ * @throws {Error} `500` with the execution error code (e.g. `EXECUTION_FAILED`,
+ *   `NETWORK_ERROR`, `CONTRACT_PAUSED`) — the on-chain operation failed after
+ *   quorum; the action is reverted to `pending`.
+ */
+export async function approveAction(actionId: string, signer: string): Promise<ApprovalResult> {
   await expireStalePendingAdminActions();
 
   const action = await getPendingAdminActionById(actionId);
   if (!action) {
-    throw Object.assign(new Error('Pending action not found'), { code: 'ACTION_NOT_FOUND', status: 404 });
+    throw Object.assign(new Error('Pending action not found'), {
+      code: 'ACTION_NOT_FOUND',
+      status: 404,
+    });
   }
   if (action.status === 'expired') {
     throw Object.assign(new Error('Action proposal has expired'), {
@@ -404,11 +518,17 @@ export async function approveAction(
 
   if (Date.now() > action.expires_at) {
     await updatePendingAdminActionStatus(actionId, 'expired');
-    throw Object.assign(new Error('Action proposal has expired'), { code: ErrorCode.EXPIRED_ACTION, status: 410 });
+    throw Object.assign(new Error('Action proposal has expired'), {
+      code: ErrorCode.EXPIRED_ACTION,
+      status: 410,
+    });
   }
 
   if (!config.adminWallets.includes(signer)) {
-    throw Object.assign(new Error('Insufficient permissions'), { code: ErrorCode.FORBIDDEN, status: 403 });
+    throw Object.assign(new Error('Insufficient permissions'), {
+      code: ErrorCode.FORBIDDEN,
+      status: 403,
+    });
   }
 
   // Check for duplicate signer
@@ -426,7 +546,11 @@ export async function approveAction(
   // INSERT … ON CONFLICT DO NOTHING returns false when the signer already had a
   // row — the authoritative duplicate check for concurrent same-signer calls
   // that both passed the getAdminActionSignature() read above.
-  const inserted = await insertAdminActionSignature({ action_id: actionId, signer, signed_at: now });
+  const inserted = await insertAdminActionSignature({
+    action_id: actionId,
+    signer,
+    signed_at: now,
+  });
   if (!inserted) {
     return {
       actionId,
@@ -464,7 +588,7 @@ export async function approveAction(
   // hit the 'already executed' guard at the top of this function on its next
   // read, rather than double-firing.  If the on-chain call fails we revert the
   // status to 'pending' to allow retry.
-  updatePendingAdminActionStatus(actionId, 'executed');
+  await updatePendingAdminActionStatus(actionId, 'executed');
 
   logger.info(
     `[multisig] action=${action.action_type} id=${actionId} threshold=${action.required_signatures} collected=${collected} — executing`,
@@ -479,9 +603,9 @@ export async function approveAction(
 
   if (!executionResult.success) {
     // Revert to pending so an operator can retry or investigate
-    updatePendingAdminActionStatus(actionId, 'pending');
+    await updatePendingAdminActionStatus(actionId, 'pending');
 
-    logAuditEvent({
+    await logAuditEvent({
       action: `${action.action_type}_execution_failed`,
       adminWallet: signer,
       queryParams: {
@@ -494,13 +618,13 @@ export async function approveAction(
       timestamp: new Date().toISOString(),
     });
 
-    throw Object.assign(
-      new Error(executionResult.error ?? 'Execution failed'),
-      { code: executionResult.errorCode ?? 'EXECUTION_FAILED', status: 500 },
-    );
+    throw Object.assign(new Error(executionResult.error ?? 'Execution failed'), {
+      code: executionResult.errorCode ?? 'EXECUTION_FAILED',
+      status: 500,
+    });
   }
 
-  logAuditEvent({
+  await logAuditEvent({
     action: `${action.action_type}_executed`,
     adminWallet: signer,
     queryParams: {

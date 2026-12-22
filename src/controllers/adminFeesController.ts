@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { requiredError } from '../validators/requiredError';
 import { queryEvents, insertFeeWithdrawal } from '../db';
 import { isValidStellarAddress } from '../utils/stellarAddress';
 import { STELLAR_ADDRESS_RE } from '../utils/validators';
@@ -37,7 +38,11 @@ const feesQuerySchema = z
   );
 
 /** GET /api/admin/fees — returns fees_withdrawn event payloads */
-export async function getFeeSummary(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function getFeeSummary(
+  req: Request,
+  res: Response,
+  _next: NextFunction,
+): Promise<void> {
   const parsed = feesQuerySchema.safeParse(req.query);
   if (!parsed.success) {
     sendValidationError(res, parsed.error);
@@ -51,16 +56,18 @@ export async function getFeeSummary(req: Request, res: Response, next: NextFunct
     queryParams: req.query as Record<string, unknown>,
     timestamp: new Date().toISOString(),
   }).catch(() => {});
-  const withdrawals = queryEvents('fees_withdrawn').map((e) => e.payload as Record<string, unknown>);
+  const withdrawals = queryEvents('fees_withdrawn').map(
+    (e) => e.payload as Record<string, unknown>,
+  );
   const body: ApiResponse<Record<string, unknown>[]> = { success: true, data: withdrawals };
   res.json(body);
 }
 
-export const withdrawFeesSchema = z.object({
-  recipient: z
-    .string()
-    .refine((v) => STELLAR_ADDRESS_RE.test(v), 'Invalid Stellar address'),
-}).strict();
+export const withdrawFeesSchema = z
+  .object({
+    recipient: z.string().refine((v) => STELLAR_ADDRESS_RE.test(v), 'Invalid Stellar address'),
+  })
+  .strict();
 
 /**
  * In-process mutex: prevents concurrent fee withdrawals.
@@ -79,10 +86,16 @@ export function setWithdrawalLockForTesting(): void {
 }
 
 /** POST /api/admin/fees — withdraw accumulated platform fees */
-export async function withdrawFeesController(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function withdrawFeesController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
   // Controller-level role guard (defence-in-depth in addition to the route middleware).
   if (req.role !== 'admin') {
-    res.status(403).json({ success: false, error: 'Insufficient permissions', code: ErrorCode.FORBIDDEN });
+    res
+      .status(403)
+      .json({ success: false, error: 'Insufficient permissions', code: ErrorCode.FORBIDDEN });
     return;
   }
 
@@ -101,7 +114,7 @@ export async function withdrawFeesController(req: Request, res: Response, next: 
     await logAuditEvent({
       action: 'fee_withdrawal_attempt',
       adminWallet,
-      queryParams: { error: 'validation_failed', reason: parsed.error.errors[0]?.message },
+      queryParams: { error: 'validation_failed', reason: parsed.error.issues[0]?.message },
       timestamp: new Date().toISOString(),
     }).catch(() => {});
     sendValidationError(res, parsed.error);
@@ -110,11 +123,20 @@ export async function withdrawFeesController(req: Request, res: Response, next: 
 
   // Check threshold for high-value operations
   if (config.adminThreshold > 1) {
-    const proposal = await proposeAction('withdraw_fees', { recipient: parsed.data.recipient }, adminWallet);
+    const proposal = await proposeAction(
+      'withdraw_fees',
+      { recipient: parsed.data.recipient },
+      adminWallet,
+    );
     res.status(202).json({
       success: true,
       message: `Fee withdrawal proposed, awaiting ${config.adminThreshold - 1} more admin signature(s)`,
-      data: { actionId: proposal.actionId, collectedSignatures: 1, requiredSignatures: config.adminThreshold, recipient: parsed.data.recipient },
+      data: {
+        actionId: proposal.actionId,
+        collectedSignatures: 1,
+        requiredSignatures: config.adminThreshold,
+        recipient: parsed.data.recipient,
+      },
     });
     return;
   }
@@ -130,7 +152,11 @@ export async function withdrawFeesController(req: Request, res: Response, next: 
       timestamp: new Date().toISOString(),
       contractAction: 'withdraw_fees',
     }).catch(() => {});
-    res.status(409).json({ success: false, error: 'A withdrawal is already in progress', code: ErrorCode.CONFLICT });
+    res.status(409).json({
+      success: false,
+      error: 'A withdrawal is already in progress',
+      code: ErrorCode.CONFLICT,
+    });
     return;
   }
 
@@ -182,22 +208,42 @@ export async function withdrawFeesController(req: Request, res: Response, next: 
     if (err instanceof FeeWithdrawalError) {
       switch (err.code) {
         case 'NO_FEES':
-          res.status(409).json({ success: false, error: 'No fees available to withdraw', code: ErrorCode.NO_FEES });
+          res.status(409).json({
+            success: false,
+            error: 'No fees available to withdraw',
+            code: ErrorCode.NO_FEES,
+          });
           return;
         case 'INSUFFICIENT_FEES':
           // Legacy path withdraws the full balance, so this only happens when
           // the live balance dropped after the amount was resolved — the
           // requested (full) amount is no longer available.
-          res.status(409).json({ success: false, error: 'No fees available to withdraw', code: ErrorCode.NO_FEES });
+          res.status(409).json({
+            success: false,
+            error: 'No fees available to withdraw',
+            code: ErrorCode.NO_FEES,
+          });
           return;
         case 'CONTRACT_PAUSED':
-          res.status(409).json({ success: false, error: 'Contract is paused; withdrawal not available', code: ErrorCode.CONTRACT_PAUSED });
+          res.status(409).json({
+            success: false,
+            error: 'Contract is paused; withdrawal not available',
+            code: ErrorCode.CONTRACT_PAUSED,
+          });
           return;
         case 'INVALID_RECIPIENT':
-          res.status(400).json({ success: false, error: 'Invalid recipient address', code: ErrorCode.INVALID_RECIPIENT });
+          res.status(400).json({
+            success: false,
+            error: 'Invalid recipient address',
+            code: ErrorCode.INVALID_RECIPIENT,
+          });
           return;
         case 'NETWORK_ERROR':
-          res.status(503).json({ success: false, error: 'Network error; please retry', code: ErrorCode.NETWORK_ERROR });
+          res.status(503).json({
+            success: false,
+            error: 'Network error; please retry',
+            code: ErrorCode.NETWORK_ERROR,
+          });
           return;
       }
     }
@@ -207,19 +253,21 @@ export async function withdrawFeesController(req: Request, res: Response, next: 
   }
 }
 
-export const withdrawFeesV2Schema = z.object({
-  treasuryAddress: z
-    .string({ required_error: 'treasuryAddress is required' })
-    .refine(isValidStellarAddress, {
-      message: 'treasuryAddress must be a valid Stellar public key',
-    }),
-  amountStroops: z
-    .union([z.string(), z.number()])
-    .transform((v) => String(v))
-    .refine((v) => /^\d+$/.test(v) && BigInt(v) > 0n, {
-      message: 'amountStroops must be a positive integer',
-    }),
-}).strict();
+export const withdrawFeesV2Schema = z
+  .object({
+    treasuryAddress: z
+      .string(requiredError('treasuryAddress is required'))
+      .refine(isValidStellarAddress, {
+        message: 'treasuryAddress must be a valid Stellar public key',
+      }),
+    amountStroops: z
+      .union([z.string(), z.number()])
+      .transform((v) => String(v))
+      .refine((v) => /^\d+$/.test(v) && BigInt(v) > 0n, {
+        message: 'amountStroops must be a positive integer',
+      }),
+  })
+  .strict();
 
 /**
  * POST /api/admin/fees/withdraw
@@ -264,8 +312,8 @@ export async function withdrawFeesV2Controller(
   // ── 2. Zod validation ───────────────────────────────────────────────────────
   const parsed = withdrawFeesV2Schema.safeParse(req.body);
   if (!parsed.success) {
-    const reason = parsed.error.errors[0]?.message ?? 'Invalid request body';
-    logAuditEvent({
+    const reason = parsed.error.issues[0]?.message ?? 'Invalid request body';
+    await logAuditEvent({
       action: 'fee_withdrawal_attempt',
       adminWallet,
       queryParams: { error: 'validation_failed', reason },
@@ -288,7 +336,7 @@ export async function withdrawFeesV2Controller(
       { treasuryAddress, amountStroops },
       adminWallet,
     );
-    logAuditEvent({
+    await logAuditEvent({
       action: 'fee_withdrawal_attempt',
       adminWallet,
       queryParams: {
@@ -317,7 +365,7 @@ export async function withdrawFeesV2Controller(
   try {
     const balance = await getFeeBalance();
     if (BigInt(amountStroops) > balance) {
-      logAuditEvent({
+      await logAuditEvent({
         action: 'fee_withdrawal_attempt',
         adminWallet,
         queryParams: {
@@ -348,7 +396,7 @@ export async function withdrawFeesV2Controller(
 
   // ── 5. Concurrency guard ────────────────────────────────────────────────────
   if (withdrawalInProgress) {
-    logAuditEvent({
+    await logAuditEvent({
       action: 'fee_withdrawal_attempt',
       adminWallet,
       queryParams: {
@@ -394,7 +442,7 @@ export async function withdrawFeesV2Controller(
     // between validation and execution the contract enforces the lower amount
     // and the DB reflects reality while the audit log keeps the request.
     try {
-      insertFeeWithdrawal({
+      await insertFeeWithdrawal({
         idempotencyKey,
         treasuryAddress,
         amountStroops: result.amount,
@@ -418,7 +466,7 @@ export async function withdrawFeesV2Controller(
     // audit trail reflects what was actually withdrawn, and so the requested
     // vs actual discrepancy is preserved for reconciliation against the
     // fee_withdrawals row.
-    logAuditEvent({
+    await logAuditEvent({
       action: 'fee_withdrawal_attempt',
       adminWallet,
       queryParams: {
@@ -449,7 +497,7 @@ export async function withdrawFeesV2Controller(
     const errorCode = err instanceof FeeWithdrawalError ? err.code : 'UNKNOWN';
     const retryable = err instanceof FeeWithdrawalError ? err.retryable : false;
 
-    logAuditEvent({
+    await logAuditEvent({
       action: 'fee_withdrawal_attempt',
       adminWallet,
       queryParams: {

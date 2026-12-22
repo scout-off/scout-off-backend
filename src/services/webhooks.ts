@@ -1,12 +1,29 @@
 import fetch from 'node-fetch';
 import crypto from 'crypto';
-import { listWebhookSubscriptions, insertWebhookDeadLetter, insertWebhookDelivery, WebhookSubscription } from '../db';
+import {
+  listWebhookSubscriptions,
+  insertWebhookDeadLetter,
+  insertWebhookDelivery,
+  WebhookSubscription,
+} from '../db';
 import { logger } from '../utils/logger';
-import { recordWebhookDelivery, incrementWebhookDeadLettersTotal } from '../middleware/metrics';
-import { trace, SpanStatusCode } from '@opentelemetry/api';
+import {
+  recordWebhookDelivery,
+  incrementWebhookDeadLettersTotal,
+  incrementWebhookCircuitOpenTotal,
+} from '../middleware/metrics';
+import { context, propagation, trace, SpanStatusCode } from '@opentelemetry/api';
 import config from '../config';
 import { getCorrelationId } from '../utils/requestContext';
 import { getVersionInfo } from '../version';
+import { CircuitBreakerOpenError } from '../utils/circuitBreaker';
+import {
+  CIRCUIT_OPEN_REASON,
+  getWebhookBreaker,
+  isSuspended,
+  recordDeliveryFailure,
+  recordDeliverySuccess,
+} from './webhookHealth';
 
 /**
  * Generate a unique, stable delivery identifier for a webhook event.
@@ -39,10 +56,72 @@ type WebhookRetryOptions = {
   eventType?: string;
   /** Stable delivery id sent as the `X-Webhook-Delivery` header. */
   deliveryId?: string;
+  /** Subscription whose current and previous secrets sign the delivery. */
+  subscription?: WebhookSubscription;
 };
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Builds a versioned, multi-value signature header for webhook deliveries.
+ *
+ * Format: `t=<timestamp>,v1=<signature-current>,v1=<signature-previous>`
+ *
+ * This allows subscribers to verify against multiple secrets during rotation
+ * (current + previous), supporting zero-downtime secret rotation.
+ *
+ * The legacy single `X-Webhook-Signature: sha256=<digest>` header is still
+ * sent when `WEBHOOK_LEGACY_SIGNATURE=true` (default: true during deprecation
+ * period) so existing receivers continue to work.
+ *
+ * @param rawBody - The exact JSON string that will be sent as the request body
+ * @param currentSecret - The current HMAC secret
+ * @param timestamp - Unix timestamp in seconds
+ * @param previousSecret - Optional previous secret during rotation window
+ * @param previousSecretExpiresAt - Optional expiry timestamp (epoch ms) for previous secret
+ * @returns Object with `versioned` (new header value) and `legacy` (old header value) properties
+ */
+export function buildSignatureHeader(
+  rawBody: string,
+  currentSecret: string,
+  timestamp: string,
+  previousSecret?: string | null,
+  previousSecretExpiresAt?: number | null,
+): { versioned: string; legacy: string | null } {
+  // Compute current signature (always)
+  const currentSig = computeHmac(rawBody, currentSecret, timestamp);
+
+  // Compute previous signature if rotation is active
+  const previousSig = previousSecret ? computeHmac(rawBody, previousSecret, timestamp) : null;
+
+  // Build versioned header
+  let versioned = `t=${timestamp},v1=${currentSig}`;
+  if (previousSig) {
+    // Check if previous secret is still valid
+    const isExpired = previousSecretExpiresAt ? Date.now() > previousSecretExpiresAt : false;
+    if (!isExpired) {
+      versioned += `,v1=${previousSig}`;
+    }
+  }
+
+  // Build legacy header for backward compatibility
+  const legacy = config.webhook?.enableLegacySignature !== false ? `sha256=${currentSig}` : null;
+
+  return { versioned, legacy };
+}
+
+/**
+ * Computes HMAC-SHA256 signature for webhook payload.
+ *
+ * @param rawBody - The exact JSON string that will be sent as the request body
+ * @param secret - The HMAC secret
+ * @param timestamp - Unix timestamp in seconds
+ * @returns Hex-encoded HMAC digest
+ */
+function computeHmac(rawBody: string, secret: string, timestamp: string): string {
+  return crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
 }
 
 /**
@@ -52,13 +131,12 @@ function sleep(ms: number): Promise<void> {
  * `<timestamp>.<raw body>` using the subscriber's secret as the HMAC key.
  * The timestamp is Unix time in seconds and is sent separately in the
  * `X-Webhook-Timestamp` header.
+ *
+ * @deprecated Use buildSignatureHeader() instead. This function will be
+ * removed once the versioned signature migration is complete.
  */
 export function signWebhookPayload(rawBody: string, secret: string, timestamp: string): string {
-  const digest = crypto
-    .createHmac('sha256', secret)
-    .update(`${timestamp}.${rawBody}`)
-    .digest('hex');
-  return `sha256=${digest}`;
+  return `sha256=${computeHmac(rawBody, secret, timestamp)}`;
 }
 
 function parseRetryAfter(response: Awaited<ReturnType<typeof fetch>>): number | null {
@@ -71,9 +149,7 @@ function parseRetryAfter(response: Awaited<ReturnType<typeof fetch>>): number | 
   }
 
   const retryAt = Date.parse(value);
-  return Number.isNaN(retryAt)
-    ? null
-    : Math.min(Math.max(0, retryAt - Date.now()), 2_147_483_647);
+  return Number.isNaN(retryAt) ? null : Math.min(Math.max(0, retryAt - Date.now()), 2_147_483_647);
 }
 
 /**
@@ -88,7 +164,7 @@ function parseRetryAfter(response: Awaited<ReturnType<typeof fetch>>): number | 
 export async function postWebhookWithRetry(
   url: string,
   payload: unknown,
-  options: WebhookRetryOptions = {}
+  options: WebhookRetryOptions = {},
 ): Promise<void> {
   const span = tracer.startSpan('webhooks.postWithRetry', { attributes: { 'webhook.url': url } });
   try {
@@ -118,14 +194,23 @@ export async function postWebhookWithRetry(
       let retryAfterMs: number | null = null;
       try {
         const requestHeaders = { ...headers };
+        propagation.inject(trace.setSpan(context.active(), span), requestHeaders);
         if (options.secret) {
           const timestamp = String(Math.floor(Date.now() / 1000));
           requestHeaders['X-Webhook-Timestamp'] = timestamp;
-          requestHeaders['X-Webhook-Signature'] = signWebhookPayload(
+          // Use subscription's secret and any active previous_secret during rotation
+          const subscription = options.subscription;
+          const { versioned, legacy } = buildSignatureHeader(
             rawBody,
             options.secret,
             timestamp,
+            subscription?.previous_secret ?? null,
+            subscription?.previous_secret_expires_at
+              ? Number(subscription.previous_secret_expires_at)
+              : null,
           );
+          requestHeaders['X-Webhook-Signature'] = legacy ?? '';
+          requestHeaders['X-Webhook-Signature-V1'] = versioned;
         }
         const response = await fetch(url, {
           method: 'POST',
@@ -155,8 +240,7 @@ export async function postWebhookWithRetry(
 
       if (attempt < retries) {
         const backoffCapMs = Math.min(baseDelayMs * 2 ** (attempt - 1), maxDelayMs);
-        const delayMs =
-          retryAfterMs ?? Math.floor(Math.random() * (backoffCapMs + 1));
+        const delayMs = retryAfterMs ?? Math.floor(Math.random() * (backoffCapMs + 1));
         await sleep(delayMs);
       }
     }
@@ -171,7 +255,19 @@ export async function postWebhookWithRetry(
   }
 }
 
-const RETRY_OPTIONS = { retries: 3, baseDelayMs: 500, maxDelayMs: 5000 };
+/**
+ * Delivery retry policy, configurable via WEBHOOK_MAX_RETRIES,
+ * WEBHOOK_RETRY_BASE_DELAY_MS and WEBHOOK_RETRY_MAX_DELAY_MS (#1859).
+ */
+function getRetryOptions(): Required<
+  Pick<WebhookRetryOptions, 'retries' | 'baseDelayMs' | 'maxDelayMs'>
+> {
+  return {
+    retries: config.webhook.maxRetries,
+    baseDelayMs: config.webhook.retryBaseDelayMs,
+    maxDelayMs: config.webhook.retryMaxDelayMs,
+  };
+}
 
 /**
  * Dispatches an event to every registered webhook subscriber, signing each
@@ -181,7 +277,8 @@ const RETRY_OPTIONS = { retries: 3, baseDelayMs: 500, maxDelayMs: 5000 };
  * delivery failure so a slow/broken subscriber can't break the caller.
  */
 export async function dispatchEventWebhook(eventType: string, payload: unknown): Promise<void> {
-  const subscriptions = listWebhookSubscriptions();
+  // Suspended subscriptions receive no deliveries (#1512).
+  const subscriptions = listWebhookSubscriptions().filter((s) => !isSuspended(s));
   if (subscriptions.length === 0) return;
 
   // Generate a stable delivery ID once for this logical event.
@@ -198,8 +295,8 @@ export async function dispatchEventWebhook(eventType: string, payload: unknown):
 
   await Promise.all(
     subscriptions.map((subscription: WebhookSubscription) =>
-      deliverToSubscription(subscription, eventType, body, deliveryId)
-    )
+      deliverToSubscription(subscription, eventType, body, deliveryId),
+    ),
   );
 }
 
@@ -237,6 +334,19 @@ function recordDeliveryHistory(
   }
 }
 
+/**
+ * Deliver one event to one subscription (used by the bounded indexer webhook
+ * queue). Never rejects: failures are dead-lettered like dispatchEventWebhook.
+ */
+export async function dispatchWebhookToSubscription(
+  subscription: WebhookSubscription,
+  eventType: string,
+  body: unknown,
+  deliveryId: string,
+): Promise<void> {
+  await deliverToSubscription(subscription, eventType, body, deliveryId);
+}
+
 async function deliverToSubscription(
   subscription: WebhookSubscription,
   eventType: string,
@@ -244,22 +354,36 @@ async function deliverToSubscription(
   deliveryId: string,
 ): Promise<void> {
   const startedAt = Date.now();
+  const RETRY_OPTIONS = getRetryOptions();
   try {
-    await postWebhookWithRetry(subscription.url, body, {
-      ...RETRY_OPTIONS,
-      secret: subscription.secret,
-      eventType,
-      deliveryId,
-    });
+    await getWebhookBreaker(subscription.id).execute(() =>
+      postWebhookWithRetry(subscription.url, body, {
+        ...RETRY_OPTIONS,
+        secret: subscription.secret,
+        subscription,
+        eventType,
+        deliveryId,
+      }),
+    );
+    recordDeliverySuccess(subscription);
     recordWebhookDelivery('success');
     recordDeliveryHistory(subscription, eventType, deliveryId, {
       status: 'success',
       latencyMs: Date.now() - startedAt,
     });
   } catch (err) {
-    const failureReason = err instanceof Error ? err.message : String(err);
+    // Open circuit: no HTTP call was made, so dead-letter immediately without
+    // burning retries or counting another failure against the endpoint (#1512).
+    const circuitOpen = err instanceof CircuitBreakerOpenError;
+    const failureReason = circuitOpen
+      ? CIRCUIT_OPEN_REASON
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    if (circuitOpen) incrementWebhookCircuitOpenTotal();
+    else await recordDeliveryFailure(subscription);
     logger.warn(
-      `[webhooks] delivery exhausted retries — subscriptionId=${subscription.id} url=${subscription.url} eventType=${eventType} reason=${failureReason} delivery_id=${deliveryId}`
+      `[webhooks] delivery exhausted retries — subscriptionId=${subscription.id} url=${subscription.url} eventType=${eventType} reason=${failureReason} delivery_id=${deliveryId}`,
     );
     insertWebhookDeadLetter({
       subscriptionId: subscription.id,
@@ -268,14 +392,14 @@ async function deliverToSubscription(
       payload: JSON.stringify(body),
       deliveryId,
       failureReason,
-      attempts: RETRY_OPTIONS.retries,
+      attempts: circuitOpen ? 0 : RETRY_OPTIONS.retries,
     });
     incrementWebhookDeadLettersTotal();
     recordWebhookDelivery('dead_letter');
     recordDeliveryHistory(subscription, eventType, deliveryId, {
       status: 'failure',
       errorMessage: failureReason,
-      attemptCount: RETRY_OPTIONS.retries,
+      attemptCount: circuitOpen ? 0 : RETRY_OPTIONS.retries,
       latencyMs: Date.now() - startedAt,
     });
   }

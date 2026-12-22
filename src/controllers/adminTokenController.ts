@@ -3,17 +3,29 @@ import z from 'zod';
 import jwt from 'jsonwebtoken';
 import { revokeToken, isTokenRevoked } from '../services/tokenBlocklist';
 import { ErrorCode } from '../utils/errorCodes';
+import { listContractRoleMembers } from '../db';
 
-export const revokeTokenSchema = z.object({
-  jti: z.string().min(1).optional(),
-  token: z.string().min(1).optional(),
-}).strict().refine((d) => !!d.jti || !!d.token, { message: 'jti or token is required' });
+export const revokeTokenSchema = z
+  .object({
+    jti: z.string().min(1).optional(),
+    token: z.string().min(1).optional(),
+  })
+  .strict()
+  .refine((d) => !!d.jti || !!d.token, { message: 'jti or token is required' });
 
 /** POST /api/admin/tokens/revoke */
-export async function revokeTokenController(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function revokeTokenController(
+  req: Request,
+  res: Response,
+  _next: NextFunction,
+): Promise<void> {
   const parsed = revokeTokenSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ success: false, error: parsed.error.errors[0]?.message ?? 'jti or token is required', code: ErrorCode.VALIDATION_ERROR });
+    res.status(400).json({
+      success: false,
+      error: parsed.error.issues[0]?.message ?? 'jti or token is required',
+      code: ErrorCode.VALIDATION_ERROR,
+    });
     return;
   }
 
@@ -24,7 +36,11 @@ export async function revokeTokenController(req: Request, res: Response, next: N
   if (!jti && parsed.data.token) {
     const decoded = jwt.decode(parsed.data.token) as jwt.JwtPayload | null;
     if (!decoded?.jti) {
-      res.status(400).json({ success: false, error: 'Token does not contain a jti claim', code: ErrorCode.VALIDATION_ERROR });
+      res.status(400).json({
+        success: false,
+        error: 'Token does not contain a jti claim',
+        code: ErrorCode.VALIDATION_ERROR,
+      });
       return;
     }
     jti = decoded.jti;
@@ -32,7 +48,11 @@ export async function revokeTokenController(req: Request, res: Response, next: N
   }
 
   if (!jti) {
-    res.status(400).json({ success: false, error: 'Token does not contain a jti claim', code: ErrorCode.VALIDATION_ERROR });
+    res.status(400).json({
+      success: false,
+      error: 'Token does not contain a jti claim',
+      code: ErrorCode.VALIDATION_ERROR,
+    });
     return;
   }
   await revokeToken(jti, expiresAt);
@@ -47,7 +67,11 @@ export async function revokeTokenController(req: Request, res: Response, next: N
  * an arbitrary token there would let an admin introspect another user's
  * claims (#279).
  */
-export async function introspectToken(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function introspectToken(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
   // requireRole('admin') has already verified this header's token.
   // Any `token` field in the request body is intentionally ignored — accepting
   // an arbitrary token there would let an admin introspect another user's
@@ -55,12 +79,14 @@ export async function introspectToken(req: Request, res: Response, next: NextFun
   const callerToken = (req.headers.authorization ?? '').slice(7);
   const payload = jwt.decode(callerToken) as jwt.JwtPayload | null;
   if (!payload) {
-    res.status(400).json({ success: false, error: 'Invalid or expired token', code: ErrorCode.TOKEN_INVALID });
+    res
+      .status(400)
+      .json({ success: false, error: 'Invalid or expired token', code: ErrorCode.TOKEN_INVALID });
     return;
   }
 
   // Revocation check — only meaningful when the token carries a jti claim.
-  const revoked = payload.jti ? isTokenRevoked(payload.jti) : false;
+  const revoked = payload.jti ? await isTokenRevoked(payload.jti) : false;
 
   // A token is valid when it has not expired AND has not been revoked.
   const nowSec = Math.floor(Date.now() / 1000);
@@ -70,6 +96,15 @@ export async function introspectToken(req: Request, res: Response, next: NextFun
   // Human-readable ISO 8601 timestamps (supplementary — tests do not require these).
   const iatIso = payload.iat !== undefined ? new Date(payload.iat * 1000).toISOString() : undefined;
   const expIso = payload.exp !== undefined ? new Date(payload.exp * 1000).toISOString() : undefined;
+
+  // This is the indexed chain snapshot, independent of the caller's JWT role.
+  let contractRoles;
+  try {
+    contractRoles = await listContractRoleMembers();
+  } catch (err) {
+    next(err);
+    return;
+  }
 
   res.json({
     success: true,
@@ -81,6 +116,7 @@ export async function introspectToken(req: Request, res: Response, next: NextFun
       exp: payload.exp,
       // Supplementary fields added by this issue.
       valid,
+      contractRoles,
       ...(revoked && { revoked: true }),
       ...(iatIso !== undefined && { iatIso }),
       ...(expIso !== undefined && { expIso }),

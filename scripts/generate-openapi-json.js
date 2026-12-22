@@ -54,6 +54,7 @@ try {
 
 const ROOT = path.join(__dirname, '..');
 const COMPONENTS_PATH = path.join(ROOT, 'src', 'openapi.components.yaml');
+const PACKAGE_JSON_PATH = path.join(ROOT, 'package.json');
 const YAML_PATH = path.join(ROOT, 'src', 'openapi.yaml');
 const JSON_PATH = path.join(ROOT, 'src', 'openapi.json');
 
@@ -80,7 +81,9 @@ const ROUTE_FILES = [
   // above via the shared `servers` list. Only genuinely v2-only routers
   // need a separate entry, with v2Only so they don't imply availability on
   // /api or /api/v1.
-  { file: 'src/routes/v2/versioning.ts', mount: '/versioning', tag: 'v2', v2Only: true },
+  // src/routes/v2/versioning.ts is intentionally omitted: the demo route is
+  // only mounted outside production (issue #1882), so it is not part of the
+  // published OpenAPI spec or generated client.
 ];
 
 function toOpenApiPath(mount, subPath) {
@@ -100,7 +103,7 @@ function guessOperationId(route, openApiPath) {
   if (route.handlerName) return route.handlerName;
   const slug = openApiPath
     .replace(/[{}]/g, '')
-    .split('/')
+    .split(/[^A-Za-z0-9]+/)
     .filter(Boolean)
     .map((seg, i) => (i === 0 ? seg : seg[0].toUpperCase() + seg.slice(1)))
     .join('');
@@ -245,7 +248,9 @@ function disambiguateOperationIds(paths) {
         .filter(Boolean)
         .map((segment) => {
           const name = segment.replace(/[{}]/g, '');
-          const capitalized = name.replace(/(^|[^A-Za-z0-9])([A-Za-z0-9])/g, (_, __, char) => char.toUpperCase());
+          const capitalized = name.replace(/(^|[^A-Za-z0-9])([A-Za-z0-9])/g, (_, __, char) =>
+            char.toUpperCase(),
+          );
           return segment.startsWith('{') ? `By${capitalized}` : capitalized;
         })
         .join('');
@@ -254,9 +259,23 @@ function disambiguateOperationIds(paths) {
   }
 }
 
+/**
+ * The OpenAPI info.version is derived from package.json so bumping the
+ * package version can never leave the published spec behind (issue #1888).
+ */
+function readPackageVersion() {
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, 'utf8'));
+  if (!pkg.version || typeof pkg.version !== 'string') {
+    throw new Error(`package.json has no valid "version" field (${PACKAGE_JSON_PATH})`);
+  }
+  return pkg.version;
+}
+
 function generateSpec() {
   const raw = fs.readFileSync(COMPONENTS_PATH, 'utf8');
   const spec = yaml.load(raw);
+  spec.info = spec.info || {};
+  spec.info.version = readPackageVersion();
   spec.paths = {};
 
   for (const entry of ROUTE_FILES) {
@@ -328,4 +347,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { generateSpec, ROUTE_FILES };
+module.exports = { generateSpec, readPackageVersion, ROUTE_FILES };

@@ -1,10 +1,11 @@
 import { Request, Response } from 'express';
-import axios from 'axios';
 import config from '../config';
 import { getDriver } from '../db';
 import { getRedisClient } from '../services/redis';
 import { server } from '../services/stellar';
 import { logger } from '../utils/logger';
+import { httpGet, httpHead, HttpClientError } from '../utils/httpClient';
+import { probeSorobanRpcCheck } from '../services/sorobanRpcCheck';
 
 export interface DependencyHealth {
   endpoint: string;
@@ -22,6 +23,9 @@ export interface HealthDependenciesResponse {
     ipfs: DependencyHealth;
     redis: DependencyHealth;
     db: DependencyHealth;
+    sorobanRpc: DependencyHealth & {
+      checks?: { passphrase: string; protocolVersion: string; ledgerLiveness: string };
+    };
   };
 }
 
@@ -49,9 +53,7 @@ export function sanitizeEndpointUrl(rawUrl: string): string {
  */
 export async function probeDbDependency(): Promise<DependencyHealth> {
   const isPostgres = config.dbDriver === 'postgres';
-  const rawEndpoint = isPostgres
-    ? config.databaseUrl || 'postgres'
-    : config.dbPath || 'sqlite';
+  const rawEndpoint = isPostgres ? config.databaseUrl || 'postgres' : config.dbPath || 'sqlite';
   const endpoint = sanitizeEndpointUrl(rawEndpoint);
   const start = Date.now();
 
@@ -139,9 +141,12 @@ export async function probeStellarRpcDependency(): Promise<DependencyHealth> {
   const start = Date.now();
   try {
     let versionStr = 'healthy';
-    if (typeof (server as any).getNetwork === 'function') {
+    const networkProbe = server as unknown as {
+      getNetwork?: () => Promise<{ protocolVersion?: number; passphrase?: string }>;
+    };
+    if (typeof networkProbe.getNetwork === 'function') {
       try {
-        const net = await (server as any).getNetwork();
+        const net = await networkProbe.getNetwork();
         if (net?.protocolVersion !== undefined) {
           versionStr = `healthy (protocol ${net.protocolVersion})`;
         } else if (net?.passphrase) {
@@ -168,15 +173,65 @@ export async function probeStellarRpcDependency(): Promise<DependencyHealth> {
 }
 
 /**
+ * Probe the Soroban RPC node: passphrase match, protocol version, ledger liveness (#1824).
+ */
+export async function probeSorobanRpcNetworkDependency(): Promise<
+  DependencyHealth & {
+    checks?: { passphrase: string; protocolVersion: string; ledgerLiveness: string };
+  }
+> {
+  const endpoint = config.sorobanRpcUrl;
+  if (!config.stellarHealthCheckEnabled) {
+    return { endpoint, version: null, status: 'disabled', latencyMs: null };
+  }
+  const start = Date.now();
+  try {
+    const result = await probeSorobanRpcCheck();
+    const latencyMs = Math.max(0, Date.now() - start);
+    const status = result.overall === 'ok' ? 'ok' : 'error';
+    const version = result.passphraseDetail || null;
+    return {
+      endpoint,
+      version,
+      status,
+      latencyMs,
+      ...(result.overall !== 'ok'
+        ? {
+            error:
+              result.passphraseDetail ||
+              result.protocolVersionDetail ||
+              result.ledgerLivenessDetail,
+          }
+        : {}),
+      checks: {
+        passphrase: `${result.passphrase}: ${result.passphraseDetail}`,
+        protocolVersion: `${result.protocolVersion}: ${result.protocolVersionDetail}`,
+        ledgerLiveness: `${result.ledgerLiveness}: ${result.ledgerLivenessDetail}`,
+      },
+    };
+  } catch (err) {
+    const latencyMs = Math.max(0, Date.now() - start);
+    return {
+      endpoint,
+      version: null,
+      status: 'error',
+      latencyMs,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
  * Probe Stellar Horizon reachability, version info, and round-trip latency.
  */
 export async function probeHorizonDependency(): Promise<DependencyHealth> {
   const endpoint = sanitizeEndpointUrl(config.horizonUrl);
   const start = Date.now();
   try {
-    const res = await axios.get(config.horizonUrl, { timeout: 5000 });
-    const data = res.data ?? {};
-    const versionStr = data.horizon_version ?? data.stellar_core_version ?? data.version ?? 'healthy';
+    const body = await httpGet(config.horizonUrl, { timeoutMs: 5000 });
+    const data = body ? JSON.parse(body) : {};
+    const versionStr =
+      data.horizon_version ?? data.stellar_core_version ?? data.version ?? 'healthy';
     const latencyMs = Math.max(0, Date.now() - start);
     return { endpoint, version: versionStr, status: 'ok', latencyMs };
   } catch (err) {
@@ -198,18 +253,15 @@ export async function probeIpfsDependency(): Promise<DependencyHealth> {
   const endpoint = sanitizeEndpointUrl(config.pinata?.gateway || 'https://gateway.pinata.cloud');
   const start = Date.now();
   try {
-    const res = await axios.head(endpoint, { timeout: 5000 });
-    const serverHeader = res.headers ? res.headers['server'] : undefined;
-    const versionStr = serverHeader ? String(serverHeader) : `HTTP ${res.status}`;
+    const response = await httpHead(config.pinata.gateway || 'https://gateway.pinata.cloud', {
+      timeoutMs: 5000,
+    });
+    const serverHeader = response.headers.get('server');
+    const versionStr = serverHeader ? String(serverHeader) : `HTTP ${response.status}`;
     const latencyMs = Math.max(0, Date.now() - start);
     return { endpoint, version: versionStr, status: 'ok', latencyMs };
   } catch (err) {
     const latencyMs = Math.max(0, Date.now() - start);
-    if (axios.isAxiosError(err) && err.response) {
-      const serverHeader = err.response.headers ? err.response.headers['server'] : undefined;
-      const versionStr = serverHeader ? String(serverHeader) : `HTTP ${err.response.status}`;
-      return { endpoint, version: versionStr, status: 'ok', latencyMs };
-    }
     return {
       endpoint,
       version: null,
@@ -226,12 +278,13 @@ export async function probeIpfsDependency(): Promise<DependencyHealth> {
  */
 export async function getHealthDependencies(_req: Request, res: Response): Promise<void> {
   try {
-    const [db, redis, stellar, horizon, ipfs] = await Promise.all([
+    const [db, redis, stellar, horizon, ipfs, sorobanRpc] = await Promise.all([
       probeDbDependency(),
       probeRedisDependency(),
       probeStellarRpcDependency(),
       probeHorizonDependency(),
       probeIpfsDependency(),
+      probeSorobanRpcNetworkDependency(),
     ]);
 
     const dependencies = {
@@ -240,6 +293,7 @@ export async function getHealthDependencies(_req: Request, res: Response): Promi
       ipfs,
       redis,
       db,
+      sorobanRpc,
     };
 
     const hasError = Object.values(dependencies).some((dep) => dep.status === 'error');

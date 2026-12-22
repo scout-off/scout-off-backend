@@ -22,10 +22,10 @@ import {
   countSavedSearchesByScout,
   queryPlayers,
   countPlayers,
-  type SavedSearchRow,
 } from '../db';
 import { logger } from '../utils/logger';
-import { MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/pagination';
+import { clampPageSize } from '../utils/pagination';
+import { MAX_SAVED_SEARCHES_PER_SCOUT } from '../utils/scoutResourceLimits';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -36,9 +36,9 @@ import { MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/pagination';
  * filter fields from playerController's filterSchema.
  */
 export const savedSearchFilterSchema = z.object({
-  region:   z.string().optional(),
+  region: z.string().optional(),
   position: z.string().optional(),
-  minTier:  z.number().int().min(0).max(3).optional(),
+  minTier: z.number().int().min(0).max(3).optional(),
 });
 
 export type SavedSearchFilters = z.infer<typeof savedSearchFilterSchema>;
@@ -46,23 +46,24 @@ export type SavedSearchFilters = z.infer<typeof savedSearchFilterSchema>;
 /**
  * Schema for the POST body: name + optional filter fields.
  */
-export const createSavedSearchSchema = z.object({
-  name: z
-    .string()
-    .min(1, 'name is required')
-    .max(100, 'name must be 100 characters or fewer'),
-  filters: savedSearchFilterSchema,
-}).strict();
+export const createSavedSearchSchema = z
+  .object({
+    name: z.string().min(1, 'name is required').max(100, 'name must be 100 characters or fewer'),
+    filters: savedSearchFilterSchema,
+  })
+  .strict();
 
 export type CreateSavedSearchRequest = z.infer<typeof createSavedSearchSchema>;
 
 /**
  * Schema for the PUT body: optional name and/or filters.
  */
-export const updateSavedSearchSchema = z.object({
-  name: z.string().min(1).max(100).optional(),
-  filters: savedSearchFilterSchema.optional(),
-}).strict();
+export const updateSavedSearchSchema = z
+  .object({
+    name: z.string().min(1).max(100).optional(),
+    filters: savedSearchFilterSchema.optional(),
+  })
+  .strict();
 
 export type UpdateSavedSearchRequest = z.infer<typeof updateSavedSearchSchema>;
 
@@ -84,13 +85,13 @@ export type UpdateSavedSearchRequest = z.infer<typeof updateSavedSearchSchema>;
 export async function createSavedSearch(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const parsed = createSavedSearchSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
       success: false,
-      error: parsed.error.errors[0]?.message ?? 'Invalid request body',
+      error: parsed.error.issues[0]?.message ?? 'Invalid request body',
     });
     return;
   }
@@ -98,12 +99,12 @@ export async function createSavedSearch(
   const { name, filters } = parsed.data;
   const wallet = req.params.wallet as string;
 
-  // Enforce 20 saved searches limit
+  // Enforce saved searches limit
   const currentCount = await countSavedSearchesByScout(wallet);
-  if (currentCount >= 20) {
+  if (currentCount >= MAX_SAVED_SEARCHES_PER_SCOUT) {
     res.status(422).json({
       success: false,
-      error: 'Maximum of 20 saved searches per scout',
+      error: `Maximum of ${MAX_SAVED_SEARCHES_PER_SCOUT} saved searches per scout`,
     });
     return;
   }
@@ -146,16 +147,16 @@ export async function createSavedSearch(
 export async function listSavedSearches(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const rows = await getSavedSearchesByScout(req.params.wallet as string);
 
   const data = rows.map((row) => ({
-    id:           row.id,
+    id: row.id,
     scout_wallet: row.scout_wallet,
-    name:         row.name,
-    filters:      JSON.parse(row.filters) as SavedSearchFilters,
-    created_at:   row.created_at,
+    name: row.name,
+    filters: JSON.parse(row.filters) as SavedSearchFilters,
+    created_at: row.created_at,
   }));
 
   res.json({ success: true, data });
@@ -178,7 +179,7 @@ export async function listSavedSearches(
 export async function deleteSavedSearchHandler(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const id = parseInt(req.params.id as string, 10);
   if (isNaN(id)) {
@@ -214,7 +215,7 @@ export async function deleteSavedSearchHandler(
 export async function updateSavedSearchHandler(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const id = parseInt(req.params.id as string, 10);
   if (isNaN(id)) {
@@ -226,7 +227,7 @@ export async function updateSavedSearchHandler(
   if (!parsed.success) {
     res.status(400).json({
       success: false,
-      error: parsed.error.errors[0]?.message ?? 'Invalid request body',
+      error: parsed.error.issues[0]?.message ?? 'Invalid request body',
     });
     return;
   }
@@ -287,7 +288,7 @@ export async function updateSavedSearchHandler(
 export async function runSavedSearch(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const id = parseInt(req.params.id as string, 10);
   if (isNaN(id)) {
@@ -307,7 +308,7 @@ export async function runSavedSearch(
 
   // Parse pagination params
   const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
-  const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize as string, 10) || DEFAULT_PAGE_SIZE));
+  const pageSize = clampPageSize(req.query.pageSize);
   const offset = (page - 1) * pageSize;
 
   // Query players with the saved filters

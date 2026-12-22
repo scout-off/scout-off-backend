@@ -3,11 +3,14 @@ import {
   getActiveApiKeyByLookupHash,
   getActiveApiKeysAwaitingLookupHash,
   setApiKeyLookupHash,
+  revokeApiKeyById,
 } from '../db';
 import type { ApiKeyRow } from '../db';
 import { logger } from '../utils/logger';
 import { deriveApiKeyLookupHash } from '../utils/apiKeyLookup';
 import { parseApiKeyScopes } from '../utils/apiKeyScopes';
+import { EventEmitter } from 'events';
+import { getRedisClient, publishSecurityEvent } from './redis';
 
 const SALT_BYTES = 16;
 const SEPARATOR = ':';
@@ -26,7 +29,9 @@ export interface ResolvedApiKey {
 export function generateApiKey(): { key: string; keyHash: string; lookupHash: string } {
   const key = randomBytes(32).toString('hex');
   const salt = randomBytes(SALT_BYTES).toString('hex');
-  const hash = createHash('sha256').update(salt + key).digest('hex');
+  const hash = createHash('sha256')
+    .update(salt + key)
+    .digest('hex');
   const keyHash = `${salt}${SEPARATOR}${hash}`;
   return { key, keyHash, lookupHash: deriveApiKeyLookupHash(key) };
 }
@@ -38,7 +43,9 @@ export function verifyApiKey(rawKey: string, keyHash: string): boolean {
   const salt = keyHash.slice(0, separatorIndex);
   const hash = keyHash.slice(separatorIndex + 1);
   if (!salt || !hash) return false;
-  const expected = createHash('sha256').update(salt + rawKey).digest('hex');
+  const expected = createHash('sha256')
+    .update(salt + rawKey)
+    .digest('hex');
   const expectedBuf = Buffer.from(expected, 'hex');
   const actualBuf = Buffer.from(hash, 'hex');
   if (expectedBuf.length !== actualBuf.length) return false;
@@ -89,4 +96,37 @@ async function resolvePreMigrationApiKey(
     return toResolvedApiKey(row);
   }
   return null;
+}
+// ─── API key revocation emitter (for SSE session termination) ─────────────────
+
+/** In-process emitter for API key revocation events. */
+const apiKeyRevocationEmitter = new EventEmitter();
+
+/** Subscribe to API key revocation events. */
+export function onApiKeyRevoked(callback: (apiKeyId: number) => void): () => void {
+  apiKeyRevocationEmitter.on('revoked', callback);
+  return () => {
+    apiKeyRevocationEmitter.removeListener('revoked', callback);
+  };
+}
+
+/** Publish API key revocation event to Redis (cross-instance propagation). */
+export async function publishApiKeyRevoked(apiKeyId: number): Promise<void> {
+  const redis = getRedisClient();
+  if (redis) {
+    try {
+      await publishSecurityEvent('api_key_revoked', { apiKeyId });
+      logger.debug(`[apiKeyService] published api_key_revoked for key ${apiKeyId}`);
+    } catch (err) {
+      logger.error(`[apiKeyService] failed to publish api_key_revoked for key ${apiKeyId}:`, err);
+    }
+  }
+}
+
+// ─── Remote handlers (called via Redis pub/sub from other instances) ─────────
+
+/** Handle API key revocation event from another instance. */
+export function onApiKeyRevokedRemote(apiKeyId: number): void {
+  logger.debug(`[apiKeyService] processing remote api_key_revoked for key ${apiKeyId}`);
+  apiKeyRevocationEmitter.emit('revoked', apiKeyId);
 }

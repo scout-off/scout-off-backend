@@ -18,6 +18,7 @@
  */
 
 import { processEventBatches, type BatchProcessorProgress } from './eventBatchProcessor';
+import { getIndexedContractIds } from './indexer';
 import { logAuditEvent } from './audit';
 import { logger } from '../utils/logger';
 
@@ -114,7 +115,9 @@ export async function runReplay(
     timestamp: _state.startedAt!,
   }).catch(() => {});
 
-  logger.info(`[replay] started fromLedger=${fromLedger} toLedger=${toLedger} admin=${adminWallet}`);
+  logger.info(
+    `[replay] started fromLedger=${fromLedger} toLedger=${toLedger} admin=${adminWallet}`,
+  );
 
   const onProgress = (progress: BatchProcessorProgress) => {
     _state = {
@@ -131,6 +134,7 @@ export async function runReplay(
     batchDelayMs: DEFAULT_BATCH_DELAY_MS,
     adminWallet,
     onProgress,
+    contractIds: getIndexedContractIds(),
   });
 
   const completedAt = new Date().toISOString();

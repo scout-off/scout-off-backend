@@ -5,14 +5,15 @@ This guide documents the process for migrating a Scout-Off backend deployment fr
 ## Overview
 
 Scout-Off supports two database drivers:
+
 - **SQLite** (default): Fast, simple, file-based. Suitable for single-instance deployments.
 - **PostgreSQL** (opt-in): Network-accessible, supports horizontal scaling, concurrent connections.
 
 The migration is reversible within a maintenance window.
 
 > **Schema migrations vs. this guide:** this document covers moving an existing
-> deployment's *data* from SQLite to PostgreSQL. For how the `db/` directory's
-> SQL *schema* migrations are named, paired across dialects, and ordered, see
+> deployment's _data_ from SQLite to PostgreSQL. For how the `db/` directory's
+> SQL _schema_ migrations are named, paired across dialects, and ordered, see
 > [db/README.md](../db/README.md).
 
 > **Helm chart default:** the `helm/scout-off-backend` chart ships with a
@@ -38,15 +39,15 @@ The migration is reversible within a maintenance window.
 
 Before starting the backend, configure these environment variables:
 
-| Variable | Accepted Values | Default | Purpose |
-|---|---|---|---|
-| `DB_DRIVER` | `sqlite` or `postgres` | `sqlite` | Which database system to use; typos cause startup failure (no silent fallback) |
-| `DATABASE_URL` | PostgreSQL connection string | (none) | **Required when `DB_DRIVER=postgres`**. Format: `postgresql://user:password@host:5432/dbname` |
-| `DATABASE_SSL` | `true`, `no-verify`, `false` | (disabled) | TLS/SSL mode for PostgreSQL connections. See [SSL / TLS Configuration](#ssl--tls-configuration) |
-| `DATABASE_POOL_SIZE` | Integer 1–100 | `10` | Maximum concurrent connections in the pool. Only used with `DB_DRIVER=postgres` |
-| `DB_STATEMENT_TIMEOUT_MS` | Positive integer (milliseconds) | `25000` | PostgreSQL server-side limit for each statement |
-| `DB_QUERY_TIMEOUT_MS` | Positive integer (milliseconds) | `30000` | Client-side query deadline; keep at or above the statement timeout |
-| `DB_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS` | Positive integer (milliseconds) | `60000` | PostgreSQL server-side limit for sessions idle inside a transaction |
+| Variable                                    | Accepted Values                 | Default    | Purpose                                                                                         |
+| ------------------------------------------- | ------------------------------- | ---------- | ----------------------------------------------------------------------------------------------- |
+| `DB_DRIVER`                                 | `sqlite` or `postgres`          | `sqlite`   | Which database system to use; typos cause startup failure (no silent fallback)                  |
+| `DATABASE_URL`                              | PostgreSQL connection string    | (none)     | **Required when `DB_DRIVER=postgres`**. Format: `postgresql://user:password@host:5432/dbname`   |
+| `DATABASE_SSL`                              | `true`, `no-verify`, `false`    | (disabled) | TLS/SSL mode for PostgreSQL connections. See [SSL / TLS Configuration](#ssl--tls-configuration) |
+| `DATABASE_POOL_SIZE`                        | Integer 1–100                   | `10`       | Maximum concurrent connections in the pool. Only used with `DB_DRIVER=postgres`                 |
+| `DB_STATEMENT_TIMEOUT_MS`                   | Positive integer (milliseconds) | `25000`    | PostgreSQL server-side limit for each statement                                                 |
+| `DB_QUERY_TIMEOUT_MS`                       | Positive integer (milliseconds) | `30000`    | Client-side query deadline; keep at or above the statement timeout                              |
+| `DB_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS` | Positive integer (milliseconds) | `60000`    | PostgreSQL server-side limit for sessions idle inside a transaction                             |
 
 The defaults bound normal statements before the application's 30-second request
 timeout. PostgreSQL also closes idle transaction sessions after one minute so a
@@ -63,8 +64,8 @@ The backend **requires an explicit, valid `DB_DRIVER` value**:
 - Any other value (typo, misspelling) → **server fails at startup** with an error message
 
 ```
-ERROR: DB_DRIVER="postgrez" is invalid. Must be one of: sqlite, postgres. 
-       Check for typos — an unrecognised value does NOT fall back to SQLite; 
+ERROR: DB_DRIVER="postgrez" is invalid. Must be one of: sqlite, postgres.
+       Check for typos — an unrecognised value does NOT fall back to SQLite;
        the server will not start.
 ```
 
@@ -79,6 +80,7 @@ postgresql://user:password@host:5432/dbname
 ```
 
 Breaking this down:
+
 - `user` — Database user (e.g., `scout_user`)
 - `password` — User password (keep secure; use secrets management)
 - `host` — PostgreSQL server hostname or IP
@@ -88,33 +90,37 @@ Breaking this down:
 **Examples:**
 
 Local development (Docker Compose):
+
 ```
 DATABASE_URL=postgresql://scout_user:password@postgres:5432/scout_off
 ```
 
 AWS RDS:
+
 ```
 DATABASE_URL=postgresql://scout_user:password@scout-off-db.abc123.us-east-1.rds.amazonaws.com:5432/scout_off
 ```
 
 Heroku Postgres:
+
 ```
 # Heroku sets DATABASE_URL automatically; it looks like:
 # postgresql://user:password@ec2-1-2-3-4.compute-1.amazonaws.com:5432/database
 ```
 
 Supabase:
+
 ```
 DATABASE_URL=postgresql://postgres:password@db.project-ref.supabase.co:5432/postgres
 ```
 
 ### `DATABASE_POOL_SIZE` guidance
 
-| Deployment | Recommended | Notes |
-|---|---|---|
-| Development (single instance) | 5–10 | Conservative; local testing doesn't stress the pool |
-| Staging (1–3 replicas) | 10–20 | Moderate load; balance pool size against PgBouncer if used |
-| Production (3+ replicas with HPA) | 20–50 | Higher concurrency; monitor pool exhaustion via application metrics |
+| Deployment                        | Recommended | Notes                                                               |
+| --------------------------------- | ----------- | ------------------------------------------------------------------- |
+| Development (single instance)     | 5–10        | Conservative; local testing doesn't stress the pool                 |
+| Staging (1–3 replicas)            | 10–20       | Moderate load; balance pool size against PgBouncer if used          |
+| Production (3+ replicas with HPA) | 20–50       | Higher concurrency; monitor pool exhaustion via application metrics |
 
 Each replica maintains its own pool, so a 3-replica deployment with `DATABASE_POOL_SIZE=20` opens up to 60 total connections to PostgreSQL. Ensure the PostgreSQL `max_connections` setting is at least `(replicas × pool_size) + 10` to account for admin and utility connections.
 
@@ -153,69 +159,80 @@ CREATE DATABASE scout_off OWNER scout_user;
 GRANT ALL PRIVILEGES ON DATABASE scout_off TO scout_user;
 ```
 
-## Step 2: Export Data from SQLite
+## Step 2: Freeze writes and capture the source
 
-While the backend is running, export the SQLite database:
+Rehearse this procedure using a production backup in staging first. Upgrade
+the SQLite deployment to this checkout so every migration is recorded before
+the maintenance window. Migration 036 repairs historical dialect drift without
+editing old migration files. Stop every API replica, indexer, webhook retry
+worker, retention job and other writer. An HTTP maintenance page alone does
+not stop background writers. Keep PostgreSQL application instances stopped.
 
-```bash
-# SQLite to CSV export (example - adjust based on your needs)
-sqlite3 scout-off.db <<'EOF'
-.mode csv
-.output events.csv
-SELECT * FROM events;
-
-.output players.csv
-SELECT * FROM players;
-
--- Export all tables similarly
-.output events.csv
-SELECT * FROM events;
-EOF
-```
-
-Or use `sqlite3` dump format:
+Create a consistent backup using SQLite's backup API/CLI (including committed
+WAL contents); do not copy only the `.db` file while its WAL may be live:
 
 ```bash
-sqlite3 scout-off.db ".dump" > scout-off-dump.sql
+sqlite3 /data/scout-off.db ".backup '/backups/scout-off-cutover.db'"
 ```
 
-## Step 3: Run Migrations
+Keep this backup immutable throughout copy and resume. Preserve the existing
+encryption keys and any external export/audit archives: database rows contain
+archive paths, and migrating those rows does not move the corresponding files.
 
-The Scout-Off backend automatically runs migrations on startup. To switch to PostgreSQL:
+## Step 3: Copy into an empty PostgreSQL target
 
-1. Set the `DB_DRIVER` environment variable to `postgres`:
+Use a dedicated empty database/schema owned by the migration user, with the
+same connection/TLS settings intended for the application. Run from a checkout
+with development dependencies installed (the CLI uses ts-node):
 
 ```bash
-export DB_DRIVER=postgres
-export DATABASE_URL="postgresql://scout_user:[password]@postgres-host:5432/scout_off"
+export DATABASE_URL='postgresql://scout_user:[password]@postgres-host:5432/scout_off'
+export DATABASE_SSL=true
+npm run db:migrate-to-postgres -- --sqlite /backups/scout-off-cutover.db --batch-size 500
 ```
 
-2. Start the backend:
+The tool opens SQLite read-only in one snapshot and applies PostgreSQL
+migrations. It compares the complete migration history, validates any stored
+file checksums, rejects table/column drift, orders tables by foreign keys,
+and streams rows using SQLite iterators and bounded multi-row inserts.
+Migration-seeded feature flags are replaced with their exact source contents.
+Integer booleans become native booleans only where the target schema requires
+them; JSON/JSONB columns are parsed where present. JSON stored as TEXT stays
+TEXT. Epoch units, null timestamps, encrypted notes and webhook secrets remain
+unchanged. No decryption is performed.
+
+Each batch and its `_migration_progress` checkpoint commit atomically. If the
+process or network fails, keep writes frozen and use the identical backup:
 
 ```bash
-npm run build
-npm start
+npm run db:migrate-to-postgres -- --sqlite /backups/scout-off-cutover.db --batch-size 500 --resume
 ```
 
-The backend will:
-- Connect to PostgreSQL
-- Detect any unapplied migrations
-- Create schema using PostgreSQL-specific migration files (`*_postgres.sql`)
-- Apply all pending migrations in order
+Resume validates source contents, row order and the migration bundle against
+the manifest before continuing. It never ignores duplicate keys. A fresh run
+refuses any occupied target schema; resume requires a manifest created by the
+tool. If schema preparation failed before the manifest committed, provision a
+new empty target and rerun. If the source changes, create a new frozen backup
+and a new empty target. This tool is an offline copy, not incremental replication.
 
-## Step 4: Verify Data Integrity
+## Step 4: Verify, perform the final copy and cut over
 
-After migration, verify that all data has been transferred:
+The CLI prints every application table's source count, target count, 256-bit
+order-independent checksum and verification status. Checksums hash canonical
+rows and add hashes modulo 2^256, preserving duplicate multiplicity. All tables
+must report `verified: true` and the process must exit successfully. It resets
+every serial sequence after copying (including empty tables) and blocks target
+writes while verifying. Retain the report in the change record.
 
-```sql
--- Connect to PostgreSQL
-SELECT COUNT(*) FROM events;
-SELECT COUNT(*) FROM players;
-SELECT COUNT(*) FROM subscriptions;
--- ... verify counts match SQLite exports
-```
-
-Check application logs for any errors during migration or startup.
+If rehearsal used an earlier snapshot, repeat the full copy from the final
+frozen backup into a new empty target. Do not resume an old rehearsal against a
+newer source. While external writes remain blocked, point one backend at the
+verified target using `DB_DRIVER=postgres`, the same `DATABASE_URL`, TLS settings
+and encryption keys. Check readiness, player/scout reads, role introspection,
+audit verification and an approved test write. Then enable workers and restore
+traffic. Keep the SQLite backup and verification report through the rollback
+window. The progress table may remain for diagnosis; do not use `--resume`
+after production writes have begun.
 
 ## Step 5: Configure for Production
 
@@ -228,7 +245,7 @@ services:
   backend:
     environment:
       DB_DRIVER: postgres
-      DATABASE_URL: "postgresql://scout_user:${DB_PASSWORD}@postgres:5432/scout_off"
+      DATABASE_URL: 'postgresql://scout_user:${DB_PASSWORD}@postgres:5432/scout_off'
 ```
 
 ### Kubernetes / Other Orchestration
@@ -238,7 +255,7 @@ Set environment variables in your deployment manifest:
 ```yaml
 env:
   - name: DB_DRIVER
-    value: "postgres"
+    value: 'postgres'
   - name: DATABASE_URL
     valueFrom:
       secretKeyRef:
@@ -342,27 +359,34 @@ export DB_PATH=scout-off.db
 
 4. Restart backend instances
 
-**Note:** If you made changes to data in PostgreSQL after switching, those changes will not be reflected in SQLite. Only rollback if the migration completed but you encounter unexpected issues during testing.
+Before PostgreSQL accepts production writes, rollback can restore the frozen
+SQLite snapshot and original environment immediately. After any PostgreSQL
+writes, stop traffic and workers again and preserve a PostgreSQL backup. Those
+writes are absent from SQLite: reconcile/replay them through an approved data
+recovery procedure before reopening SQLite, or repair PostgreSQL forward.
+Blindly switching back after writes would lose data. This CLI does not implement
+reverse replication. Preserve audit archives, checkpoint files and encryption
+keys alongside the restored database.
 
 ## SSL / TLS Configuration
 
 Most managed PostgreSQL providers — including **AWS RDS**, **Heroku Postgres**, **Supabase**,
-**Neon**, and **Railway** — require or strongly recommend SSL for external connections.  The
+**Neon**, and **Railway** — require or strongly recommend SSL for external connections. The
 backend exposes the `DATABASE_SSL` environment variable to control TLS behaviour.
 
 ### DATABASE_SSL values
 
-| Value | Effect |
-|---|---|
-| `true` (or `1`, `yes`) | Enable SSL with full certificate verification (**recommended for production**) |
-| `no-verify` | Enable SSL transport but skip certificate verification (dev/staging with self-signed certs) |
-| `false` / unset | Disable SSL entirely (local or private-network Postgres without TLS) |
+| Value                  | Effect                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| `true` (or `1`, `yes`) | Enable SSL with full certificate verification (**recommended for production**)              |
+| `no-verify`            | Enable SSL transport but skip certificate verification (dev/staging with self-signed certs) |
+| `false` / unset        | Disable SSL entirely (local or private-network Postgres without TLS)                        |
 
 ### Provider-specific examples
 
 #### AWS RDS / Aurora
 
-RDS requires SSL and provides a CA bundle.  For simple setups, `DATABASE_SSL=true` is enough
+RDS requires SSL and provides a CA bundle. For simple setups, `DATABASE_SSL=true` is enough
 because the RDS CA is in the system trust store used by the `pg` library.
 
 ```bash
@@ -398,7 +422,7 @@ PGSSLROOTCERT=/path/to/heroku-server-ca.pem
 
 #### Supabase
 
-Supabase uses a valid certificate signed by a trusted CA.  `DATABASE_SSL=true` works out of the
+Supabase uses a valid certificate signed by a trusted CA. `DATABASE_SSL=true` works out of the
 box:
 
 ```bash
@@ -539,6 +563,7 @@ A: PostgreSQL streaming replication is outside the scope of this guide. Refer to
 **Q: How do I monitor PostgreSQL?**
 
 A: Use tools like:
+
 - `pg_stat_statements` (query performance)
 - `pgAdmin` (web UI)
 - `Prometheus + postgres_exporter` (metrics)
@@ -564,15 +589,15 @@ mocked — passes under `DB_DRIVER=postgres`). Remaining exclusions and the
 follow-ups needed for each (file a tracking issue per exclusion if one
 does not already exist; related work under #1014 / #1018):
 
-| Suite | Why excluded / follow-up |
-| --- | --- |
+| Suite                                                                                                                                             | Why excluded / follow-up                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `tests/services/indexer.test.ts`, `indexerDispatch.test.ts`, `tierPromotion.test.ts`, `tests/routes/reindex.test.ts`, `tests/db/backfill.test.ts` | Raw `getDb()` / SQLite SQL in indexer/reindex/tier/backfill paths |
-| `tests/services/webhooks.test.ts`, `tests/controllers/webhookAdminController.test.ts` | Sync `getDb()` in webhook delivery / admin |
-| `tests/routes/adminExport.test.ts`, `exportStreaming.test.ts`, `adminQuerySchema.test.ts` | `better-sqlite3` `.iterate()` / export streaming assumptions |
-| `tests/e2e/milestonePromotion.e2e.test.ts`, `scoutUnlock.e2e.test.ts` | E2E suites still SQLite-oriented |
-| `tests/db/sqlInjectionRegression.test.ts` | Driver-specific SQL regression harness |
-| `tests/routes/playerListFreshness.test.ts`, `trialOffers.test.ts` | Suites that call sync `getDb()` directly |
-| `tests/routes/adminAuditTrail.test.ts` | Audit-trail path still tied to SQLite assumptions |
+| `tests/services/webhooks.test.ts`, `tests/controllers/webhookAdminController.test.ts`                                                             | Sync `getDb()` in webhook delivery / admin                        |
+| `tests/routes/adminExport.test.ts`, `exportStreaming.test.ts`, `adminQuerySchema.test.ts`                                                         | `better-sqlite3` `.iterate()` / export streaming assumptions      |
+| `tests/e2e/milestonePromotion.e2e.test.ts`, `scoutUnlock.e2e.test.ts`                                                                             | E2E suites still SQLite-oriented                                  |
+| `tests/db/sqlInjectionRegression.test.ts`                                                                                                         | Driver-specific SQL regression harness                            |
+| `tests/routes/playerListFreshness.test.ts`, `trialOffers.test.ts`                                                                                 | Suites that call sync `getDb()` directly                          |
+| `tests/routes/adminAuditTrail.test.ts`                                                                                                            | Audit-trail path still tied to SQLite assumptions                 |
 
 Keep CI and `package.json` `test:postgres` ignore lists in sync when
 re-enabling a suite.

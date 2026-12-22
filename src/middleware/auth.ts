@@ -9,7 +9,8 @@ import { resolveApiKey } from '../services/apiKeyService';
 import { verifyJwt } from '../utils/jwt';
 import { hasApiKeyScope, ApiKeyScope } from '../utils/apiKeyScopes';
 import { ErrorCode } from '../utils/errorCodes';
-import { touchApiKeyLastUsed } from '../db';
+import { touchApiKeyLastUsed, getTokensValidAfter } from '../db';
+import { incAuthFailure } from './metrics';
 
 export interface AuthPayload extends jwt.JwtPayload, Partial<JwtPayload> {}
 
@@ -22,12 +23,56 @@ function tokenErrorCode(err: unknown): ErrorCode {
   return err instanceof jwt.TokenExpiredError ? ErrorCode.TOKEN_EXPIRED : ErrorCode.TOKEN_INVALID;
 }
 
+/** Attach the verified JWT's auth state to the request and continue. */
+function attachAuthState(req: Request, payload: AuthPayload): void {
+  req.account = payload.sub;
+  req.role = payload.role;
+  req.jti = payload.jti;
+  req.tokenExpiresAt = payload.exp;
+  req.clientDomain = typeof payload.client_domain === 'string' ? payload.client_domain : undefined;
+}
+
+/**
+ * Enforce the per-wallet `tokens_valid_after` cutoff (set by admin
+ * revoke-all). Access tokens issued at or before the cutoff are rejected even
+ * before they expire. A lookup failure fails open so a temporary store
+ * outage doesn't lock out legitimate traffic. Returns `false` when the
+ * request has already been answered with 401.
+ */
+async function enforceTokensValidAfter(
+  req: Request,
+  res: Response,
+  payload: AuthPayload,
+): Promise<boolean> {
+  try {
+    const tokensValidAfter = payload.sub ? await getTokensValidAfter(payload.sub) : null;
+    if (tokensValidAfter !== null && (payload.iat ?? 0) <= tokensValidAfter) {
+      logger.warn({
+        method: req.method,
+        path: req.path,
+        error: 'Token issued before tokens_valid_after cutoff',
+      });
+      incAuthFailure('revoked_token');
+      sendUnauthorized(res, 'Token has been revoked', undefined, ErrorCode.TOKEN_INVALID);
+      return false;
+    }
+  } catch {
+    logger.warn({
+      method: req.method,
+      path: req.path,
+      error: 'tokens_valid_after lookup failed, allowing request',
+    });
+  }
+  return true;
+}
+
 /**
  * Shared X-API-Key authentication used by requireAuth and requireRole.
  *
- * On success attaches req.account / req.role / req.apiKeyScopes and returns
- * 'ok'. On failure sends the appropriate 401/403 response and returns a
- * non-'ok' status so the caller can stop the request.
+ * On success attaches req.account / req.role / req.apiKeyScopes / req.apiKeyId
+ * / req.apiKeyExpiresAt (if the key has an expiry) and returns 'ok'.
+ * On failure sends the appropriate 401/403 response and returns a non-'ok' status
+ * so the caller can stop the request.
  *
  * Keeping this in one place guarantees REST and GraphQL (which uses the same
  * resolveApiKey) can never drift apart on API-key semantics (#1019).
@@ -40,6 +85,7 @@ export async function authenticateApiKey(
   const apiKeyHeader = req.headers['x-api-key'];
   if (typeof apiKeyHeader !== 'string') {
     logger.warn({ method: req.method, path: req.path, error: 'Missing API key' });
+    incAuthFailure('invalid_api_key');
     sendUnauthorized(res, 'Invalid or revoked API key');
     return 'unauthorized';
   }
@@ -48,6 +94,7 @@ export async function authenticateApiKey(
     const resolved = await resolveApiKey(apiKeyHeader);
     if (!resolved) {
       logger.warn({ method: req.method, path: req.path, error: 'Invalid or revoked API key' });
+      incAuthFailure('invalid_api_key');
       sendUnauthorized(res, 'Invalid or revoked API key');
       return 'unauthorized';
     }
@@ -59,16 +106,42 @@ export async function authenticateApiKey(
         requiredRole,
         providedRole: 'scout',
       });
-      logAuditEvent({ action: 'auth_forbidden', path: req.path, reason: 'Insufficient permissions', requiredRole, timestamp: new Date().toISOString() }).catch(() => {});
+      logAuditEvent({
+        action: 'auth_forbidden',
+        path: req.path,
+        reason: 'Insufficient permissions',
+        requiredRole,
+        timestamp: new Date().toISOString(),
+      }).catch(() => {});
+      incAuthFailure('forbidden_role');
       sendForbidden(res, 'Insufficient permissions', { requiredRole, providedRole: 'scout' });
       return 'forbidden';
     }
     void Promise.resolve(touchApiKeyLastUsed(resolved.id)).catch((err) => {
-      logger.warn({ method: req.method, path: req.path, error: 'Failed to update API key last-used timestamp' }, err);
+      logger.warn(
+        {
+          method: req.method,
+          path: req.path,
+          error: 'Failed to update API key last-used timestamp',
+        },
+        err,
+      );
     });
     req.account = resolved.scout_wallet;
     req.role = 'scout';
     req.apiKeyScopes = resolved.scopes;
+    req.apiKeyId = resolved.id;
+    // Retrieve the expiry if available (may require a separate DB query)
+    try {
+      const { getApiKeyById } = await import('../db');
+      const row = await getApiKeyById(resolved.id, resolved.scout_wallet);
+      if (row) {
+        req.apiKeyExpiresAt = row.expires_at ?? undefined;
+      }
+    } catch {
+      // Best-effort — if the query fails, the sweep will catch expired keys
+      req.apiKeyExpiresAt = undefined;
+    }
     return 'ok';
   } catch (err) {
     logger.warn({
@@ -77,6 +150,7 @@ export async function authenticateApiKey(
       error: 'API key auth error',
       cause: err instanceof Error ? err.message : String(err),
     });
+    incAuthFailure('invalid_api_key');
     sendUnauthorized(res, 'Invalid or revoked API key');
     return 'unauthorized';
   }
@@ -105,7 +179,13 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   const header = req.headers.authorization;
   if (!header?.startsWith('Bearer ')) {
     logger.warn({ method: req.method, path: req.path, error: 'Missing auth token' });
-    logAuditEvent({ action: 'auth_failed', path: req.path, reason: 'Missing auth token', timestamp: new Date().toISOString() }).catch(() => {});
+    logAuditEvent({
+      action: 'auth_failed',
+      path: req.path,
+      reason: 'Missing auth token',
+      timestamp: new Date().toISOString(),
+    }).catch(() => {});
+    incAuthFailure('missing_token');
     sendUnauthorized(res, 'Missing auth token');
     return;
   }
@@ -113,30 +193,38 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     const payload = verifyToken(header.slice(7));
     // isTokenRevoked is async; we must chain into a Promise to avoid blocking
     // the event loop while still sending the 401 on the same request lifecycle.
-    isTokenRevoked(payload.jti).then((revoked) => {
-      if (revoked) {
-        logger.warn({ method: req.method, path: req.path, error: 'Token revoked' });
-        sendUnauthorized(res, 'Token has been revoked', undefined, ErrorCode.TOKEN_INVALID);
-        return;
-      }
-      req.account = payload.sub;
-      req.role = payload.role;
-      req.jti = payload.jti;
-      req.tokenExpiresAt = payload.exp;
-      next();
-    }).catch(() => {
-      // Revocation check failed — fail open (allow request) to avoid blocking
-      // legitimate traffic when the blocklist store is temporarily unavailable.
-      logger.warn({ method: req.method, path: req.path, error: 'Revocation check failed, allowing request' });
-      req.account = payload.sub;
-      req.role = payload.role;
-      req.jti = payload.jti;
-      req.tokenExpiresAt = payload.exp;
-      next();
-    });
+    return isTokenRevoked(payload.jti)
+      .then(async (revoked) => {
+        if (revoked) {
+          logger.warn({ method: req.method, path: req.path, error: 'Token revoked' });
+          incAuthFailure('revoked_token');
+          sendUnauthorized(res, 'Token has been revoked', undefined, ErrorCode.TOKEN_INVALID);
+          return;
+        }
+        if (!(await enforceTokensValidAfter(req, res, payload))) return;
+        attachAuthState(req, payload);
+        next();
+      })
+      .catch(() => {
+        // Revocation check failed — fail open (allow request) to avoid blocking
+        // legitimate traffic when the blocklist store is temporarily unavailable.
+        logger.warn({
+          method: req.method,
+          path: req.path,
+          error: 'Revocation check failed, allowing request',
+        });
+        attachAuthState(req, payload);
+        next();
+      });
   } catch (err) {
     logger.warn({ method: req.method, path: req.path, error: 'Invalid or expired token' });
-    logAuditEvent({ action: 'auth_failed', path: req.path, reason: 'Invalid or expired token', timestamp: new Date().toISOString() }).catch(() => {});
+    logAuditEvent({
+      action: 'auth_failed',
+      path: req.path,
+      reason: 'Invalid or expired token',
+      timestamp: new Date().toISOString(),
+    }).catch(() => {});
+    incAuthFailure(err instanceof jwt.TokenExpiredError ? 'expired_token' : 'invalid_token');
     sendUnauthorized(res, 'Invalid or expired token', undefined, tokenErrorCode(err));
   }
 }
@@ -167,8 +255,20 @@ export function requireRole(...allowedRoles: string[]) {
     // ── JWT Bearer path ─────────────────────────────────────────────────────────
     const header = req.headers.authorization;
     if (!header?.startsWith('Bearer ')) {
-      logger.warn({ method: req.method, path: req.path, error: 'Missing auth token', requiredRole: role });
-      logAuditEvent({ action: 'auth_failed', path: req.path, reason: 'Missing auth token', requiredRole: role, timestamp: new Date().toISOString() }).catch(() => {});
+      logger.warn({
+        method: req.method,
+        path: req.path,
+        error: 'Missing auth token',
+        requiredRole: role,
+      });
+      logAuditEvent({
+        action: 'auth_failed',
+        path: req.path,
+        reason: 'Missing auth token',
+        requiredRole: role,
+        timestamp: new Date().toISOString(),
+      }).catch(() => {});
+      incAuthFailure('missing_token');
       sendUnauthorized(res, 'Missing auth token');
       return;
     }
@@ -185,32 +285,57 @@ export function requireRole(...allowedRoles: string[]) {
           requiredRole: role,
           providedRole: payload.role,
         });
-        logAuditEvent({ action: 'auth_forbidden', path: req.path, reason: 'Insufficient permissions', requiredRole: role, timestamp: new Date().toISOString() }).catch(() => {});
-        sendForbidden(res, 'Insufficient permissions', { requiredRole: role, providedRole: payload.role });
+        logAuditEvent({
+          action: 'auth_forbidden',
+          path: req.path,
+          reason: 'Insufficient permissions',
+          requiredRole: role,
+          timestamp: new Date().toISOString(),
+        }).catch(() => {});
+        incAuthFailure('forbidden_role');
+        sendForbidden(res, 'Insufficient permissions', {
+          requiredRole: role,
+          providedRole: payload.role,
+        });
         return;
       }
 
-      isTokenRevoked(payload.jti).then((revoked) => {
-        if (revoked) {
-          logger.warn({ method: req.method, path: req.path, error: 'Token revoked', requiredRole: role });
-          sendUnauthorized(res, 'Token has been revoked', undefined, ErrorCode.TOKEN_INVALID);
-          return;
-        }
-        req.account = payload.sub;
-        req.role = payload.role;
-        req.jti = payload.jti;
-        req.tokenExpiresAt = payload.exp;
-        next();
-      }).catch(() => {
-        req.account = payload.sub;
-        req.role = payload.role;
-        req.jti = payload.jti;
-        req.tokenExpiresAt = payload.exp;
-        next();
-      });
+      return isTokenRevoked(payload.jti)
+        .then(async (revoked) => {
+          if (revoked) {
+            logger.warn({
+              method: req.method,
+              path: req.path,
+              error: 'Token revoked',
+              requiredRole: role,
+            });
+            incAuthFailure('revoked_token');
+            sendUnauthorized(res, 'Token has been revoked', undefined, ErrorCode.TOKEN_INVALID);
+            return;
+          }
+          if (!(await enforceTokensValidAfter(req, res, payload))) return;
+          attachAuthState(req, payload);
+          next();
+        })
+        .catch(() => {
+          attachAuthState(req, payload);
+          next();
+        });
     } catch (err) {
-      logger.warn({ method: req.method, path: req.path, error: 'Invalid or expired token', requiredRole: role });
-      logAuditEvent({ action: 'auth_failed', path: req.path, reason: 'Invalid or expired token', requiredRole: role, timestamp: new Date().toISOString() }).catch(() => {});
+      logger.warn({
+        method: req.method,
+        path: req.path,
+        error: 'Invalid or expired token',
+        requiredRole: role,
+      });
+      logAuditEvent({
+        action: 'auth_failed',
+        path: req.path,
+        reason: 'Invalid or expired token',
+        requiredRole: role,
+        timestamp: new Date().toISOString(),
+      }).catch(() => {});
+      incAuthFailure(err instanceof jwt.TokenExpiredError ? 'expired_token' : 'invalid_token');
       sendUnauthorized(res, 'Invalid or expired token', undefined, tokenErrorCode(err));
     }
   };
@@ -229,6 +354,8 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction): 
       req.role = payload.role;
       req.jti = payload.jti;
       req.tokenExpiresAt = payload.exp;
+      req.clientDomain =
+        typeof payload.client_domain === 'string' ? payload.client_domain : undefined;
     } catch {
       // Invalid/expired token — treat the request as anonymous
     }
@@ -251,7 +378,10 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction): 
  * Returns 403 with `reason.requiredScope` + `reason.providedScopes` on denial.
  */
 export function requireApiKeyScope(scope: ApiKeyScope) {
-  return (req: Request, res: Response, next: NextFunction): void => {
+  // Named (rather than anonymous) so route-stack introspection — e.g. the
+  // regression test asserting every scout/player write route is scope-gated —
+  // can recognise this middleware via `fn.name`.
+  const apiKeyScopeGuard = (req: Request, res: Response, next: NextFunction): void => {
     if (req.apiKeyScopes === undefined || req.apiKeyScopes === null) {
       // JWT-authenticated or legacy/unrestricted API key — no scope gate.
       next();
@@ -275,11 +405,13 @@ export function requireApiKeyScope(scope: ApiKeyScope) {
       requiredScope: scope,
       timestamp: new Date().toISOString(),
     }).catch(() => {});
+    incAuthFailure('forbidden_scope');
     sendForbidden(res, 'Insufficient permissions', {
       requiredScope: scope,
       providedScopes: req.apiKeyScopes,
     });
   };
+  return apiKeyScopeGuard;
 }
 
 /**
@@ -295,12 +427,14 @@ export function requireRoles(...roles: string[]) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const header = req.headers.authorization;
     if (!header?.startsWith('Bearer ')) {
+      incAuthFailure('missing_token');
       sendUnauthorized(res, 'Missing auth token');
       return;
     }
     try {
       const payload = verifyToken(header.slice(7));
       if (!payload.role || !roles.includes(payload.role)) {
+        incAuthFailure('forbidden_role');
         sendForbidden(res, 'Insufficient permissions');
         return;
       }
@@ -308,8 +442,11 @@ export function requireRoles(...roles: string[]) {
       req.role = payload.role;
       req.jti = payload.jti;
       req.tokenExpiresAt = payload.exp;
+      req.clientDomain =
+        typeof payload.client_domain === 'string' ? payload.client_domain : undefined;
       next();
     } catch (err) {
+      incAuthFailure(err instanceof jwt.TokenExpiredError ? 'expired_token' : 'invalid_token');
       sendUnauthorized(res, 'Invalid or expired token', undefined, tokenErrorCode(err));
     }
   };

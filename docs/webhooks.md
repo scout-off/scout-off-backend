@@ -4,6 +4,47 @@ This document describes how ScoutOff signs outbound event webhooks and how to
 verify them, along with the dead-letter queue and admin replay flow for
 deliveries that exhaust their retries.
 
+## Versioned Signature Format
+
+Webhook deliveries are signed using a versioned, multi-value signature header
+that supports zero-downtime secret rotation.
+
+### Header Format
+
+Two signature headers are sent with each webhook delivery:
+
+1. **X-Webhook-Signature** (legacy, may be disabled):  
+   `sha256=<hex-encoded HMAC-SHA256 digest>`
+
+2. **X-Webhook-Signature-V1** (versioned, always present):  
+   `t=<timestamp>,v1=<signature-current>,v1=<signature-previous>`
+
+The versioned format (`X-Webhook-Signature-V1`) contains:
+
+- `t=<timestamp>` — Unix timestamp in seconds (same value as `X-Webhook-Timestamp`)
+- `v1=<signature>` — One or more HMAC-SHA256 signatures using the current and/or previous secrets
+
+During a rotation window, the header includes signatures for **both** the current
+and previous secrets. After the rotation window expires, only the current secret
+is used.
+
+### Rotation Process
+
+Webhook subscriptions support a dual-key rotation pattern analogous to JWT
+rotation:
+
+1. **Start Rotation**: Set `previous_secret` and `previous_secret_expires_at` on
+   the subscription row. From this point, deliveries are signed with both secrets.
+
+2. **Rotation Window**: Receivers verify against **both** signatures. If either
+   validates, the delivery is accepted.
+
+3. **End Rotation**: Once `previous_secret_expires_at` is passed, clear the
+   previous secret. Only the current secret signs and validates.
+
+See [docs/secrets-rotation.md](secrets-rotation.md) for the rotation endpoint
+API and step-by-step procedures.
+
 ## Subscribing
 
 Each webhook subscriber is a row in the `webhook_subscriptions` table
@@ -86,12 +127,12 @@ casing the contract emitted.
 Fires when a player registers a new on-chain profile (`POST /api/players`,
 or the admin bulk-import endpoints).
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `player_id` | string | Newly generated player ID |
-| `wallet` | string | Player's Stellar wallet address |
-| `position` | string \| undefined | Playing position |
-| `region` | string \| undefined | Player's region |
+| Field         | Type                | Description                             |
+| ------------- | ------------------- | --------------------------------------- |
+| `player_id`   | string              | Newly generated player ID               |
+| `wallet`      | string              | Player's Stellar wallet address         |
+| `position`    | string \| undefined | Playing position                        |
+| `region`      | string \| undefined | Player's region                         |
 | `metadataUri` | string \| undefined | IPFS URI for off-chain profile metadata |
 
 ```json
@@ -113,13 +154,13 @@ or the admin bulk-import endpoints).
 Fires when a validator submits a milestone for a player on-chain; indexed
 from the Soroban contract event.
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `milestone_id` | string | On-chain milestone ID |
-| `player_id` | string | Player the milestone belongs to |
-| `validator` | string | Validator's wallet address |
-| `milestone_type` | string | Milestone category |
-| `evidence_uri` | string | IPFS URI for supporting evidence |
+| Field            | Type   | Description                      |
+| ---------------- | ------ | -------------------------------- |
+| `milestone_id`   | string | On-chain milestone ID            |
+| `player_id`      | string | Player the milestone belongs to  |
+| `validator`      | string | Validator's wallet address       |
+| `milestone_type` | string | Milestone category               |
+| `evidence_uri`   | string | IPFS URI for supporting evidence |
 
 ```json
 {
@@ -141,11 +182,11 @@ Fires when a submitted milestone is approved on-chain; indexed from the
 Soroban contract event. Approval count drives the player's progress tier
 (`tierForApprovedMilestones()`).
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `player_id` | string | Player whose milestone was approved |
-| `milestone_id` | string | Approved milestone ID |
-| `validator` | string \| undefined | Approving validator's wallet |
+| Field          | Type                | Description                         |
+| -------------- | ------------------- | ----------------------------------- |
+| `player_id`    | string              | Player whose milestone was approved |
+| `milestone_id` | string              | Approved milestone ID               |
+| `validator`    | string \| undefined | Approving validator's wallet        |
 
 ```json
 {
@@ -163,13 +204,13 @@ Soroban contract event. Approval count drives the player's progress tier
 
 Fires when a scout purchases or renews a subscription tier.
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `scout` | string | Scout's wallet address |
-| `tier` | string | Subscription tier purchased |
+| Field        | Type   | Description                                  |
+| ------------ | ------ | -------------------------------------------- |
+| `scout`      | string | Scout's wallet address                       |
+| `tier`       | string | Subscription tier purchased                  |
 | `expires_at` | number | Unix timestamp when the subscription expires |
-| `tx_hash` | string | Stellar transaction hash |
-| `timestamp` | string | ISO 8601 timestamp of the event |
+| `tx_hash`    | string | Stellar transaction hash                     |
+| `timestamp`  | string | ISO 8601 timestamp of the event              |
 
 ```json
 {
@@ -190,12 +231,12 @@ Fires when a scout purchases or renews a subscription tier.
 Fires when a scout pays the contact fee to unlock a player's contact
 details.
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `scout` | string | Scout's wallet address |
+| Field       | Type   | Description                       |
+| ----------- | ------ | --------------------------------- |
+| `scout`     | string | Scout's wallet address            |
 | `player_id` | string | Player whose contact was unlocked |
-| `tx_hash` | string | Stellar transaction hash |
-| `timestamp` | string | ISO 8601 timestamp of the event |
+| `tx_hash`   | string | Stellar transaction hash          |
+| `timestamp` | string | ISO 8601 timestamp of the event   |
 
 ```json
 {
@@ -214,14 +255,14 @@ details.
 
 Fires when a scout submits a trial offer for a player.
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `offer_id` | string | Generated trial offer ID |
-| `scout` | string | Scout's wallet address |
-| `player_id` | string | Player the offer is for |
-| `details_uri` | string | IPFS URI with offer details |
-| `tx_hash` | string | Stellar transaction hash |
-| `timestamp` | string | ISO 8601 timestamp of the event |
+| Field         | Type   | Description                     |
+| ------------- | ------ | ------------------------------- |
+| `offer_id`    | string | Generated trial offer ID        |
+| `scout`       | string | Scout's wallet address          |
+| `player_id`   | string | Player the offer is for         |
+| `details_uri` | string | IPFS URI with offer details     |
+| `tx_hash`     | string | Stellar transaction hash        |
+| `timestamp`   | string | ISO 8601 timestamp of the event |
 
 ```json
 {
@@ -242,11 +283,11 @@ Fires when a scout submits a trial offer for a player.
 
 Fires when an admin withdraws accumulated platform fees from the contract.
 
-| Field | Type | Description |
-| --- | --- | --- |
+| Field       | Type   | Description                               |
+| ----------- | ------ | ----------------------------------------- |
 | `recipient` | string | Wallet address the fees were withdrawn to |
-| `amount` | string | Amount withdrawn |
-| `token` | string | Token/asset withdrawn (e.g. `XLM`) |
+| `amount`    | string | Amount withdrawn                          |
+| `token`     | string | Token/asset withdrawn (e.g. `XLM`)        |
 
 ```json
 {
@@ -270,66 +311,134 @@ Fires when an admin withdraws accumulated platform fees from the contract.
 ## Verifying the signature
 
 `X-Webhook-Timestamp` is the request creation time as Unix seconds.
-`X-Webhook-Signature` is computed as:
+`X-Webhook-Signature` (legacy) and `X-Webhook-Signature-V1` (versioned) are sent.
+The versioned header contains one or more signatures for rotation support.
+
+### Header Format
+
+The **X-Webhook-Signature-V1** header format is:
 
 ```
-sha256=HMAC_SHA256(secret, timestamp + "." + raw_request_body_bytes)
+t=<timestamp>,v1=<signature-current>,v1=<signature-previous>
 ```
 
-The HMAC is computed over the timestamp header followed by a period and the
-**raw bytes of the request body exactly as sent** — do not re-serialize the
-parsed JSON before verifying, since key ordering/whitespace differences would
-produce a different digest than what was signed. The timestamp is covered by
-the HMAC, so it cannot be changed independently. The `deliveryId` field is
-also part of the signed body.
+Where:
 
-Receivers **must** reject requests whose timestamp is outside a short
-freshness window (five minutes is recommended), in addition to checking the
-HMAC with a constant-time comparison. This prevents an old captured delivery
-from being accepted indefinitely. The delivery ID is stable across retries and
-dead-letter replays, so receivers **must also** durably deduplicate by
-`deliveryId` before applying side effects; an in-memory cache alone is not
-sufficient for production or multi-instance receivers. Keep deduplication
-records for as long as the sender may replay a delivery.
+- `t=<timestamp>` matches `X-Webhook-Timestamp`
+- `v1=<sig>` — One or more HMAC-SHA256 signatures (comma-separated)
 
-This mirrors the pattern used by Stripe and GitHub webhooks: recompute the
-HMAC yourself with your subscription's secret, and compare it to the value in
-the header using a **constant-time comparison** to avoid leaking timing
-information about how many bytes matched.
+The **X-Webhook-Signature** (legacy) header uses:
 
-### Example (Node.js)
+```
+sha256=<hex-encoded HMAC-SHA256 digest>
+```
+
+During rotation, receivers must check **all** `v1=` signatures until one validates.
+
+### Validation Steps
+
+Receivers must:
+
+1. **Parse the timestamp** from `X-Webhook-Timestamp` or extract from `t=` in `X-Webhook-Signature-V1`
+2. **Reject stale requests** if timestamp is more than 5 minutes from current time
+3. **Extract all signatures** from `X-Webhook-Signature-V1` (or `X-Webhook-Signature` for legacy)
+4. **Try each secret** (current + any previous secrets) until one validates
+5. **Use constant-time comparison** to avoid timing leaks
+6. **Persistently deduplicate** by `deliveryId` before applying side effects
+
+### Example (Node.js) — Versioned Header Support
 
 ```js
 const crypto = require('crypto');
 
-function isValidSignature(rawBody, timestamp, signatureHeader, secret) {
+function parseVersionedSignature(header) {
+  if (!header || !header.startsWith('t=')) return null;
+
+  const parts = header.split(',');
+  const result = { timestamp: null, signatures: [] };
+
+  for (const part of parts) {
+    if (part.startsWith('t=')) {
+      result.timestamp = part.slice(2);
+    } else if (part.startsWith('v1=')) {
+      result.signatures.push(part.slice(3));
+    }
+  }
+
+  return result;
+}
+
+function isValidSignature(rawBody, timestamp, signatureHeaders, secrets) {
+  // Validate timestamp freshness
   if (!timestamp || !/^\d+$/.test(timestamp)) return false;
   const timestampSeconds = Number(timestamp);
   const nowSeconds = Math.floor(Date.now() / 1000);
-  if (!Number.isSafeInteger(timestampSeconds) || Math.abs(nowSeconds - timestampSeconds) > 300) {
+  if (Math.abs(nowSeconds - timestampSeconds) > 300) {
+    // 5 minute tolerance
     return false;
   }
-  if (!signatureHeader || !signatureHeader.startsWith('sha256=')) return false;
 
-  const expected = crypto.createHmac('sha256', secret)
-    .update(`${timestamp}.${rawBody}`)
-    .digest('hex');
-  const provided = signatureHeader.slice('sha256='.length);
+  // Check all provided signatures against all known secrets
+  for (const header of signatureHeaders) {
+    const parsed = parseVersionedSignature(header);
+    if (parsed) {
+      for (const sig of parsed.signatures) {
+        for (const secret of secrets) {
+          const expected = crypto
+            .createHmac('sha256', secret)
+            .update(`${timestamp}.${rawBody}`)
+            .digest('hex');
 
-  const expectedBuf = Buffer.from(expected, 'hex');
-  const providedBuf = Buffer.from(provided, 'hex');
+          const expectedBuf = Buffer.from(expected, 'hex');
+          const providedBuf = Buffer.from(sig, 'hex');
 
-  // Lengths must match before calling timingSafeEqual, which throws on
-  // mismatched buffer lengths rather than returning false.
-  if (expectedBuf.length !== providedBuf.length) return false;
+          if (
+            expectedBuf.length === providedBuf.length &&
+            crypto.timingSafeEqual(expectedBuf, providedBuf)
+          ) {
+            return true; // Valid signature found
+          }
+        }
+      }
+    } else if (header.startsWith('sha256=')) {
+      // Legacy single-value format
+      const provided = header.slice('sha256='.length);
+      for (const secret of secrets) {
+        const expected = crypto
+          .createHmac('sha256', secret)
+          .update(`${timestamp}.${rawBody}`)
+          .digest('hex');
 
-  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+        const expectedBuf = Buffer.from(expected, 'hex');
+        const providedBuf = Buffer.from(provided, 'hex');
+
+        if (
+          expectedBuf.length === providedBuf.length &&
+          crypto.timingSafeEqual(expectedBuf, providedBuf)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false; // No valid signature found
 }
 
 app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
-  const signature = req.headers['x-webhook-signature'];
   const timestamp = req.headers['x-webhook-timestamp'];
-  if (!isValidSignature(req.body, timestamp, signature, process.env.SCOUTOFF_WEBHOOK_SECRET)) {
+  const signatureV1 = req.headers['x-webhook-signature-v1'];
+  const signatureLegacy = req.headers['x-webhook-signature'];
+
+  const signatureHeaders = [signatureV1, signatureLegacy].filter(Boolean);
+
+  // Try both current and previous secrets (for rotation window)
+  const secrets = [
+    process.env.SCOUTOFF_WEBHOOK_SECRET, // current
+    process.env.SCOUTOFF_WEBHOOK_SECRET_PREVIOUS, // previous (may be undefined)
+  ].filter(Boolean);
+
+  if (!isValidSignature(req.body, timestamp, signatureHeaders, secrets)) {
     return res.status(401).send('invalid signature');
   }
 
@@ -340,9 +449,99 @@ app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
 });
 ```
 
-Note the receiver must read the **raw body** (e.g. `express.raw()`) for the
-signature check — parsing JSON first and re-stringifying it is not
-guaranteed to reproduce the exact bytes that were signed.
+### Example (Python) — Versioned Header Support
+
+```python
+import hmac
+import hashlib
+import time
+from typing import List, Optional
+
+def parse_versioned_signature(header: str) -> Optional[dict]:
+    """Parse X-Webhook-Signature-V1 header."""
+    if not header or not header.startswith('t='):
+        return None
+
+    parts = header.split(',')
+    result = {'timestamp': None, 'signatures': []}
+
+    for part in parts:
+        if part.startswith('t='):
+            result['timestamp'] = part[2:]
+        elif part.startswith('v1='):
+            result['signatures'].append(part[3:])
+
+    return result
+
+def compute_hmac(secret: str, timestamp: str, body: bytes) -> str:
+    """Compute HMAC-SHA256 signature."""
+    message = f"{timestamp}.{body.decode('utf-8')}"
+    return hmac.new(
+        secret.encode('utf-8'),
+        message.encode('utf-8'),
+        hashlib.sha256
+    ).hexdigest()
+
+def is_valid_signature(
+    raw_body: bytes,
+    timestamp: str,
+    signature_headers: List[str],
+    secrets: List[str]
+) -> bool:
+    """Verify signature against multiple secrets (for rotation)."""
+    if not timestamp or not timestamp.isdigit():
+        return False
+
+    timestamp_seconds = int(timestamp)
+    now_seconds = int(time.time())
+
+    # 5 minute tolerance
+    if abs(now_seconds - timestamp_seconds) > 300:
+        return False
+
+    for header in signature_headers:
+        parsed = parse_versioned_signature(header)
+        if parsed:
+            for sig in parsed['signatures']:
+                for secret in secrets:
+                    expected = compute_hmac(secret, timestamp, raw_body)
+                    if hmac.compare_digest(sig, expected):
+                        return True
+        elif header.startswith('sha256='):
+            # Legacy format
+            provided = header[7:]
+            for secret in secrets:
+                expected = compute_hmac(secret, timestamp, raw_body)
+                if hmac.compare_digest(provided, expected):
+                    return True
+
+    return False
+
+@app.post('/webhook')
+async def webhook(request: Request):
+    body = await request.body()
+    timestamp = request.headers.get('x-webhook-timestamp', '')
+
+    signature_v1 = request.headers.get('x-webhook-signature-v1', '')
+    signature_legacy = request.headers.get('x-webhook-signature', '')
+
+    signature_headers = [h for h in [signature_v1, signature_legacy] if h]
+
+    # Try both current and previous secrets
+    secrets = [
+        os.getenv('SCOUTOFF_WEBHOOK_SECRET'),
+        os.getenv('SCOUTOFF_WEBHOOK_SECRET_PREVIOUS')
+    ]
+    secrets = [s for s in secrets if s]
+
+    if not is_valid_signature(body, timestamp, signature_headers, secrets):
+        return JSONResponse(status_code=401, content={'error': 'invalid signature'})
+
+    event = json.loads(body.decode())
+    # Persistently deduplicate event['deliveryId'] before applying side effects
+    # ... handle event ...
+    return JSONResponse(status_code=200, content={'status': 'ok'})
+```
 
 ### Receiver-side deduplication
 
@@ -356,7 +555,7 @@ To deduplicate on the receiver side:
 1. **Extract `deliveryId`** from the parsed JSON body.
 2. **Maintain an in-memory or persistent dedup cache** keyed on `deliveryId`.
 3. **On each delivery**, check whether the `deliveryId` already exists in the
-cache. If it does, acknowledge the webhook (return 200) but skip processing.
+   cache. If it does, acknowledge the webhook (return 200) but skip processing.
 4. **If the `deliveryId` is new**, process the event and add it to the cache.
 
 Example (Node.js):
@@ -412,12 +611,12 @@ slow subscriber cannot fail an unrelated request (e.g. player registration).
 The dead-letter retry job refreshes a per-subscription Prometheus gauge and
 evaluates configurable thresholds on every sweep:
 
-| Env | Default | Meaning |
-| --- | --- | --- |
-| `WEBHOOK_DLQ_SIZE_THRESHOLD` | `100` | Absolute queue depth |
-| `WEBHOOK_DLQ_RATE_THRESHOLD` | `50` | Inserts within the rate window |
-| `WEBHOOK_DLQ_RATE_WINDOW_MS` | `300000` | Sliding window for the rate check |
-| `PLATFORM_ADMIN_NOTIFY_URL` | _(empty)_ | Optional JSON POST target on crossing |
+| Env                          | Default   | Meaning                               |
+| ---------------------------- | --------- | ------------------------------------- |
+| `WEBHOOK_DLQ_SIZE_THRESHOLD` | `100`     | Absolute queue depth                  |
+| `WEBHOOK_DLQ_RATE_THRESHOLD` | `50`      | Inserts within the rate window        |
+| `WEBHOOK_DLQ_RATE_WINDOW_MS` | `300000`  | Sliding window for the rate check     |
+| `PLATFORM_ADMIN_NOTIFY_URL`  | _(empty)_ | Optional JSON POST target on crossing |
 
 Crossing either threshold emits a **critical** log line
 (`webhook_dead_letter_threshold_crossed`) that includes the top culprit
@@ -428,6 +627,36 @@ Metrics (see `GET /metrics`):
 - `scout_off_webhook_dead_letters_total{subscription_id}` — gauge of current depth
 - `scout_off_webhook_dead_letters_inserted_total` — lifetime inserts
 - `scout_off_webhook_retry_success_total` — successful auto-retries
+
+## Endpoint health, circuit breaking and suspension
+
+Each subscription tracks its own health (columns added in migration 038):
+`status` (`active` | `degraded` | `suspended`), `consecutiveFailures`,
+`lastFailureAt`, `lastSuccessAt`, `suspendedAt` and `suspendedReason`. These are
+returned by `GET /api/scouts/:wallet/webhooks`.
+
+- **Circuit breaker.** A breaker per subscription opens after
+  `WEBHOOK_BREAKER_FAILURE_THRESHOLD` (default 5) consecutive exhausted
+  deliveries. While open (`WEBHOOK_BREAKER_RESET_TIMEOUT_MS`, default 60s) no HTTP
+  call is made: the delivery is dead-lettered immediately with
+  `failure_reason = circuit_open` (0 attempts) and
+  `scout_off_webhook_circuit_open_total` is incremented. After the timeout one
+  probe is allowed through.
+- **Suspension.** After `WEBHOOK_SUSPEND_AFTER_FAILURES` (default 50) consecutive
+  failed deliveries, or 5+ consecutive failures spanning more than
+  `WEBHOOK_SUSPEND_AFTER_MS` (default 24h), the subscription becomes `suspended`.
+  Suspended subscriptions receive no deliveries and the dead-letter retry job
+  leaves their rows pending without consuming retries. A success resets the
+  streak and returns a `degraded` subscription to `active`.
+- **Notification.** Suspension writes a `webhook_subscription_suspended` audit
+  event and, if the scout owns another healthy subscription, sends it a
+  `webhook.suspended` event (`subscriptionId`, `url`, `reason`, `suspendedAt`).
+- **Re-enable.** `POST /api/scouts/:wallet/webhooks/:id/reactivate` (owner) or
+  `POST /api/admin/webhooks/:id/reactivate` (admin) sends a test ping first and
+  reactivates only if it succeeds; otherwise it returns `502` and the
+  subscription stays suspended.
+- **Metrics.** `scout_off_webhook_subscriptions{status}` and
+  `scout_off_webhook_circuit_open_total`.
 
 ## Secret Rotation
 
@@ -459,7 +688,7 @@ Until a dedicated rotation endpoint ships, the only way to rotate a secret is to
 2. **Delete the subscription** (or mark it inactive in the database).
 
 3. **Re-create the subscription** — the backend generates a fresh `crypto.randomBytes(32)` secret
-   on creation.  For the legacy single-subscriber flow, clear `WEBHOOK_SECRET` and restart the
+   on creation. For the legacy single-subscriber flow, clear `WEBHOOK_SECRET` and restart the
    backend; a new random secret is generated automatically.
 
 4. **Update your receiver** with the new secret so it can re-validate the
@@ -467,7 +696,7 @@ Until a dedicated rotation endpoint ships, the only way to rotate a secret is to
 
 > ⚠️ **Note on in-flight deliveries**: Any dead-lettered rows that were signed with the old
 > secret can still be replayed via `POST /api/admin/webhooks/:id/replay` — the replay endpoint
-> re-signs the payload with the *current* secret, so the receiver will see the new signature.
+> re-signs the payload with the _current_ secret, so the receiver will see the new signature.
 
 ### Legacy single-subscriber (WEBHOOK_SECRET env var)
 
@@ -488,6 +717,72 @@ See [docs/secrets-rotation.md](secrets-rotation.md) — once a dedicated rotatio
 (`POST /api/admin/webhooks/:id/rotate-secret`) is added, this section will be updated to
 document zero-downtime rotation using a dual-secret validation window (analogous to the
 `JWT_SECRET_PREVIOUS` pattern used for JWT rotation).
+
+## Scout Delivery History
+
+`GET /api/scouts/:wallet/webhooks/:id/deliveries` returns paginated delivery-attempt
+records for one of the authenticated scout's own webhook subscriptions.
+
+**Authentication**: Bearer JWT with the `scout` role; wallet must match the authenticated
+account. API key scope required: `read:webhooks`.
+
+**IDOR protection**: the subscription's `scout_wallet` is verified against `:wallet`
+before any records are returned — a scout cannot read another scout's delivery history.
+
+**No secrets, request headers, signatures, or payload content are included** in any
+response field.
+
+### Query parameters
+
+| Parameter  | Type                        | Default | Description                |
+| ---------- | --------------------------- | ------- | -------------------------- |
+| `status`   | `"failed"` \| `"succeeded"` | _(all)_ | Filter by delivery outcome |
+| `page`     | integer ≥ 1                 | `1`     | 1-based page number        |
+| `pageSize` | integer 1–100               | `20`    | Results per page           |
+
+### Response (200)
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "deliveryId": "uuid-string",
+      "eventType": "player_registered",
+      "createdAt": 1700000000000,
+      "attempts": 2,
+      "lastStatusCode": 500,
+      "lastLatencyMs": 312,
+      "lastError": "connect ECONNREFUSED [redacted]:443",
+      "nextRetryAt": null,
+      "deadLettered": false
+    }
+  ],
+  "total": 42,
+  "page": 1,
+  "pageSize": 20
+}
+```
+
+| Field            | Type           | Notes                                                                                          |
+| ---------------- | -------------- | ---------------------------------------------------------------------------------------------- |
+| `deliveryId`     | string         | Unique delivery attempt identifier                                                             |
+| `eventType`      | string         | Contract event type that triggered the delivery                                                |
+| `createdAt`      | number         | Unix timestamp (ms) of the first attempt                                                       |
+| `attempts`       | number         | Total attempt count                                                                            |
+| `lastStatusCode` | number \| null | HTTP status code of the last attempt                                                           |
+| `lastLatencyMs`  | number \| null | Round-trip latency of the last attempt (ms)                                                    |
+| `lastError`      | string \| null | Error message, truncated to 200 chars; internal IPs and hostnames are redacted to `[redacted]` |
+| `nextRetryAt`    | null           | Always `null` — retry scheduling is not tracked in DB                                          |
+| `deadLettered`   | false          | Always `false` — dead-letter promotion is not tracked per row                                  |
+
+### Error responses
+
+| Status | Condition                                            |
+| ------ | ---------------------------------------------------- |
+| `400`  | Non-integer `:id` or invalid `status` value          |
+| `403`  | Subscription exists but belongs to a different scout |
+| `404`  | No subscription with that `:id` exists               |
 
 ## Admin endpoints
 
@@ -525,7 +820,7 @@ Query params: `page` (default `1`), `pageSize` (default `20`, max `100`).
 ### `POST /api/admin/webhooks/:id/replay`
 
 Re-attempts delivery of one dead-lettered row, re-signing the payload with the
-subscriber's *current* secret (which may have rotated since the original
+subscriber's _current_ secret (which may have rotated since the original
 attempt) and re-running the same retry/backoff flow.
 
 - On success, the row is marked `replayed` and `200 { success: true }` is returned.

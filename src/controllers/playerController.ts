@@ -1,11 +1,11 @@
-import { Request, Response, NextFunction } from "express";
-import { createHash } from "crypto";
-import { sanitizeInput } from "../utils/sanitizer";
-import { createId } from "@paralleldrive/cuid2";
-import { z } from "zod";
-import { isValidMetadataUri, URI_VALIDATION_ERROR } from "../utils/uriValidator";
-import { pinJson } from "../services/ipfs";
-import { serializeIpfsResult } from "../utils/ipfsSerializer";
+import { Request, Response, NextFunction } from 'express';
+import { createHash } from 'crypto';
+import { sanitizeInput } from '../utils/sanitizer';
+import { createId } from '@paralleldrive/cuid2';
+import { z } from 'zod';
+import { isValidMetadataUri, URI_VALIDATION_ERROR } from '../utils/uriValidator';
+import { pinJson } from '../services/ipfs';
+import { serializeIpfsResult } from '../utils/ipfsSerializer';
 import {
   queryEvents,
   getPlayerById,
@@ -23,23 +23,28 @@ import {
   deactivatePlayer,
   reactivatePlayer,
   countTrialOffersByPlayer,
-} from "../db";
+} from '../db';
 
-import { queryMilestones, updateProfile } from "../services/stellar";
-import { cacheGet, cacheSet, invalidatePlayerCache, getPlayerListLastModified } from "../services/cache";
-import { ApiResponse } from "../types";
-import { ErrorCode } from "../utils/errorCodes";
-import { getTierMeta, tierName } from "../utils/tier";
-import { validateMinTier } from "../utils/minTierValidator";
-import { normalizePositionOrFallback } from "../utils/positionAliases";
-import { dispatchEventWebhook } from "../services/webhooks";
-import { enrichPlayerResult } from "../utils/searchEnrichment";
-import { playerIdSchema } from "../utils/playerIdValidator";
-import { recordAudit } from "../utils/audit";
-import { canAccessPlayer } from "../utils/playerAccess";
-import { MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE } from "../utils/pagination";
-import { logger } from "../utils/logger";
-import config from "../config";
+import { queryMilestones, updateProfile } from '../services/stellar';
+import {
+  cacheGet,
+  cacheSet,
+  invalidatePlayerCache,
+  getPlayerListLastModified,
+} from '../services/cache';
+import { ApiResponse } from '../types';
+import { ErrorCode } from '../utils/errorCodes';
+import { getTierMeta, tierName } from '../utils/tier';
+import { validateMinTier } from '../utils/minTierValidator';
+import { normalizePositionOrFallback } from '../utils/positionAliases';
+import { dispatchEventWebhook } from '../services/webhooks';
+import { enrichPlayerResult } from '../utils/searchEnrichment';
+import { playerIdSchema } from '../utils/playerIdValidator';
+import { recordAudit } from '../utils/audit';
+import { canAccessPlayer } from '../utils/playerAccess';
+import { MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/pagination';
+import { logger } from '../utils/logger';
+import config from '../config';
 
 const baseRegistrationSchema = z.object({
   wallet: z.string().min(56).max(56),
@@ -47,11 +52,8 @@ const baseRegistrationSchema = z.object({
   region: z.string().min(1),
 });
 
-const metadataSchema = z.record(z.unknown());
-const metadataUriSchema = z
-  .string()
-  .min(1)
-  .refine(isValidMetadataUri, URI_VALIDATION_ERROR);
+const metadataSchema = z.record(z.string(), z.unknown());
+const metadataUriSchema = z.string().min(1).refine(isValidMetadataUri, URI_VALIDATION_ERROR);
 
 export const registerSchema = z.union([
   baseRegistrationSchema.extend({ metadata: metadataSchema }).strict(),
@@ -60,9 +62,39 @@ export const registerSchema = z.union([
 
 export type RegisterPlayerRequest = z.infer<typeof registerSchema>;
 
+/**
+ * Field names that may be requested via the `fields` query parameter on
+ * `GET /api/players`. Unknown names are rejected with a 400.
+ */
+export const ALLOWED_PLAYER_FIELDS = [
+  'player_id',
+  'wallet',
+  'position',
+  'region',
+  'metadataUri',
+  'progress_level',
+  'created_at',
+  'registered_at',
+  'progress_tier_name',
+  'progressLabel',
+  'verificationBadge',
+] as const;
+
+export type AllowedPlayerField = (typeof ALLOWED_PLAYER_FIELDS)[number];
+
+const allowedPlayerFieldSet: ReadonlySet<string> = new Set(ALLOWED_PLAYER_FIELDS);
+
+/** Max length for free-text filter values (region, position), issue #1849. */
+export const MAX_FILTER_TEXT_LENGTH = 64;
+
+const filterTextSchema = z
+  .string()
+  .max(MAX_FILTER_TEXT_LENGTH, `must be ${MAX_FILTER_TEXT_LENGTH} characters or fewer`)
+  .transform((s) => s.trim());
+
 export const filterSchema = z.object({
-  region: z.string().optional(),
-  position: z.string().optional(),
+  region: filterTextSchema.optional(),
+  position: filterTextSchema.optional(),
   minTier: z.coerce.number().int().min(0).max(3).optional(),
   sortBy: z.enum(['relevance', 'tier', 'region', 'created_at']).default('relevance'),
   sortOrder: z.enum(['asc', 'desc']).default('desc'),
@@ -71,11 +103,27 @@ export const filterSchema = z.object({
   cursor: z.string().optional(),
   /**
    * Comma-separated list of field names to include in each player object.
-   * Unknown field names are silently ignored.
+   * Unknown field names are rejected with a 400 naming them and the allowed set.
    * When omitted, all fields are returned (backwards-compatible).
    * Example: ?fields=player_id,position,region
    */
-  fields: z.string().optional(),
+  fields: z
+    .string()
+    .optional()
+    .superRefine((value, ctx) => {
+      if (value === undefined) return;
+      const unknown = value
+        .split(',')
+        .map((f) => f.trim())
+        .filter(Boolean)
+        .filter((f) => !allowedPlayerFieldSet.has(f));
+      if (unknown.length > 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Unknown field(s): ${unknown.join(', ')}. Allowed fields: ${ALLOWED_PLAYER_FIELDS.join(', ')}`,
+        });
+      }
+    }),
 });
 
 /** POST /api/players/register */
@@ -84,107 +132,107 @@ export async function registerPlayer(
   res: Response,
   next: NextFunction,
 ): Promise<void> {
- try {
-  const parsed = registerSchema.parse(req.body);
+  try {
+    const parsed = registerSchema.parse(req.body);
 
-  // Ensure the wallet in the request body belongs to the authenticated account.
-  // Without this check a player could register a profile under another player's address.
-  if (parsed.wallet !== req.account) {
-    res.status(403).json({ success: false, error: 'wallet must match authenticated account' });
-    return;
-  }
-
-  const sanitizedPosition = sanitizeInput(parsed.position);
-  const canonicalPosition = normalizePositionOrFallback(sanitizedPosition);
-  const sanitizedRegion = sanitizeInput(parsed.region);
-  const metadataUri =
-    "metadataUri" in parsed
-      ? parsed.metadataUri
-      : await pinJson({
-          wallet: parsed.wallet,
-          position: canonicalPosition,
-          region: sanitizedRegion,
-          ...parsed.metadata,
-        });
-
-  // Write to DB immediately so GET /players/:playerId returns 200 without
-  // waiting for the indexer to process the blockchain event (#282).
-  const playerId = createId();
-  const now = Date.now();
-  await insertOrUpdatePlayer({
-    player_id: playerId,
-    on_chain_player_id: null,
-    wallet: parsed.wallet,
-    position: canonicalPosition,
-    region: sanitizedRegion,
-    metadata_uri: metadataUri,
-    created_at: now,
-    registered_at: now,
-  });
-
-  // Invalidate after the write so a concurrent list request cannot repopulate
-  // the cache with a stale result between invalidation and insertion.
-  await invalidatePlayerCache();
-
-  void dispatchEventWebhook("player_registered", {
-    player_id: playerId,
-    on_chain_player_id: null,
-    registration_status: 'pending',
-    wallet: parsed.wallet,
-    position: canonicalPosition,
-    region: sanitizedRegion,
-    metadataUri,
-  }).catch((err: unknown) => {
-    logger.warn(
-      `[players] registration webhook failed player=${playerId}: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
-  });
-
-  const ipfsResult = serializeIpfsResult(metadataUri, {
-    wallet: parsed.wallet,
-    position: canonicalPosition,
-    region: sanitizedRegion,
-  });
-  const body: ApiResponse<
-    typeof ipfsResult & {
-      playerId: string;
-      metadataUri: string;
-      gatewayUrl: string;
-      onChainPlayerId: null;
-      registrationStatus: 'pending';
-      onChainRegistration: {
-        contractId: string;
-        method: 'register_player';
-        args: { wallet: string; metadataUri: string; position: string; region: string };
-      };
+    // Ensure the wallet in the request body belongs to the authenticated account.
+    // Without this check a player could register a profile under another player's address.
+    if (parsed.wallet !== req.account) {
+      res.status(403).json({ success: false, error: 'wallet must match authenticated account' });
+      return;
     }
-  > = {
-    success: true,
-    data: {
-      ...ipfsResult,
-      playerId,
+
+    const sanitizedPosition = sanitizeInput(parsed.position);
+    const canonicalPosition = normalizePositionOrFallback(sanitizedPosition);
+    const sanitizedRegion = sanitizeInput(parsed.region);
+    const metadataUri =
+      'metadataUri' in parsed
+        ? parsed.metadataUri
+        : await pinJson({
+            wallet: parsed.wallet,
+            position: canonicalPosition,
+            region: sanitizedRegion,
+            ...parsed.metadata,
+          });
+
+    // Write to DB immediately so GET /players/:playerId returns 200 without
+    // waiting for the indexer to process the blockchain event (#282).
+    const playerId = createId();
+    const now = Date.now();
+    await insertOrUpdatePlayer({
+      player_id: playerId,
+      on_chain_player_id: null,
+      wallet: parsed.wallet,
+      position: canonicalPosition,
+      region: sanitizedRegion,
+      metadata_uri: metadataUri,
+      created_at: now,
+      registered_at: now,
+    });
+
+    // Invalidate after the write so a concurrent list request cannot repopulate
+    // the cache with a stale result between invalidation and insertion.
+    await invalidatePlayerCache();
+
+    void dispatchEventWebhook('player_registered', {
+      player_id: playerId,
+      on_chain_player_id: null,
+      registration_status: 'pending',
+      wallet: parsed.wallet,
+      position: canonicalPosition,
+      region: sanitizedRegion,
       metadataUri,
-      gatewayUrl: ipfsResult.uri,
-      onChainPlayerId: null,
-      registrationStatus: 'pending',
-      onChainRegistration: {
-        contractId: config.registerContractId,
-        method: 'register_player',
-        args: {
-          wallet: parsed.wallet,
-          metadataUri,
-          position: canonicalPosition,
-          region: sanitizedRegion,
+    }).catch((err: unknown) => {
+      logger.warn(
+        `[players] registration webhook failed player=${playerId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    });
+
+    const ipfsResult = serializeIpfsResult(metadataUri, {
+      wallet: parsed.wallet,
+      position: canonicalPosition,
+      region: sanitizedRegion,
+    });
+    const body: ApiResponse<
+      typeof ipfsResult & {
+        playerId: string;
+        metadataUri: string;
+        gatewayUrl: string;
+        onChainPlayerId: null;
+        registrationStatus: 'pending';
+        onChainRegistration: {
+          contractId: string;
+          method: 'register_player';
+          args: { wallet: string; metadataUri: string; position: string; region: string };
+        };
+      }
+    > = {
+      success: true,
+      data: {
+        ...ipfsResult,
+        playerId,
+        metadataUri,
+        gatewayUrl: ipfsResult.uri,
+        onChainPlayerId: null,
+        registrationStatus: 'pending',
+        onChainRegistration: {
+          contractId: config.registerContractId,
+          method: 'register_player',
+          args: {
+            wallet: parsed.wallet,
+            metadataUri,
+            position: canonicalPosition,
+            region: sanitizedRegion,
+          },
         },
       },
-    },
-  };
-  res.status(201).json(body);
- } catch (err) {
-   next(err);
- }
+    };
+    res.status(201).json(body);
+  } catch (err) {
+    next(err);
+  }
 }
 
 /**
@@ -220,18 +268,20 @@ function buildPlayerDetail(row: PlayerRow): Record<string, unknown> {
  * tracks and which bumps on every successful PUT).
  */
 function playerEtag(detail: Record<string, unknown>, profileVersion: number): string {
-  return `"${createHash("sha1").update(JSON.stringify({ ...detail, profileVersion })).digest("hex")}"`;
+  return `"${createHash('sha1')
+    .update(JSON.stringify({ ...detail, profileVersion }))
+    .digest('hex')}"`;
 }
 
 /** GET /api/players/:playerId */
-export async function getPlayer(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
+export async function getPlayer(req: Request, res: Response, _next: NextFunction): Promise<void> {
   const idResult = playerIdSchema.safeParse(req.params.playerId as string);
   if (!idResult.success) {
-    res.status(400).json({ success: false, error: idResult.error.errors[0]?.message ?? "Invalid playerId", code: ErrorCode.VALIDATION_ERROR });
+    res.status(400).json({
+      success: false,
+      error: idResult.error.issues[0]?.message ?? 'Invalid playerId',
+      code: ErrorCode.VALIDATION_ERROR,
+    });
     return;
   }
   const playerId = sanitizeInput(req.params.playerId as string);
@@ -240,7 +290,9 @@ export async function getPlayer(
   if (!data) {
     const row = await getPlayerById(playerId);
     if (!row) {
-      res.status(404).json({ success: false, error: "Player not found", code: ErrorCode.PLAYER_NOT_FOUND });
+      res
+        .status(404)
+        .json({ success: false, error: 'Player not found', code: ErrorCode.PLAYER_NOT_FOUND });
       return;
     }
     data = buildPlayerDetail(row);
@@ -249,8 +301,15 @@ export async function getPlayer(
 
   // Deactivated profiles are only visible to the owner or an admin — same
   // shared decision as GraphQL and the milestones endpoints (#1019).
-  if (!canAccessPlayer(data as { player_id: string; wallet: string; is_active?: number }, { account: req.account, role: req.role })) {
-    res.status(404).json({ success: false, error: "Player not found", code: ErrorCode.PLAYER_NOT_FOUND });
+  if (
+    !canAccessPlayer(data as { player_id: string; wallet: string; is_active?: number }, {
+      account: req.account,
+      role: req.role,
+    })
+  ) {
+    res
+      .status(404)
+      .json({ success: false, error: 'Player not found', code: ErrorCode.PLAYER_NOT_FOUND });
     return;
   }
 
@@ -258,11 +317,11 @@ export async function getPlayer(
   // does not change the cached row payload still moves the version token.
   const profileHistory = await getPlayerProfileHistory(playerId);
   const etag = playerEtag(data, profileHistory.length);
-  if (req.headers["if-none-match"] === etag) {
+  if (req.headers['if-none-match'] === etag) {
     res.status(304).end();
     return;
   }
-  res.set("ETag", etag);
+  res.set('ETag', etag);
   // offerCount is computed fresh on every request and merged in below, but
   // deliberately excluded from the ETag digest above so submitting a new
   // offer doesn't bust the cache / invalidate conditional GETs for the
@@ -306,11 +365,7 @@ const PLAYER_LIST_CACHE_CONTROL = 'public, max-age=10, must-revalidate';
  * Apply Cache-Control / Last-Modified / ETag for the player list and honour
  * conditional request headers. Returns true when a 304 was sent.
  */
-function maybeNotModifiedPlayerList(
-  req: Request,
-  res: Response,
-  cacheKey: string,
-): boolean {
+function maybeNotModifiedPlayerList(req: Request, res: Response, cacheKey: string): boolean {
   const listVersion = getPlayerListLastModified();
   // Truncate to seconds — HTTP Last-Modified has second resolution.
   const lastModifiedSec = Math.floor(listVersion / 1000) * 1000;
@@ -348,16 +403,20 @@ function maybeNotModifiedPlayerList(
 export async function filterPlayers(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const tierResult = validateMinTier(req.query.minTier);
   if (!tierResult.valid) {
-    const isRangeError = typeof tierResult.error === 'string' && tierResult.error.includes('out of range');
-    res.status(isRangeError ? 422 : 400).json({ success: false, error: tierResult.error, code: ErrorCode.VALIDATION_ERROR });
+    const isRangeError =
+      typeof tierResult.error === 'string' && tierResult.error.includes('out of range');
+    res
+      .status(isRangeError ? 422 : 400)
+      .json({ success: false, error: tierResult.error, code: ErrorCode.VALIDATION_ERROR });
     return;
   }
   const minTier = tierResult.tier;
-  const { region, position, sortBy, sortOrder, page, pageSize, cursor, fields } = filterSchema.parse(req.query);
+  const { region, position, sortBy, sortOrder, page, pageSize, cursor, fields } =
+    filterSchema.parse(req.query);
   const sanitizedRegion = region ? sanitizeInput(region) : undefined;
   const sanitizedPosition = position ? sanitizeInput(position) : undefined;
   const normalizedPosition = sanitizedPosition
@@ -365,7 +424,12 @@ export async function filterPlayers(
     : undefined;
 
   const requestedFields = fields
-    ? new Set(fields.split(',').map((f) => f.trim()).filter(Boolean))
+    ? new Set(
+        fields
+          .split(',')
+          .map((f) => f.trim())
+          .filter(Boolean),
+      )
     : null;
 
   const cacheKey = `players:list:${JSON.stringify({
@@ -474,14 +538,14 @@ export async function filterPlayers(
 
 /** PUT /api/players/:playerId — profile owner only */
 export const updatePlayerSchema = z.union([
-  z.object({ metadata: z.record(z.unknown()) }).strict(),
+  z.object({ metadata: z.record(z.string(), z.unknown()) }).strict(),
   z.object({ metadataUri: metadataUriSchema }).strict(),
 ]);
 
 export async function updatePlayer(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const playerId = sanitizeInput(req.params.playerId as string);
 
@@ -491,27 +555,31 @@ export async function updatePlayer(
   // can never silently clobber a newer update.
   const row = await getPlayerById(playerId);
   if (!row) {
-    res.status(404).json({ success: false, error: "Player not found", code: ErrorCode.PLAYER_NOT_FOUND });
+    res
+      .status(404)
+      .json({ success: false, error: 'Player not found', code: ErrorCode.PLAYER_NOT_FOUND });
     return;
   }
   const profileHistory = await getPlayerProfileHistory(playerId);
   const currentEtag = playerEtag(buildPlayerDetail(row), profileHistory.length);
 
-  const ifMatch = req.headers["if-match"];
+  const ifMatch = req.headers['if-match'];
   if (ifMatch === undefined) {
     res.status(428).json({
       success: false,
-      error: "If-Match header required — echo the ETag from GET /api/players/:playerId (or send \"*\" to override)",
+      error:
+        'If-Match header required — echo the ETag from GET /api/players/:playerId (or send "*" to override)',
       code: ErrorCode.PRECONDITION_REQUIRED,
     });
     return;
   }
   // "*" is the standard override: the request proceeds as long as the
   // resource exists (which the row lookup above already confirmed).
-  if (ifMatch !== "*" && ifMatch !== currentEtag) {
+  if (ifMatch !== '*' && ifMatch !== currentEtag) {
     res.status(412).json({
       success: false,
-      error: "Precondition Failed — the profile changed since it was last fetched; re-fetch and retry",
+      error:
+        'Precondition Failed — the profile changed since it was last fetched; re-fetch and retry',
       code: ErrorCode.PRECONDITION_FAILED,
     });
     return;
@@ -519,9 +587,7 @@ export async function updatePlayer(
 
   const parsed = updatePlayerSchema.parse(req.body);
   const metadataUri =
-    "metadata" in parsed
-      ? await pinJson({ playerId, ...parsed.metadata })
-      : parsed.metadataUri;
+    'metadata' in parsed ? await pinJson({ playerId, ...parsed.metadata }) : parsed.metadataUri;
   const result = await updateProfile(playerId, metadataUri);
 
   // Append a profile version history row after the on-chain update succeeds.
@@ -537,7 +603,7 @@ export async function updatePlayer(
 
   // The version has moved (one more history row) — return the new token so
   // the client can chain another PUT without a round-trip GET.
-  res.set("ETag", playerEtag(buildPlayerDetail(row), profileHistory.length + 1));
+  res.set('ETag', playerEtag(buildPlayerDetail(row), profileHistory.length + 1));
 
   res.status(200).json({
     success: true,
@@ -549,17 +615,17 @@ export async function updatePlayer(
 }
 
 export const milestonesQuerySchema = z.object({
-  sortBy: z.enum(["submittedAt", "approvedAt"]).default("submittedAt"),
-  order: z.enum(["asc", "desc"]).default("asc"),
+  sortBy: z.enum(['submittedAt', 'approvedAt']).default('submittedAt'),
+  order: z.enum(['asc', 'desc']).default('asc'),
   // `sort` is an accepted alias for `order` — the task spec uses `sort`
-  sort: z.enum(["asc", "desc"]).optional(),
+  sort: z.enum(['asc', 'desc']).optional(),
   // Omit status to include approved + pending + on-chain (all). No "all" value.
-  status: z.enum(["pending", "approved", "rejected"]).optional(),
+  status: z.enum(['pending', 'approved', 'rejected']).optional(),
   limit: z.coerce
     .number()
     .int()
     .min(1)
-    .max(50, { message: "limit must not exceed 50" })
+    .max(50, { message: 'limit must not exceed 50' })
     .default(20),
 });
 
@@ -567,24 +633,32 @@ export const milestonesQuerySchema = z.object({
 export async function getPlayerMilestones(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const idResult = playerIdSchema.safeParse(req.params.playerId as string);
   if (!idResult.success) {
-    res.status(400).json({ success: false, error: idResult.error.errors[0]?.message ?? "Invalid playerId", code: ErrorCode.VALIDATION_ERROR });
+    res.status(400).json({
+      success: false,
+      error: idResult.error.issues[0]?.message ?? 'Invalid playerId',
+      code: ErrorCode.VALIDATION_ERROR,
+    });
     return;
   }
   const playerId = sanitizeInput(req.params.playerId as string);
 
   const player = await getPlayerById(playerId);
   if (!player) {
-    res.status(404).json({ success: false, error: "Player not found", code: ErrorCode.PLAYER_NOT_FOUND });
+    res
+      .status(404)
+      .json({ success: false, error: 'Player not found', code: ErrorCode.PLAYER_NOT_FOUND });
     return;
   }
   // Deactivated players are only accessible to the owner or an admin — the
   // same shared decision used by GraphQL root/nested milestone queries (#1019).
   if (!canAccessPlayer(player, { account: req.account, role: req.role })) {
-    res.status(404).json({ success: false, error: "Player not found", code: ErrorCode.PLAYER_NOT_FOUND });
+    res
+      .status(404)
+      .json({ success: false, error: 'Player not found', code: ErrorCode.PLAYER_NOT_FOUND });
     return;
   }
 
@@ -595,7 +669,7 @@ export async function getPlayerMilestones(
     if (!Number.isInteger(limitNum) || limitNum < 1 || limitNum > 50) {
       res.status(400).json({
         success: false,
-        error: "limit must not exceed 50",
+        error: 'limit must not exceed 50',
         code: ErrorCode.VALIDATION_ERROR,
       });
       return;
@@ -606,7 +680,7 @@ export async function getPlayerMilestones(
   if (!parsed.success) {
     res.status(400).json({
       success: false,
-      error: parsed.error.errors[0]?.message ?? "Invalid query parameters",
+      error: parsed.error.issues[0]?.message ?? 'Invalid query parameters',
       code: ErrorCode.VALIDATION_ERROR,
     });
     return;
@@ -621,51 +695,52 @@ export async function getPlayerMilestones(
   // "approved"  → milestone_approved + on-chain where approved===true
   // "pending"   → milestone_submitted + on-chain where approved===false
   // "rejected"  → milestone_rejected only (on-chain has no rejected flag)
-  const includeApproved = status === undefined || status === "approved";
-  const includePending = status === undefined || status === "pending";
-  const includeRejected = status === "rejected";
+  const includeApproved = status === undefined || status === 'approved';
+  const includePending = status === undefined || status === 'pending';
+  const includeRejected = status === 'rejected';
 
   const approvedEvents = includeApproved
-    ? queryEvents("milestone_approved", { payloadFilter: { player_id: playerId } })
-        .map((e) => ({ ...e.payload, status: "approved" as const }))
+    ? queryEvents('milestone_approved', { payloadFilter: { player_id: playerId } }).map((e) => ({
+        ...e.payload,
+        status: 'approved' as const,
+      }))
     : [];
 
   const pendingEvents = includePending
-    ? queryEvents("milestone_submitted", { payloadFilter: { player_id: playerId } })
-        .map((e) => ({ ...e.payload, status: "pending" as const }))
+    ? queryEvents('milestone_submitted', { payloadFilter: { player_id: playerId } }).map((e) => ({
+        ...e.payload,
+        status: 'pending' as const,
+      }))
     : [];
 
   const rejectedEvents = includeRejected
-    ? queryEvents("milestone_rejected", { payloadFilter: { player_id: playerId } })
-        .map((e) => ({ ...e.payload, status: "rejected" as const }))
+    ? queryEvents('milestone_rejected', { payloadFilter: { player_id: playerId } }).map((e) => ({
+        ...e.payload,
+        status: 'rejected' as const,
+      }))
     : [];
 
   const onChainMilestones = await queryMilestones(playerId);
   const filteredOnChain =
-    status === "rejected"
+    status === 'rejected'
       ? []
       : onChainMilestones
           .filter((m) => {
-            if (status === "approved") return m.approved === true;
-            if (status === "pending") return m.approved === false;
+            if (status === 'approved') return m.approved === true;
+            if (status === 'pending') return m.approved === false;
             return true; // omitted → all on-chain
           })
           .map((m) => ({
             ...m,
-            status: (m.approved ? "approved" : "pending") as "approved" | "pending",
+            status: (m.approved ? 'approved' : 'pending') as 'approved' | 'pending',
           }));
 
-  const combined = [
-    ...approvedEvents,
-    ...pendingEvents,
-    ...rejectedEvents,
-    ...filteredOnChain,
-  ];
+  const combined = [...approvedEvents, ...pendingEvents, ...rejectedEvents, ...filteredOnChain];
 
   combined.sort((a, b) => {
     const av = Number((a as Record<string, unknown>)[sortBy] ?? 0);
     const bv = Number((b as Record<string, unknown>)[sortBy] ?? 0);
-    return order === "asc" ? av - bv : bv - av;
+    return order === 'asc' ? av - bv : bv - av;
   });
 
   // Apply limit (parameterised, no interpolation)
@@ -675,16 +750,13 @@ export async function getPlayerMilestones(
   // Derive a weak ETag from the count of milestones and the latest event
   // timestamp so the tag changes exactly when the list changes.  This mirrors
   // the playerEtag() pattern used by GET /api/players/:playerId.
-  const milestoneEtag = playerEtag(
-    { count: paginated.length, items: paginated },
-    paginated.length,
-  );
-  if (req.headers["if-none-match"] === milestoneEtag) {
+  const milestoneEtag = playerEtag({ count: paginated.length, items: paginated }, paginated.length);
+  if (req.headers['if-none-match'] === milestoneEtag) {
     res.status(304).end();
     return;
   }
-  res.set("ETag", milestoneEtag);
-  res.set("Cache-Control", "no-cache");
+  res.set('ETag', milestoneEtag);
+  res.set('Cache-Control', 'no-cache');
 
   res.json({ success: true, data: paginated });
 }
@@ -697,7 +769,7 @@ export async function getPlayerMilestones(
  * Errors are logged but do not interfere with the response.
  */
 async function recordProfileViewForRequest(req: Request): Promise<void> {
-try {
+  try {
     // Only record views from authenticated scouts
     if (!req.account) {
       return;
@@ -722,7 +794,7 @@ try {
     const lastViewAt = await getLastProfileView(scoutWallet, playerId);
     const now = Math.floor(Date.now() / 1000);
 
-    if (lastViewAt !== null && (now - lastViewAt) < 300) {
+    if (lastViewAt !== null && now - lastViewAt < 300) {
       // View within dedup window, skip recording
       return;
     }
@@ -749,44 +821,56 @@ try {
 export async function deactivatePlayerEndpoint(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const idResult = playerIdSchema.safeParse(req.params.playerId as string);
   if (!idResult.success) {
-    res.status(400).json({ success: false, error: idResult.error.errors[0]?.message ?? "Invalid playerId", code: ErrorCode.VALIDATION_ERROR });
+    res.status(400).json({
+      success: false,
+      error: idResult.error.issues[0]?.message ?? 'Invalid playerId',
+      code: ErrorCode.VALIDATION_ERROR,
+    });
     return;
   }
   const playerId = sanitizeInput(req.params.playerId as string);
   const row = await getPlayerById(playerId);
   if (!row) {
-    res.status(404).json({ success: false, error: "Player not found", code: ErrorCode.PLAYER_NOT_FOUND });
+    res
+      .status(404)
+      .json({ success: false, error: 'Player not found', code: ErrorCode.PLAYER_NOT_FOUND });
     return;
   }
   await deactivatePlayer(playerId);
   await invalidatePlayerCache(playerId);
-  res.json({ success: true, message: "Player profile deactivated successfully" });
+  res.json({ success: true, message: 'Player profile deactivated successfully' });
 }
 
 /** POST /api/players/:playerId/reactivate */
 export async function reactivatePlayerEndpoint(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const idResult = playerIdSchema.safeParse(req.params.playerId as string);
   if (!idResult.success) {
-    res.status(400).json({ success: false, error: idResult.error.errors[0]?.message ?? "Invalid playerId", code: ErrorCode.VALIDATION_ERROR });
+    res.status(400).json({
+      success: false,
+      error: idResult.error.issues[0]?.message ?? 'Invalid playerId',
+      code: ErrorCode.VALIDATION_ERROR,
+    });
     return;
   }
   const playerId = sanitizeInput(req.params.playerId as string);
   const row = await getPlayerById(playerId);
   if (!row) {
-    res.status(404).json({ success: false, error: "Player not found", code: ErrorCode.PLAYER_NOT_FOUND });
+    res
+      .status(404)
+      .json({ success: false, error: 'Player not found', code: ErrorCode.PLAYER_NOT_FOUND });
     return;
   }
   await reactivatePlayer(playerId);
   await invalidatePlayerCache(playerId);
-  res.json({ success: true, message: "Player profile reactivated successfully" });
+  res.json({ success: true, message: 'Player profile reactivated successfully' });
 }
 
 // ─── Profile Analytics ──────────────────────────────────────────────────────
@@ -798,13 +882,13 @@ export async function reactivatePlayerEndpoint(
 export async function getPlayerAnalytics(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const idResult = playerIdSchema.safeParse(req.params.playerId as string);
   if (!idResult.success) {
     res.status(400).json({
       success: false,
-      error: idResult.error.errors[0]?.message ?? "Invalid playerId",
+      error: idResult.error.issues[0]?.message ?? 'Invalid playerId',
       code: ErrorCode.VALIDATION_ERROR,
     });
     return;
@@ -816,7 +900,7 @@ export async function getPlayerAnalytics(
   if (!player) {
     res.status(404).json({
       success: false,
-      error: "Player not found",
+      error: 'Player not found',
       code: ErrorCode.PLAYER_NOT_FOUND,
     });
     return;

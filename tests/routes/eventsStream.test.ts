@@ -28,16 +28,16 @@ import config from '../../src/config';
 
 const app = express();
 app.use('/api/events', eventsRouter);
+app.use('/api/v1/events', eventsRouter);
+app.use('/api/v2/events', eventsRouter);
 
 const WALLET_A = 'GAWALLETAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const WALLET_B = 'GAWALLETBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
 
 function makeToken(wallet: string, expiresIn: string): string {
-  return jwt.sign(
-    { sub: wallet, role: 'player', jti: `sse-test-${wallet}` },
-    config.jwtSecret,
-    { expiresIn },
-  );
+  return jwt.sign({ sub: wallet, role: 'player', jti: `sse-test-${wallet}` }, config.jwtSecret, {
+    expiresIn,
+  });
 }
 
 async function waitForSubscriberCount(count: number): Promise<void> {
@@ -50,13 +50,7 @@ async function waitForSubscriberCount(count: number): Promise<void> {
 }
 
 const openRequests: Array<{ abort: () => void }> = [];
-let originalGlobalLimit: string | undefined;
-let originalWalletLimit: string | undefined;
-
-beforeEach(() => {
-  originalGlobalLimit = process.env.SSE_MAX_CONNECTIONS;
-  originalWalletLimit = process.env.SSE_MAX_CONNECTIONS_PER_WALLET;
-});
+const originalSseConfig = { ...config.sse };
 
 function openStream(wallet: string): { abort: () => void } {
   const stream = request(app)
@@ -70,16 +64,13 @@ function openStream(wallet: string): { abort: () => void } {
 afterEach(async () => {
   for (const stream of openRequests.splice(0)) stream.abort();
   await waitForSubscriberCount(0);
-  if (originalGlobalLimit === undefined) delete process.env.SSE_MAX_CONNECTIONS;
-  else process.env.SSE_MAX_CONNECTIONS = originalGlobalLimit;
-  if (originalWalletLimit === undefined) delete process.env.SSE_MAX_CONNECTIONS_PER_WALLET;
-  else process.env.SSE_MAX_CONNECTIONS_PER_WALLET = originalWalletLimit;
+  Object.assign(config.sse, originalSseConfig);
 });
 
 describe('GET /api/events/stream session limits', () => {
   it('caps streams per wallet without blocking other wallets', async () => {
-    process.env.SSE_MAX_CONNECTIONS = '0';
-    process.env.SSE_MAX_CONNECTIONS_PER_WALLET = '1';
+    config.sse.maxConnections = 0;
+    config.sse.maxConnectionsPerWallet = 1;
 
     const firstWalletStream = openStream(WALLET_A);
     await waitForSubscriberCount(1);
@@ -119,4 +110,32 @@ describe('GET /api/events/stream session limits', () => {
     expect(response.text).toContain('"reason":"token_expired"');
     expect(broadcaster.subscriberCount).toBe(0);
   });
+});
+
+describe('GET /api/events/stream — 405 Method Not Allowed for unsupported methods', () => {
+  const unsupportedMethods = [
+    (p: string) => request(app).post(p),
+    (p: string) => request(app).put(p),
+    (p: string) => request(app).delete(p),
+    (p: string) => request(app).patch(p),
+  ];
+
+  it.each(['/api/events/stream', '/api/v1/events/stream', '/api/v2/events/stream'])(
+    'returns 405 JSON with Allow: GET for non-GET methods on %s',
+    async (path) => {
+      for (const send of unsupportedMethods) {
+        const res = await send(path);
+        expect(res.status).toBe(405);
+        expect(res.headers['allow']).toBe('GET');
+        // The 405 must be JSON, not an SSE text/event-stream response.
+        expect(res.headers['content-type']).toMatch(/application\/json/);
+        expect(res.body).toEqual({
+          success: false,
+          error: 'Method Not Allowed',
+          code: 'METHOD_NOT_ALLOWED',
+          allowedMethods: ['GET'],
+        });
+      }
+    },
+  );
 });

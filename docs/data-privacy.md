@@ -10,24 +10,24 @@ request and which data is permanently retained due to on-chain immutability.
 The backend controls the following off-chain stores and can scrub identifying
 information when a player invokes `POST /api/players/:playerId/anonymize`:
 
-| Store | PII fields | Action | Legal basis |
-|-------|------------|--------|-------------|
-| `players` | wallet, position, region, metadata_uri | Nullify / placeholder wallet; deactivate | GDPR Art. 17 — erasure |
-| `player_profile_history` | metadata_uri, tx_hash | Delete all rows for player | Erasure |
-| `pending_milestones` | evidence_uri, validator_wallet | Delete rows | Erasure |
-| `profile_views` | scout→player linkage | Delete rows | Erasure (behavioral) |
-| `contact_unlocks` | player reference | Delete rows | Erasure |
-| `trial_offers` | offer details referencing player | Delete rows | Erasure |
-| `trial_offer_events` | details_uri, scout_wallet linkage | Delete rows | Erasure |
-| `scout_bookmarks` | player reference | Delete rows | Erasure |
-| `scout_player_notes` / `scout_player_notes_v2` | note_text / content (encrypted at rest under `NOTES_ENCRYPTION_KEY`) | Delete rows | Erasure |
-| `events` | payload JSON (wallet, metadata_uri, region, evidence_uri, free text) | Redact PII fields in-place; keep type/ledger/tx_hash/player_id structure | Legitimate interest — immutable indexer log with PII minimized |
-| `webhook_dead_letters` | payload JSON referencing player | Redact payload fields | Erasure / minimization |
-| `webhook_deliveries` | error_message may echo player data | Replace with `[anonymized]` when matched | Minimization |
-| `idempotency_keys` | cached HTTP response bodies | Delete rows whose `response` references player | Erasure |
-| `saved_search_notifications` | player_id | Delete rows | Erasure |
-| `audit_log_pii` | optional side-table JSON linked to hash-chained `audit_log` | Delete rows referencing player (does **not** mutate `audit_log`) | Erasure without breaking audit chain |
-| IPFS pins (Pinata) | metadata / evidence CIDs | Unpin (best-effort) | Erasure |
+| Store                                          | PII fields                                                           | Action                                                                   | Legal basis                                                    |
+| ---------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| `players`                                      | wallet, position, region, metadata_uri                               | Nullify / placeholder wallet; deactivate                                 | GDPR Art. 17 — erasure                                         |
+| `player_profile_history`                       | metadata_uri, tx_hash                                                | Delete all rows for player                                               | Erasure                                                        |
+| `pending_milestones`                           | evidence_uri, validator_wallet                                       | Delete rows                                                              | Erasure                                                        |
+| `profile_views`                                | scout→player linkage                                                 | Delete rows                                                              | Erasure (behavioral)                                           |
+| `contact_unlocks`                              | player reference                                                     | Delete rows                                                              | Erasure                                                        |
+| `trial_offers`                                 | offer details referencing player                                     | Delete rows                                                              | Erasure                                                        |
+| `trial_offer_events`                           | details_uri, scout_wallet linkage                                    | Delete rows                                                              | Erasure                                                        |
+| `scout_bookmarks`                              | player reference                                                     | Delete rows                                                              | Erasure                                                        |
+| `scout_player_notes` / `scout_player_notes_v2` | note_text / content (encrypted at rest under `NOTES_ENCRYPTION_KEY`) | Delete rows                                                              | Erasure                                                        |
+| `events`                                       | payload JSON (wallet, metadata_uri, region, evidence_uri, free text) | Redact PII fields in-place; keep type/ledger/tx_hash/player_id structure | Legitimate interest — immutable indexer log with PII minimized |
+| `webhook_dead_letters`                         | payload JSON referencing player                                      | Redact payload fields                                                    | Erasure / minimization                                         |
+| `webhook_deliveries`                           | error_message may echo player data                                   | Replace with `[anonymized]` when matched                                 | Minimization                                                   |
+| `idempotency_keys`                             | cached HTTP response bodies                                          | Delete rows whose `response` references player                           | Erasure                                                        |
+| `saved_search_notifications`                   | player_id                                                            | Delete rows                                                              | Erasure                                                        |
+| `audit_log_pii`                                | optional side-table JSON linked to hash-chained `audit_log`          | Delete rows referencing player (does **not** mutate `audit_log`)         | Erasure without breaking audit chain                           |
+| IPFS pins (Pinata)                             | metadata / evidence CIDs                                             | Unpin (best-effort)                                                      | Erasure                                                        |
 
 ### Scout notes encryption (#1328)
 
@@ -53,11 +53,11 @@ count, progress_level distribution) remain valid.
 ScoutOff records player registration and milestone events on the **Soroban
 smart contract** (Stellar network). This data is architecturally immutable:
 
-| Data | Why it cannot be erased |
-|------|------------------------|
+| Data                                                               | Why it cannot be erased                                                                          |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
 | `player_registered` event (wallet, metadata_uri, position, region) | Soroban ledger entries are append-only; the contract has no `delete` or `update_player` function |
-| Milestone approval/rejection events (player_id, evidence_uri) | Same — on-chain events are permanent |
-| Transaction hashes referencing the player | Stellar ledger is immutable |
+| Milestone approval/rejection events (player_id, evidence_uri)      | Same — on-chain events are permanent                                                             |
+| Transaction hashes referencing the player                          | Stellar ledger is immutable                                                                      |
 
 **This is by design.** The platform's value proposition is tamper-proof,
 verifiable scouting data. On-chain immutability is explicitly documented here
@@ -116,3 +116,48 @@ No request body is required. The endpoint:
 Admin users cannot anonymize on behalf of a player — this is a self-service
 action only. For admin-initiated deactivation (without full PII scrub), use
 `POST /api/admin/players/:playerId/deactivate`.
+
+## Retention and archives (#1506)
+
+Retention is opt-in (`RETENTION_ENABLED=false` by default). Once enabled, the
+default policies keep detailed profile views for 180 days, webhook attempts for
+30 days, security events and unclaimed dead letters for 90 days, and indexed
+events and live audit records for 365 days. Expired idempotency responses and
+completed/failed data-export jobs are removed at their existing `expires_at`
+deadline (no extra retention days). Pending exports, claimed dead letters,
+rows with null timestamps, and role events used to derive live role membership
+are preserved. `RETENTION_POLICIES` replaces the whole policy list; see the
+runbook for its JSON format and the bounded scheduler settings.
+
+Old profile views become daily counts per player and viewer in
+`profile_view_daily`. This preserves both lifetime views and exact unique
+viewer counts, including viewers present in both recent and historical data.
+The rollup still contains wallet identifiers and is personal data; it is not
+an anonymous statistic. Player anonymization removes these rollups in the same
+transaction as detailed views, serialized against retention. Any data-subject
+export implementation must include the player's/viewer's daily rollups along
+with recent raw views; it cannot reconstruct individual historical timestamps
+from the rollup. The existing export controller is a scaffold; retention does
+not turn its placeholder download handlers into a functioning export worker.
+
+Audit pruning only archives a verified contiguous prefix of the hash chain.
+An immutable JSON archive is flushed to storage before the database atomically
+adds an HMAC-SHA256 checkpoint and removes that prefix. The checkpoint binds the
+last id/hash, previous boundary, archive filename and SHA-256 digest. Verification
+checks the latest signature and archive digest, then walks the live suffix from
+that checkpoint. Missing keys, missing/corrupt archives and invalid signatures
+fail verification; an archive failure prevents pruning. The PII side table
+`audit_log_pii` is deliberately excluded from archives and its rows cascade on
+pruning. Existing immutable audit fields can still identify individuals: protect
+archives as compliance records, document the lawful retention basis, and handle
+erasure requests against archive backups through the organization's approved
+process. Never edit an archive in place to redact it, which breaks its digest.
+
+Export expiry removes a persisted job's local archive before removing tokens
+and job metadata. `DATA_EXPORT_ARCHIVE_DIR` constrains which files may be
+deleted; symlinks resolving outside it cause the sweep to fail closed. An
+already missing file is safe to clean up. External/object-store archives require
+their own provider lifecycle policy; this engine never interprets a URL as a
+local path. Archived audit history and its checkpoints have no automatic
+deletion policy: retain them together with the signing key for as long as the
+live chain depends on their boundary.

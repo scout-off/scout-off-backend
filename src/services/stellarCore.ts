@@ -1,6 +1,5 @@
 import {
   rpc,
-  Networks,
   Contract,
   TransactionBuilder,
   BASE_FEE,
@@ -8,14 +7,14 @@ import {
   Account,
   Address,
   scValToNative,
-  nativeToScVal,
 } from '@stellar/stellar-sdk';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
 import config from '../config';
+import { extractContractErrorCode } from '../utils/contractErrors';
 import { correlationMemoFromContext, recordTxCorrelation } from './txCorrelation';
 import { getRequestSignal } from '../utils/requestContext';
 
-import { stellarBreaker } from '../utils/circuitBreaker';
+import { RetryingCircuitBreaker } from '../utils/circuitBreaker';
 import { getPlayerById } from '../db';
 
 const tracer = trace.getTracer('scout-off-backend');
@@ -32,6 +31,16 @@ if ((rawServer as { httpClient?: { defaults?: { timeout?: number } } }).httpClie
     config.stellarRpcTimeoutMs;
 }
 
+/**
+ * Stellar RPC breaker (#1564). Thresholds come from the validated config so an
+ * invalid CIRCUIT_BREAKER_* value fails at startup instead of silently
+ * disabling the breaker.
+ */
+export const stellarBreaker = new RetryingCircuitBreaker({
+  failureThreshold: config.circuitBreaker.default.failureThreshold,
+  resetTimeoutMs: config.circuitBreaker.default.resetTimeoutMs,
+});
+
 const server = new Proxy(rawServer, {
   get(target, prop, receiver) {
     const value = Reflect.get(target, prop, receiver);
@@ -39,10 +48,10 @@ const server = new Proxy(rawServer, {
       return (...args: any[]) => stellarBreaker.execute(() => value.apply(target, args));
     }
     return value;
-  }
+  },
 });
 
-export { server, stellarBreaker };
+export { server };
 
 export function networkPassphrase(): string {
   return config.networkPassphrase;
@@ -79,11 +88,10 @@ export async function sendTransactionWithCorrelation(
   }
   const sendResult = await server.sendTransaction(preparedTx);
   if (sendResult.hash) {
-    recordTxCorrelation(sendResult.hash);
+    await recordTxCorrelation(sendResult.hash);
   }
   return sendResult;
 }
-
 
 export async function getLatestLedger(): Promise<number> {
   const ledger = await server.getLatestLedger();
@@ -140,17 +148,17 @@ export async function requireOnChainPlayerId(playerId: string): Promise<bigint> 
 
 /** Matches the contract's ContractPaused (#10) error in a simulation/result error string. */
 export function isContractPausedError(message: string): boolean {
-  return /#10\b/.test(message) || /contract.?paused/i.test(message);
+  return extractContractErrorCode(message) === 10 || /contract.?paused/i.test(message);
 }
 
 /** Matches the contract's PlayerNotFound (#3) error in a simulation/result error string. */
 export function isPlayerNotFoundError(message: string): boolean {
-  return /#3\b/.test(message) || /player.?not.?found/i.test(message);
+  return extractContractErrorCode(message) === 3 || /player.?not.?found/i.test(message);
 }
 
 /** Matches Soroban contract error #7 (InsufficientFee) in a simulation/result error string. */
 export function isInsufficientFeeError(message: string): boolean {
-  return /#7\b/.test(message) || /insufficient.?fee/i.test(message);
+  return extractContractErrorCode(message) === 7 || /insufficient.?fee/i.test(message);
 }
 
 /**
@@ -163,7 +171,10 @@ export function contractErrorToPaymentError(message: string): PaymentError | nul
     return new PaymentError('Insufficient funds to unlock contact', 'INSUFFICIENT_FUNDS');
   }
   if (isContractPausedError(message)) {
-    return new PaymentError('Contract is paused; contact unlocks are unavailable', 'CONTRACT_PAUSED');
+    return new PaymentError(
+      'Contract is paused; contact unlocks are unavailable',
+      'CONTRACT_PAUSED',
+    );
   }
   if (isPlayerNotFoundError(message)) {
     return new PaymentError('Player not found on-chain', 'MISSING_PLAYER');
@@ -188,10 +199,7 @@ export async function waitForTransactionConfirmation(
   let getResult;
   try {
     getResult = await server.getTransaction(hash);
-    while (
-      getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND &&
-      Date.now() < deadline
-    ) {
+    while (getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, TX_CONFIRMATION_POLL_INTERVAL_MS));
       getResult = await server.getTransaction(hash);
     }
@@ -244,19 +252,14 @@ export async function isSubscribed(
         const sourceAccount = new Account(ephemeral.publicKey(), '0');
 
         const tx = createTxBuilder(sourceAccount)
-          .addOperation(
-            contract.call('is_subscribed', Address.fromString(scoutWallet).toScVal()),
-          )
+          .addOperation(contract.call('is_subscribed', Address.fromString(scoutWallet).toScVal()))
           .setTimeout(30)
           .build();
 
         const simResult = await server.simulateTransaction(tx);
 
         if (rpc.Api.isSimulationError(simResult)) {
-          throw new PaymentError(
-            `Contract simulation failed: ${simResult.error}`,
-            'NETWORK_ERROR',
-          );
+          throw new PaymentError(`Contract simulation failed: ${simResult.error}`, 'NETWORK_ERROR');
         }
 
         const successSim = simResult as rpc.Api.SimulateTransactionSuccessResponse;
@@ -271,10 +274,7 @@ export async function isSubscribed(
         return { active, expiresAt: active ? '' : null };
       } catch (err) {
         if (err instanceof PaymentError) throw err;
-        throw new PaymentError(
-          `RPC call failed: ${(err as Error).message}`,
-          'NETWORK_ERROR',
-        );
+        throw new PaymentError(`RPC call failed: ${(err as Error).message}`, 'NETWORK_ERROR');
       }
     } catch (err) {
       span.recordException(err as Error);
@@ -318,17 +318,12 @@ export async function queryOnChainPlayerId(wallet: string): Promise<string | nul
   const sourceAccount = new Account(ephemeral.publicKey(), '0');
   const contract = new Contract(config.registerContractId);
   const tx = createTxBuilder(sourceAccount)
-    .addOperation(
-      contract.call('get_player_id', Address.fromString(wallet).toScVal()),
-    )
+    .addOperation(contract.call('get_player_id', Address.fromString(wallet).toScVal()))
     .setTimeout(30)
     .build();
   const simResult = await server.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(simResult)) {
-    throw new PaymentError(
-      `Contract simulation failed: ${simResult.error ?? ''}`,
-      'NETWORK_ERROR',
-    );
+    throw new PaymentError(`Contract simulation failed: ${simResult.error ?? ''}`, 'NETWORK_ERROR');
   }
 
   const retval = (simResult as rpc.Api.SimulateTransactionSuccessResponse).result?.retval;

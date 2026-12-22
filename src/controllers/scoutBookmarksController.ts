@@ -7,41 +7,47 @@
  */
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { requiredError } from '../validators/requiredError';
 import {
   getPlayerById,
   insertBookmark,
   deleteBookmark,
-  getBookmarksByScout,
   getBookmarkedPlayersWithDetails,
+  countBookmarkedPlayers,
   insertBookmarkFolder,
   getBookmarkFoldersByScout,
+  getBookmarkFoldersWithCounts,
   getBookmarkFolderById,
+  renameBookmarkFolder,
   deleteBookmarkFolder,
   moveBookmarksToRoot,
-  countBookmarksInFolder,
-  ScoutBookmarkRow,
-  ScoutBookmarkFolderRow,
   PlayerRow,
 } from '../db';
 import { getTierMeta } from '../utils/tier';
+import { DEFAULT_PAGE_SIZE, clampPageSize } from '../utils/pagination';
 import { logger } from '../utils/logger';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
-export const addBookmarkSchema = z.object({
-  playerId: z
-    .string({ required_error: 'playerId is required' })
-    .min(1, 'playerId is required'),
-  folderId: z.number().int().optional().nullable(),
-  note: z.string().max(2000).optional().nullable(),
-}).strict();
+export const addBookmarkSchema = z
+  .object({
+    playerId: z.string(requiredError('playerId is required')).min(1, 'playerId is required'),
+    folderId: z.number().int().optional().nullable(),
+    note: z.string().max(2000).optional().nullable(),
+  })
+  .strict();
 
-export const createBookmarkFolderSchema = z.object({
-  name: z
-    .string({ required_error: 'name is required and must be a string' })
-    .min(1, 'name is required and must be a string')
-    .max(100),
-}).strict();
+export const createBookmarkFolderSchema = z
+  .object({
+    name: z
+      .string(requiredError('name is required and must be a string'))
+      .min(1, 'name is required and must be a string')
+      .max(100),
+  })
+  .strict();
+
+// Rename uses the same name rules as creation.
+export const renameBookmarkFolderSchema = createBookmarkFolderSchema;
 
 // ─── Serialization (mirrors filterPlayers in playerController.ts) ─────────────
 
@@ -70,11 +76,7 @@ function serializePlayer(row: PlayerRow): Record<string, unknown> {
  * Body: { playerId: string, folderId?: number, note?: string }
  * Returns 404 when the player does not exist in the local database.
  */
-export async function addBookmark(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
+export async function addBookmark(req: Request, res: Response, _next: NextFunction): Promise<void> {
   const { playerId, folderId, note } = req.body;
 
   if (!playerId) {
@@ -108,7 +110,12 @@ export async function addBookmark(
   });
 
   if (inserted) {
-    logger.info({ scout: req.params.wallet as string, playerId, folderId, action: 'bookmark_added' });
+    logger.info({
+      scout: req.params.wallet as string,
+      playerId,
+      folderId,
+      action: 'bookmark_added',
+    });
   }
 
   res.status(200).json({
@@ -131,9 +138,9 @@ export async function addBookmark(
 export async function removeBookmark(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
-  const {playerId} = req.params as {playerId: string};
+  const { playerId } = req.params as { playerId: string };
   const removed = await deleteBookmark(req.params.wallet as string, playerId);
 
   if (!removed) {
@@ -160,12 +167,20 @@ export async function removeBookmark(
 export async function listBookmarks(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const folderId = req.query.folderId ? parseInt(req.query.folderId as string, 10) : undefined;
 
+  const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
+  const pageSize = clampPageSize(req.query.pageSize ?? DEFAULT_PAGE_SIZE);
+  const offset = (page - 1) * pageSize;
+
   // Single JOIN query — replaces the previous per-bookmark getPlayerById() loop.
-  const rows = await getBookmarkedPlayersWithDetails(req.params.wallet as string, folderId);
+  const rows = await getBookmarkedPlayersWithDetails(req.params.wallet as string, folderId, {
+    limit: pageSize,
+    offset,
+  });
+  const total = await countBookmarkedPlayers(req.params.wallet as string, folderId);
 
   const enriched = rows.map((row) => ({
     ...serializePlayer(row),
@@ -174,7 +189,7 @@ export async function listBookmarks(
     note: row.bookmark_note,
   }));
 
-  res.json({ success: true, data: enriched });
+  res.json({ success: true, data: enriched, meta: { page, pageSize, total } });
 }
 
 // ─── Bookmark folder handlers ─────────────────────────────────────────────────────
@@ -188,7 +203,7 @@ export async function listBookmarks(
 export async function createBookmarkFolder(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
   const { name } = req.body;
 
@@ -225,19 +240,74 @@ export async function createBookmarkFolder(
 export async function listBookmarkFolders(
   req: Request,
   res: Response,
+  _next: NextFunction,
+): Promise<void> {
+  // One grouped query for folders + counts (#1792).
+  const folders = await getBookmarkFoldersWithCounts(req.params.wallet as string);
+
+  res.json({ success: true, data: folders });
+}
+
+/**
+ * PATCH /api/scouts/:wallet/bookmark-folders/:folderId
+ *
+ * Rename a bookmark folder owned by the authenticated scout.
+ * Returns 404 when the folder does not exist or belongs to another scout,
+ * 409 when another folder already uses the name.
+ */
+export async function renameBookmarkFolderHandler(
+  req: Request,
+  res: Response,
   next: NextFunction,
 ): Promise<void> {
-  const folders: ScoutBookmarkFolderRow[] = await getBookmarkFoldersByScout(req.params.wallet as string);
+  const { folderId } = req.params as { folderId: string };
+  const folderIdNum = parseInt(folderId, 10);
 
-  // Enrich with bookmark counts
-  const enriched = await Promise.all(
-    folders.map(async (f) => ({
-      ...f,
-      bookmark_count: await countBookmarksInFolder(f.id),
-    })),
-  );
+  if (isNaN(folderIdNum)) {
+    res.status(400).json({ success: false, error: 'Invalid folderId' });
+    return;
+  }
 
-  res.json({ success: true, data: enriched });
+  // Verify folder exists and belongs to scout
+  const folder = await getBookmarkFolderById(folderIdNum, req.params.wallet as string);
+  if (!folder) {
+    res.status(404).json({ success: false, error: 'Folder not found' });
+    return;
+  }
+
+  const { name } = req.body;
+
+  // 409 when another folder of this scout already uses the name
+  try {
+    const folders = await getBookmarkFoldersByScout(req.params.wallet as string);
+    if (folders.some((f) => f.id !== folderIdNum && f.name === name)) {
+      res.status(409).json({ success: false, error: 'A folder with this name already exists' });
+      return;
+    }
+
+    const updated = await renameBookmarkFolder(folderIdNum, req.params.wallet as string, name);
+    if (!updated) {
+      res.status(404).json({ success: false, error: 'Folder not found' });
+      return;
+    }
+
+    logger.info({
+      scout: req.params.wallet as string,
+      folderId: folderIdNum,
+      name,
+      action: 'folder_renamed',
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    // Unique-conflict race between the pre-check and the UPDATE
+    const message = err instanceof Error ? err.message : String(err);
+    if (/unique|duplicate key/i.test(message)) {
+      res.status(409).json({ success: false, error: 'A folder with this name already exists' });
+      return;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -249,9 +319,9 @@ export async function listBookmarkFolders(
 export async function deleteBookmarkFolderHandler(
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ): Promise<void> {
-  const {folderId} = req.params as {folderId: string};
+  const { folderId } = req.params as { folderId: string };
   const folderIdNum = parseInt(folderId, 10);
 
   if (isNaN(folderIdNum)) {
@@ -277,7 +347,11 @@ export async function deleteBookmarkFolderHandler(
     return;
   }
 
-  logger.info({ scout: req.params.wallet as string, folderId: folderIdNum, action: 'folder_deleted' });
+  logger.info({
+    scout: req.params.wallet as string,
+    folderId: folderIdNum,
+    action: 'folder_deleted',
+  });
 
   res.json({ success: true, data: { deleted: true, folder_id: folderIdNum } });
 }

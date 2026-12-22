@@ -26,7 +26,7 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
-import { API_V2_PREFIX, API_V1_PREFIX } from '../config';
+import { API_V2_PREFIX } from '../config';
 
 /**
  * Determine the API major version that will serve this request.
@@ -46,11 +46,7 @@ function resolveServedVersion(req: Request): number {
   return 1;
 }
 
-export function apiVersion(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): void {
+export function apiVersion(req: Request, res: Response, next: NextFunction): void {
   const version = String(resolveServedVersion(req));
   // Canonical header — clients should read this one.
   res.setHeader('API-Version', version);

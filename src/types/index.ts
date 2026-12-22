@@ -78,7 +78,7 @@ export interface Milestone {
   playerId: string;
   milestoneType: MilestoneType;
   evidenceUri: string; // IPFS CID
-  validator: string;   // Stellar address
+  validator: string; // Stellar address
   approved: boolean;
   createdAt: number;
 }
@@ -91,7 +91,6 @@ export interface PlayerMilestone {
 }
 
 // ─── Scout ────────────────────────────────────────────────────────────────────
-
 
 export interface Scout {
   wallet: string;
@@ -174,6 +173,8 @@ declare global {
       jti?: string;
       /** JWT expiry as a Unix timestamp in seconds (set by auth middleware). */
       tokenExpiresAt?: number;
+      /** Wallet domain verified via SEP-10 client_domain at token issuance (#1514), if any. */
+      clientDomain?: string;
       /**
        * Parsed API-key scopes when the request was authenticated via
        * X-API-Key. `null` = legacy/unrestricted key; `undefined` = the
@@ -182,6 +183,8 @@ declare global {
       apiKeyScopes?: string[] | null;
       /** Database id of the API key used for this request, when authenticated via X-API-Key. */
       apiKeyId?: number;
+      /** Expiry timestamp (Unix seconds) of the API key used for this request, if any. */
+      apiKeyExpiresAt?: number;
     }
   }
 }
@@ -191,9 +194,11 @@ declare global {
 export interface Sep10Challenge {
   challenge: string; // XDR
   networkPassphrase: string;
+  expiresAt: number; // Unix timestamp in seconds
 }
 
 export interface Sep10Token {
+  success: true;
   token: string;
   account: string;
   expiresAt: number; // Unix timestamp
@@ -217,6 +222,9 @@ export interface FeeHistoryItem {
  * must derive its valid-event set from this list so the sets cannot drift.
  */
 export const CONTRACT_EVENT_TYPES = [
+  'role_granted',
+  'role_revoked',
+  'role_admin_changed',
   'player_registered',
   'profile_updated',
   'milestone_submitted',
@@ -234,7 +242,7 @@ export const CONTRACT_EVENT_TYPES = [
   'player_reactivated',
 ] as const;
 
-export type ContractEventType = typeof CONTRACT_EVENT_TYPES[number];
+export type ContractEventType = (typeof CONTRACT_EVENT_TYPES)[number];
 
 export interface ContractEvent {
   type: ContractEventType;
