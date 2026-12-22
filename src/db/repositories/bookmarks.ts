@@ -220,6 +220,94 @@ export async function moveBookmarksToRoot(folderId: number, scoutWallet: string)
   await timedQueryAsync(sql, () => getDriver().run(sql, [folderId, scoutWallet]));
 }
 
+/** Explicit deletion modes for bookmark folders (#2080). */
+export type BookmarkFolderDeleteMode = 'move-to-root' | 'delete-bookmarks' | 'move-to';
+
+export interface BookmarkFolderDeleteResult {
+  removed: boolean;
+  bookmarksMoved: number;
+  bookmarksDeleted: number;
+}
+
+/**
+ * Delete a bookmark folder together with an explicit disposition of its
+ * bookmarks (#2080).  All steps run inside a single transaction so a failure
+ * at any point rolls back the folder deletion and bookmark changes.
+ *
+ * - `move-to-root` (default): bookmarks are detached from the folder
+ *   (`folder_id = NULL`).
+ * - `delete-bookmarks`: the folder's bookmarks are deleted.
+ * - `move-to`: bookmarks are reassigned to `targetFolderId`, which must belong
+ *   to the same scout and differ from the folder being deleted.
+ *
+ * Returns `{ removed: false, bookmarksMoved: 0, bookmarksDeleted: 0 }` when the
+ * folder does not exist for this scout.  Throws when `targetFolderId` is
+ * missing/invalid for `move-to` mode.
+ */
+export async function deleteBookmarkFolderWithMode(
+  folderId: number,
+  scoutWallet: string,
+  mode: BookmarkFolderDeleteMode = 'move-to-root',
+  targetFolderId?: number | null,
+): Promise<BookmarkFolderDeleteResult> {
+  const sql = `DELETE FROM scout_bookmark_folders WHERE id = ? AND scout_wallet = ?`;
+  return timedQueryAsync(sql, async () => {
+    const driver = getDriver();
+    return driver.transaction(async (tx) => {
+      const folder = await tx.get<ScoutBookmarkFolderRow>(
+        `SELECT * FROM scout_bookmark_folders WHERE id = ? AND scout_wallet = ?`,
+        [folderId, scoutWallet],
+      );
+      if (!folder) {
+        return { removed: false, bookmarksMoved: 0, bookmarksDeleted: 0 };
+      }
+
+      let bookmarksMoved = 0;
+      let bookmarksDeleted = 0;
+
+      if (mode === 'move-to') {
+        if (targetFolderId === undefined || targetFolderId === null) {
+          throw new Error('targetFolderId is required for move-to mode');
+        }
+        if (targetFolderId === folderId) {
+          throw new Error('targetFolderId must differ from the folder being deleted');
+        }
+        const target = await tx.get<ScoutBookmarkFolderRow>(
+          `SELECT * FROM scout_bookmark_folders WHERE id = ? AND scout_wallet = ?`,
+          [targetFolderId, scoutWallet],
+        );
+        if (!target) {
+          throw new Error('Target folder not found for this scout');
+        }
+        const info = await tx.run(
+          `UPDATE scout_bookmarks SET folder_id = ? WHERE folder_id = ? AND scout_wallet = ?`,
+          [targetFolderId, folderId, scoutWallet],
+        );
+        bookmarksMoved = info.changes;
+      } else if (mode === 'delete-bookmarks') {
+        const info = await tx.run(
+          `DELETE FROM scout_bookmarks WHERE folder_id = ? AND scout_wallet = ?`,
+          [folderId, scoutWallet],
+        );
+        bookmarksDeleted = info.changes;
+      } else {
+        const info = await tx.run(
+          `UPDATE scout_bookmarks SET folder_id = NULL WHERE folder_id = ? AND scout_wallet = ?`,
+          [folderId, scoutWallet],
+        );
+        bookmarksMoved = info.changes;
+      }
+
+      const del = await tx.run(sql, [folderId, scoutWallet]);
+      if (del.changes === 0) {
+        return { removed: false, bookmarksMoved: 0, bookmarksDeleted: 0 };
+      }
+
+      return { removed: true, bookmarksMoved, bookmarksDeleted };
+    });
+  });
+}
+
 /**
  * Count bookmarks in a folder.
  */

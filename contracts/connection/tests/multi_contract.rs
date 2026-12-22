@@ -56,6 +56,7 @@ mod multi_contract_progress_update {
         reg.initialize(&admin, &token_addr, &100u32);
         prog.initialize(&admin, &reg_id);
         sub.initialize(&admin, &token_addr, &100u32);
+        sub.set_register_contract(&admin, &reg_id);
         conn.initialize(&admin, &reg_id, &sub_id);
 
         // Register BOTH progress and connection as authorized updaters —
@@ -224,5 +225,94 @@ mod multi_contract_progress_update {
         let (reg, _prog, _conn, _sub, admin, _token) = setup(&env);
         assert!(reg.try_pause(&admin).is_ok());
         assert!(reg.try_unpause(&admin).is_ok());
+    }
+
+    // ── pay_to_contact / register verification ────────────────────────────────
+
+    /// pay_to_contact for a registered player succeeds and moves the expected fee.
+    #[test]
+    fn pay_to_contact_succeeds_for_registered_player() {
+        let env = Env::default();
+        let (reg, _prog, _conn, sub, _admin, token) = setup(&env);
+        let player_id = register_player(&env, &reg);
+
+        let scout = Address::generate(&env);
+        fund(&env, &token, &scout);
+        sub.subscribe(&scout, &1u32, &1000u32);
+
+        let fee = sub.get_contact_fee();
+        let scout_before = token_balance(&env, &token, &scout);
+        let platform_before = token_balance(&env, &token, &sub.address);
+
+        sub.pay_to_contact(&scout, &player_id);
+
+        assert_eq!(
+            token_balance(&env, &token, &scout),
+            scout_before - fee,
+            "scout must be charged the contact fee"
+        );
+        assert_eq!(
+            token_balance(&env, &token, &sub.address),
+            platform_before + fee,
+            "platform must receive the contact fee"
+        );
+    }
+
+    /// pay_to_contact for a non-existent player fails with PlayerNotFound and
+    /// leaves both the scout's balance and the platform fee balance unchanged.
+    #[test]
+    fn pay_to_contact_rejects_nonexistent_player_without_moving_funds() {
+        let env = Env::default();
+        let (_reg, _prog, _conn, sub, _admin, token) = setup(&env);
+
+        let scout = Address::generate(&env);
+        fund(&env, &token, &scout);
+        sub.subscribe(&scout, &1u32, &1000u32);
+
+        let scout_before = token_balance(&env, &token, &scout);
+        let platform_before = token_balance(&env, &token, &sub.address);
+
+        let missing_id = 999_999u64;
+        let result = sub.try_pay_to_contact(&scout, &missing_id);
+        assert_eq!(
+            result,
+            Err(Ok(subscription::Error::PlayerNotFound)),
+            "paying for a non-existent player must fail with PlayerNotFound"
+        );
+
+        assert_eq!(
+            token_balance(&env, &token, &scout),
+            scout_before,
+            "scout balance must be unchanged after a failed payment"
+        );
+        assert_eq!(
+            token_balance(&env, &token, &sub.address),
+            platform_before,
+            "platform fee balance must be unchanged after a failed payment"
+        );
+    }
+
+    /// The admin-gated setter configures the register address on an
+    /// already-initialized instance and rejects non-admin callers.
+    #[test]
+    fn set_register_contract_is_admin_gated() {
+        let env = Env::default();
+        let (reg, _prog, _conn, sub, admin, _token) = setup(&env);
+
+        // Admin can (re)configure the register address on an existing instance.
+        sub.set_register_contract(&admin, &reg.address);
+        assert_eq!(sub.get_register_contract(), reg.address);
+
+        // A non-admin caller is rejected.
+        let stranger = Address::generate(&env);
+        let result = sub.try_set_register_contract(&stranger, &reg.address);
+        assert!(
+            result.is_err(),
+            "non-admin must not be able to set the register contract"
+        );
+    }
+
+    fn token_balance(env: &Env, token_addr: &Address, who: &Address) -> i128 {
+        soroban_sdk::token::TokenClient::new(env, token_addr).balance(who)
     }
 }
