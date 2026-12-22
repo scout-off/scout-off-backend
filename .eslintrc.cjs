@@ -53,7 +53,32 @@ module.exports = {
           'error',
           { checksVoidReturn: { arguments: false, attributes: false } },
         ],
+        // Configuration is centralized in src/config.ts (with validation,
+        // documentation tests and Helm wiring checks). Reading process.env
+        // directly bypasses that validation, so forbid it outside the
+        // allow-listed config/secrets modules (see CONTRIBUTING.md).
+        'no-restricted-properties': [
+          'error',
+          {
+            object: 'process',
+            property: 'env',
+            message:
+              'Read configuration via src/config.ts instead of process.env directly (see CONTRIBUTING.md).',
+          },
+        ],
       },
+    },
+    {
+      // Allow-list: modules that legitimately read process.env.
+      files: [
+        'src/config.ts',
+        'src/config/**/*.ts',
+        'src/secrets/**/*.ts',
+        'src/tracing.ts',
+        'src/version.ts',
+        'src/cli/**/*.ts',
+      ],
+      rules: { 'no-restricted-properties': 'off' },
     },
     {
       // logger.ts also uses console.debug/console.info, which the base

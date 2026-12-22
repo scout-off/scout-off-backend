@@ -932,6 +932,11 @@ const config = {
     ),
   },
   ipReputation: {
+    // Per-hour decay rate applied to reputation scores (0–1).
+    decayRate: parseNumericEnv('IP_REPUTATION_DECAY_RATE', process.env.IP_REPUTATION_DECAY_RATE, 0.1, {
+      min: 0,
+      max: 1,
+    }),
     // Disabled by default in tests: supertest sends every request from the
     // same loopback IP, so the many negative-path (401/403) assertions a
     // single test file exercises would otherwise accumulate enough
@@ -1139,6 +1144,20 @@ const config = {
       { min: 1, integer: true },
     ),
   },
+  /** Minimum age a dead-lettered webhook must reach before auto-retry (ms). */
+  webhookDlqMinAgeMs: parseNumericEnv(
+    'WEBHOOK_DLQ_MIN_AGE_MS',
+    process.env.WEBHOOK_DLQ_MIN_AGE_MS,
+    10 * 60 * 1000,
+    { min: 0, integer: true },
+  ),
+  /** Age after which a webhook DLQ row lock is considered abandoned (ms). */
+  webhookDlqStaleLockMs: parseNumericEnv(
+    'WEBHOOK_DLQ_STALE_LOCK_MS',
+    process.env.WEBHOOK_DLQ_STALE_LOCK_MS,
+    15 * 60 * 1000,
+    { min: 1, integer: true },
+  ),
   /** How long a duplicate request waits for an in-progress idempotent request to finish (ms, #1973). */
   IDEMPOTENCY_IN_PROGRESS_WAIT_MS: parseNumericEnv(
     'IDEMPOTENCY_IN_PROGRESS_WAIT_MS',

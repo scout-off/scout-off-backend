@@ -20,9 +20,14 @@
  *   90–100: blocked - immediate 429
  */
 
+import { config } from '../config';
+
 const HOUR_MS = 60 * 60 * 1000;
-const DECAY_RATE = 0.1; // 10% decay per hour
 const DECAY_INTERVAL_MS = HOUR_MS;
+
+function getDecayRate(): number {
+  return config.ipReputation.decayRate;
+}
 
 export interface IpReputation {
   score: number;
@@ -171,7 +176,7 @@ export function addPoints(ip: string, points: number): void {
 export function applyDecay(ip: string, hoursElapsed: number): void {
   const rep = reputationStore.get(ip);
   if (!rep || rep.pinned) return;
-  const decayFactor = Math.pow(1 - DECAY_RATE, hoursElapsed);
+  const decayFactor = Math.pow(1 - getDecayRate(), hoursElapsed);
   rep.score = Math.max(0, Math.round(rep.score * decayFactor));
   if (rep.score === 0) {
     reputationStore.delete(ip);
