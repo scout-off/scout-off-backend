@@ -1,4 +1,4 @@
-import express, { RequestHandler } from 'express';
+import express, { RequestHandler, Response } from 'express';
 import cors, { CorsOptions } from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
@@ -234,8 +234,8 @@ app.use(
 );
 // Set Vary: Accept-Encoding header and log compressed response sizes
 app.use((req, res, next) => {
-  const originalEnd = res.end;
-  res.end = function (chunk?: any, encoding?: any) {
+  const originalEnd = res.end.bind(res);
+  res.end = ((...args: Parameters<Response['end']>) => {
     // Streaming responses (e.g. CSV export) call res.write() before
     // res.end(), which flushes headers immediately — by the time this
     // wrapped end() runs, headers may already be sent, and setHeader()
@@ -248,8 +248,8 @@ app.use((req, res, next) => {
         );
       }
     }
-    return originalEnd.call(this, chunk, encoding);
-  };
+    return originalEnd(...args);
+  }) as Response['end'];
   next();
 });
 app.use(requestTimeout);
