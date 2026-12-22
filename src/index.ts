@@ -5,11 +5,12 @@ import app, { setDraining } from './app';
 import config from './config';
 import { logger } from './utils/logger';
 import { initDb, closeDb, fetchLastIndexedLedger, persistLastIndexedLedger } from './db';
+import { startReadReplicas, stopReadReplicas, getReplicaMetrics } from './db/read-replica';
 import { stellarHealth, stellarBreaker } from './services/stellar';
 import { checkHealth, retryPendingPins, reconcilePendingPins, ipfsBreaker } from './services/ipfs';
 import { indexEvents } from './services/indexer';
-import { initBlocklist } from './services/tokenBlocklist';
-import { startDecayTimer } from './services/ipReputation';
+import { initBlocklist, stopBlocklist } from './services/tokenBlocklist';
+import { startDecayTimer, stopDecayTimer } from './services/ipReputation';
 import {
   initCacheInvalidationSubscriber,
   closeCacheInvalidationSubscriber,
@@ -23,6 +24,7 @@ import { runTierDivergenceCheck, getTierDivergenceTotal } from './services/tierD
 import { runScheduledAuditChainVerification } from './services/auditChainVerifier';
 import {
   setTierDivergenceGetter,
+  setReplicaMetricsGetter,
   initEventLoopMonitoring,
   initGcMonitoring,
   incUnhandledRejections,
@@ -42,6 +44,7 @@ async function start() {
   // Register the tier-divergence counter getter so the metrics endpoint can
   // expose scout_off_tier_divergence_total without a circular import (#1132).
   setTierDivergenceGetter(getTierDivergenceTotal);
+  setReplicaMetricsGetter(getReplicaMetrics);
 
   // Register both circuit breakers so their states are exported as gauges
   // and their transitions are counted (#1573).
@@ -57,6 +60,10 @@ async function start() {
     logger.error('Failed to initialize database:', err);
     process.exit(1);
   }
+
+  // Probe and start PostgreSQL read replicas when DATABASE_READ_URLS is set
+  // (#2004). No-op for SQLite or when no replica URLs are configured.
+  void startReadReplicas();
 
   // Initialise the token revocation blocklist (prune expired rows, schedule
   // background pruning, and kick off a non-blocking Redis warm-up sync).
@@ -282,6 +289,8 @@ async function startServer() {
         clearInterval(auditVerifyInterval);
         void stopRetentionJob();
         stopFieldReencryptionJob();
+        stopBlocklist();
+        stopDecayTimer();
       },
       getInFlightJobs: () => inFlightJobs,
       drainSse: drainAllSessions,
@@ -290,6 +299,10 @@ async function startServer() {
         await closeSecurityEventSubscriber();
         await closeRedisClients();
         logger.info('Redis connections closed');
+      },
+      // Close read-replica pools before the primary pool (#2004).
+      closeReadReplicas: async () => {
+        await stopReadReplicas();
       },
       closeDb: async () => {
         await stopRetentionJob();

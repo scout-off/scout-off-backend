@@ -6,6 +6,38 @@ export interface ActiveSubscription {
   active: boolean;
   tier: SubscriptionTier | null;
   expiresAt: number | null;
+  /**
+   * Ledger sequence at which the subscription was started (formerly exposed
+   * as `tx_hash`, which was a misnomer — Soroban contracts cannot observe
+   * their own transaction hash). `null` when no subscription is active or
+   * when the record predates the migration and has no ledger info.
+   */
+  startedLedger: number | null;
+}
+
+/**
+ * Raw on-chain `SubscriptionRecord` shape as returned by the contract
+ * bindings. The legacy layout exposed `tx_hash` (actually a ledger sequence);
+ * the migrated layout exposes `started_ledger`.
+ */
+export interface RawSubscriptionRecord {
+  tier?: string;
+  expires_at?: number | string;
+  started_ledger?: number | string;
+  /** @deprecated Legacy field name; holds a ledger sequence, not a tx hash. */
+  tx_hash?: number | string;
+}
+
+/**
+ * Normalises a raw subscription record from either the legacy (`tx_hash`) or
+ * migrated (`started_ledger`) layout into a ledger sequence number.
+ */
+export function extractStartedLedger(record: RawSubscriptionRecord | null | undefined): number | null {
+  if (!record) return null;
+  const raw = record.started_ledger ?? record.tx_hash;
+  if (raw == null) return null;
+  const ledger = Number(raw);
+  return Number.isFinite(ledger) ? ledger : null;
 }
 
 export interface ResolvedSubscription {
@@ -96,14 +128,44 @@ export async function resolveSubscription(scoutWallet: string): Promise<Resolved
  * Resolves the current subscription state for a scout wallet.
  *
  * Delegates to {@link resolveSubscription} and projects the result onto the
- * legacy `ActiveSubscription` shape.
+ * legacy `ActiveSubscription` shape, including the started ledger sequence
+ * derived from either the legacy `tx_hash` or migrated `started_ledger` field.
  */
 export async function getActiveSubscription(scoutWallet: string): Promise<ActiveSubscription> {
   const resolved = await resolveSubscription(scoutWallet);
+  if (!resolved.active) {
+    return { active: false, tier: null, expiresAt: null, startedLedger: null };
+  }
+
+  let startedLedger: number | null = null;
+
+  // Prefer the on-chain record for ledger info when available.
+  const onChain = await getOnChainSubscription(scoutWallet);
+  if (onChain) {
+    startedLedger = extractStartedLedger(onChain as RawSubscriptionRecord);
+  }
+
+  // Fall back to the most recent indexed event payload.
+  if (startedLedger === null) {
+    const subs = queryEvents('scout_subscribed', {
+      payloadFilter: { scout: scoutWallet },
+    });
+    const latest = subs.at(-1);
+    if (latest) {
+      // Event payloads may carry either the legacy `tx_hash` or the migrated
+      // `started_ledger`; both hold a ledger sequence.
+      startedLedger = extractStartedLedger({
+        started_ledger: latest.payload.started_ledger as number | string | undefined,
+        tx_hash: latest.payload.tx_hash as number | string | undefined,
+      });
+    }
+  }
+
   return {
     active: resolved.active,
     tier: resolved.tier,
     expiresAt: resolved.expiresAt,
+    startedLedger,
   };
 }
 

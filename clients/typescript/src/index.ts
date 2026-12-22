@@ -9,6 +9,16 @@ export interface ScoutOffClientOptions extends Omit<ClientOptions, 'baseUrl' | '
   headers?: HeadersInit;
 }
 
+export interface SubscriptionTier {
+  tier: number;
+  pricePerDay: string;
+  active: boolean;
+}
+
+export interface SubscriptionTiersResponse {
+  tiers: SubscriptionTier[];
+}
+
 export function createScoutOffClient(options: ScoutOffClientOptions) {
   const { accessToken, headers, ...clientOptions } = options;
   const requestHeaders = new Headers(headers);

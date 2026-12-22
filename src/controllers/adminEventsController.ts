@@ -10,6 +10,20 @@ import {
 import type { ContractEventType } from '../types';
 import { ErrorCode } from '../utils/errorCodes';
 import { sendValidationError } from './adminControllerUtils';
+import { getContractAddresses } from '../config/contracts';
+
+/**
+ * Resolve the human-readable contract name (register / progress / connection /
+ * subscription / player_token) for a given contract id, or '' when unknown.
+ */
+function resolveEventSource(contractId: string | null | undefined): string {
+  if (!contractId) return '';
+  const addresses = getContractAddresses();
+  for (const [name, address] of Object.entries(addresses)) {
+    if (address && address === contractId) return name;
+  }
+  return '';
+}
 
 const isoDateString = z
   .string()
@@ -107,8 +121,20 @@ export async function getAllEvents(
     return;
   }
 
-  const { startDate, endDate, from, to, eventType, limit, offset, page, pageSize, cursor } =
-    parsed.data;
+  const {
+    startDate,
+    endDate,
+    from,
+    to,
+    eventType,
+    limit,
+    offset,
+    page,
+    pageSize,
+    cursor,
+    fromLedger,
+    toLedger,
+  } = parsed.data;
 
   // Resolve date range — ?from/?to are aliases for ?startDate/?endDate
   const resolvedStart = startDate ?? from;
@@ -118,7 +144,13 @@ export async function getAllEvents(
 
   const eventTypeFilter = eventType as ContractEventType | undefined;
 
-  const filter = { type: eventTypeFilter, startDate: startDateObj, endDate: endDateObj };
+  const filter = {
+    type: eventTypeFilter,
+    startDate: startDateObj,
+    endDate: endDateObj,
+    fromLedger,
+    toLedger,
+  };
 
   // ── Keyset cursor pagination (#1140) ─────────────────────────────────────
   // When a `cursor` query param is present, use stable (ledger, id) keyset
@@ -138,10 +170,12 @@ export async function getAllEvents(
     const { rows: pageRows, nextCursor } = getEventsPageKeyset(filter, resolvedLimit, afterCursor);
 
     const data = pageRows.map((r) => ({
-      source: '',
+      source: resolveEventSource(r.contractId),
       type: r.type,
       payload: r.payload,
-      contractAddress: '',
+      contractAddress: r.contractId ?? '',
+      ledger: r.ledger,
+      txHash: r.txHash ?? null,
       created_at: r.createdAt,
     }));
 
@@ -169,10 +203,12 @@ export async function getAllEvents(
   const totalPages = Math.ceil(total / resolvedLimit);
 
   const data = rows.map((r) => ({
-    source: '',
+    source: resolveEventSource(r.contractId),
     type: r.type,
     payload: r.payload,
-    contractAddress: '',
+    contractAddress: r.contractId ?? '',
+    ledger: r.ledger,
+    txHash: r.txHash ?? null,
     created_at: r.createdAt,
   }));
 

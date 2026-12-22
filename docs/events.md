@@ -3,8 +3,8 @@
 The backend pushes newly indexed contract events to authenticated clients over a
 long-lived **Server-Sent Events** connection at `GET /api/events/stream`. This is
 how frontends and integrations learn about `player_registered`,
-`milestone_approved`, `scout_subscribed`, and the other platform events in
-real time without polling.
+`milestone_approved`, `scout_subscribed`, `subscription_cancelled`, and the
+other platform events in real time without polling.
 
 The stream is backed by `EventBroadcaster` in `src/services/eventBroadcaster.ts`
 and the route handler in `src/routes/events.ts`.
@@ -124,15 +124,58 @@ Filterable `eventType` values (validated against this exact list):
 - `milestone_submitted`
 - `milestone_approved`
 - `scout_subscribed`
+- `subscription_cancelled`
 - `contact_unlocked`
 - `trial_offer_logged`
 - `fees_withdrawn`
+- `tier_price_updated`
+- `token_issued`
+- `token_bought`
+- `token_fee_distributed`
 
 > **Note:** the stream can also carry `player_deactivated`, `player_reactivated`,
 > `trial_offer_accepted`, and `trial_offer_rejected` frames (they pass the
 > relevance filter), but those types are **not** currently accepted as
 > `eventType` filter values — requesting one returns `400` with the list of
 > valid types in `validEventTypes`.
+
+### `subscription_cancelled`
+
+Emitted by `cancel_subscription` in `contracts/subscription/src/lib.rs` with the
+on-chain topic `("sub_cancelled", scout)` and data `(tier,)`. The indexer
+normalises it to the canonical event type `subscription_cancelled`; the legacy
+alias `sub_cancelled` is accepted by the decoder's `typeAliases` and is
+reported as `subscription_cancelled` in SSE frames, webhook deliveries and the
+event catalogue.
+
+Decoded payload:
+
+```json
+{
+  "scout": "GABCDEF...",
+  "tier": 2
+}
+```
+
+Applying the event sets the scout's latest subscription `expires_at` to the
+event's ledger close time, marks the subscription `cancelled` (recording
+`cancelled_at`), and invalidates any cached subscription status, so
+`GET /api/scouts/:wallet/subscription` immediately reports `active: false`
+instead of waiting for the original expiry.
+
+### Player token events
+
+The `player_token` contract emits three event types, which the indexer decodes
+and stores as canonical events:
+
+| Event type             | Contract event | Payload fields                                                              |
+| ---------------------- | -------------- | --------------------------------------------------------------------------- |
+| `token_issued`         | `tok_iss`      | `player_id`, `total_supply`, `issued_ledger` (optional)                     |
+| `token_bought`         | `tok_buy`      | `player_id`, `buyer`, `amount`, `total_supply` (optional)                   |
+| `token_fee_distributed`| `fee_dist`     | `player_id`, `recipient`, `amount`, `kind` (optional fee bucket)            |
+
+All three are delivered to the wallet when `payload.player_id`, `payload.buyer`,
+`payload.recipient`, or `payload.wallet` matches the authenticated wallet.
 
 ### Invalid `eventType`
 
@@ -149,9 +192,14 @@ with `400` **before** the stream opens:
     "milestone_submitted",
     "milestone_approved",
     "scout_subscribed",
+    "subscription_cancelled",
     "contact_unlocked",
     "trial_offer_logged",
-    "fees_withdrawn"
+    "fees_withdrawn",
+    "tier_price_updated",
+    "token_issued",
+    "token_bought",
+    "token_fee_distributed"
   ]
 }
 ```
@@ -173,6 +221,26 @@ event: milestone_approved
 data: {"type":"milestone_approved","payload":{"player_id":"player-001","wallet":"GABCDEF...","scout":"G123456..."}}
 
 ```
+
+### `tier_price_updated`
+
+Emitted by the subscription contract whenever the `FEE_MANAGER` role changes a
+tier's price or active flag via `set_tier_price` / `set_tier_active`. Backends
+and indexers use it to invalidate cached tier tables (see
+`GET /api/subscriptions/tiers`).
+
+```
+event: tier_price_updated
+data: {"type":"tier_price_updated","payload":{"tier":2,"price_per_day":"1500000","active":true,"caller":"GFEEMANAGER..."}}
+
+```
+
+| Field           | Type    | Description                                                              |
+| --------------- | ------- | ------------------------------------------------------------------------ |
+| `tier`          | number  | Tier identifier (u32) whose price/active flag changed                    |
+| `price_per_day` | string  | New price in stroops per day (i128 serialized as a decimal string)       |
+| `active`        | boolean | Whether the tier is currently purchasable                                |
+| `caller`        | string  | Address of the `FEE_MANAGER` that submitted the update                   |
 
 Other frames you may see:
 
@@ -215,19 +283,99 @@ query parameters**. The rules (from `isEventRelevantToWallet` in
 | ---------------------- | ----------------------------------------------------------------------------------- |
 | `milestone_approved`   | `payload.player_id`, `payload.wallet`, or `payload.scout` matches                   |
 | `scout_subscribed`     | `payload.scout` or `payload.wallet` matches                                         |
+| `subscription_cancelled` | `payload.scout` or `payload.wallet` matches (delivered to the scout's wallet only) |
 | `contact_unlocked`     | `payload.scout` or `payload.wallet` matches                                         |
 | `trial_offer_logged`   | `payload.scout` matches (scout) or `payload.player_id` matches (player)             |
 | `trial_offer_accepted` | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
 | `trial_offer_rejected` | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
 | `player_registered`    | `payload.wallet` or `payload.player_id` matches                                     |
 | `milestone_submitted`  | `payload.player_id` matches (player) or `payload.validator` matches (validator)     |
-| `fees_withdrawn`       | `payload.recipient` or `payload.wallet` matches (admin)                             |
+| `fees_withdrawn`       | `payload.admin` or `payload.wallet` matches (admin)                                 |
 | `player_deactivated`   | `payload.player_id`, `payload.wallet`, or `payload.scout_wallet` matches            |
 | `player_reactivated`   | `payload.player_id` or `payload.wallet` matches                                     |
+| `token_issued`         | `payload.player_id` or `payload.wallet` matches                                     |
+| `token_bought`         | `payload.player_id`, `payload.buyer`, or `payload.wallet` matches                   |
+| `token_fee_distributed`| `payload.player_id`, `payload.recipient`, or `payload.wallet` matches               |
 
-In practice most clients only need `milestone_approved`, `scout_subscribed`, and
-`contact_unlocked`, but all event types are handled so the stream is
-self-documenting and future-proof.
+In practice most clients only need `milestone_approved`, `scout_subscribed`,
+`subscription_cancelled`, and `contact_unlocked`, but all event types are
+handled so the stream is self-documenting and future-proof.
+
+## Webhook catalogue
+
+Webhook subscribers receive the same canonical event types as the SSE stream.
+`subscription_cancelled` is included in the webhook event enum, so subscribers
+can register for it directly; deliveries carry the decoded payload
+(`{ "scout": "...", "tier": <n> }`) and the ledger close time used to expire the
+subscription.
+
+## Replaying parked `sub_cancelled` events
+
+Before `sub_cancelled` was recognised, the indexer parked those rows as
+`unknown_type` in the unprocessed-events table, so cancellations were never
+applied and the affected subscriptions kept showing as active. After deploying
+the decoder change, replay each parked row:
+
+```text
+POST /api/admin/indexer/unprocessed/:id/retry
+Authorization: Bearer <admin JWT>
+```
+
+The retry re-runs the decoder (the `sub_cancelled` alias resolves to
+`subscription_cancelled`), applies the cancellation to the subscription
+projection, invalidates the cached status, and dispatches the event to SSE and
+webhook subscribers. A successful retry returns `200`; the row is removed from
+the unprocessed queue. Rows that fail validation (e.g. malformed XDR) remain
+parked and can be inspected via the unprocessed-events listing.
+
+### `fees_withdrawn` payload
+
+`withdraw_fees` in `contracts/subscription/src/lib.rs` publishes the
+`fees_withdrawn` event with a two-element tuple as its data: `(admin, amount)`.
+The indexer decodes that tuple into a map-shaped payload before it is stored,
+broadcast over SSE, or delivered to webhooks:
+
+```json
+{
+  "admin": "GADMIN...",
+  "amount": "1000000"
+}
+```
+
+| Field    | Type   | Description                                                                 |
+| -------- | ------ | --------------------------------------------------------------------------- |
+| `admin`  | string | Stellar address of the admin that invoked `withdraw_fees` (tuple element 0) |
+| `amount` | string | Withdrawn fee amount as a decimal string (tuple element 1, i128)            |
+
+`amount` is stringified because i128 values exceed the safe integer range of
+JSON numbers; parse it with a big-integer library (or `BigInt`) on the client.
+
+#### Reconciliation with `fee_withdrawals`
+
+When the indexer applies a `fees_withdrawn` event it reconciles it against the
+`fee_withdrawals` table (`src/db/repositories/feeWithdrawals.ts`):
+
+- If a **pending** row exists for the event's transaction hash (created by the
+  admin withdrawal endpoint), that row is marked **confirmed**.
+- If **no row exists** — i.e. the withdrawal was performed directly on-chain,
+  outside this backend — a new row is inserted and flagged **`external`**.
+
+This keeps the on-chain record and the backend withdrawal ledger in sync, and
+ensures externally initiated withdrawals are still visible to operators.
+
+#### Replaying existing events after deploy
+
+Events indexed before this decoder case existed were stored with an empty
+payload (`{}`), so their `admin` and `amount` are missing and no reconciliation
+occurred. After deploying, re-apply the existing `fees_withdrawn` events:
+
+1. Re-run the indexer over the affected ledger range (or trigger the reindex
+   job for the `fees_withdrawn` event type) so the stored payloads are
+   re-decoded.
+2. Confirm that previously pending `fee_withdrawals` rows are now `confirmed`
+   and that any on-chain-only withdrawals appear as `external` rows.
+3. Re-broadcast or re-deliver the replayed events if downstream consumers
+   (webhooks, SSE clients) need the corrected payloads.
 
 ### How filters interact with relevance
 
@@ -238,8 +386,8 @@ The two filter layers compose with **AND** semantics:
 3. `isEventMatchingFilter` — the optional `eventType` / `playerId` narrowing.
 
 A `playerId` filter matches if any payload field that carries a player identity
-(`player_id`, `wallet`, `scout`, `recipient`, `validator`) equals the value.
-With no filter at all, the client receives every event that passes the
+(`player_id`, `wallet`, `scout`, `recipient`, `validator`, `buyer`) equals the
+value. With no filter at all, the client receives every event that passes the
 relevance check (wildcard behaviour).
 
 ## Keep-alive and compression
@@ -268,8 +416,8 @@ relevance check (wildcard behaviour).
   events indexed while the client was disconnected are not replayed.
 - Therefore a reconnecting client must rebuild any state it might have missed
   from the REST API (e.g. `GET /api/players/:playerId/milestones`,
-  `GET /api/admin/events`, or the webhook archive) rather than relying on the
-  stream for backfill.
+  `GET /api/players/:playerId/tokens`, `GET /api/admin/events`, or the webhook
+  archive) rather than relying on the stream for backfill.
 
 ## Live authorization enforcement
 
@@ -310,3 +458,4 @@ for the full model.
 | Stream opens but no events arrive    | Filter too narrow, or the events simply aren't relevant to your wallet            |
 | Events missed after a reconnect      | Expected — there is no `Last-Event-ID` replay; re-fetch state from REST           |
 | Keep-alives stop and connection dies | Proxy buffering — ensure `X-Accel-Buffering: no` is honoured (set by the backend) |
+| Token balances look stale            | Token events may still be parked in `indexer_unprocessed_events`; replay them (see [docs/player-tokens.md](player-tokens.md)) |

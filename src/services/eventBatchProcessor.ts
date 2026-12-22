@@ -68,6 +68,33 @@ export interface BatchProcessorResult {
 }
 
 /**
+ * Raw Soroban RPC event shape as returned by `server.getEvents`.
+ * Used to avoid `as any` casts when mapping RPC events into the
+ * normalized indexer event shape.
+ */
+interface SorobanRpcEvent {
+  ledger: number;
+  txHash: string;
+  id: string;
+  contractId?: string;
+  topic: unknown;
+  value: unknown;
+  ledgerClosedAt?: string;
+  txIndex?: number;
+  eventIndex?: number;
+  ledgerHash?: string;
+  pagingToken?: string;
+}
+
+/**
+ * Derive the ledger_hash value for an event using the same precedence
+ * as the live indexer path: ledgerHash -> pagingToken -> txHash.
+ */
+function deriveLedgerHash(raw: SorobanRpcEvent): string {
+  return raw.ledgerHash ?? raw.pagingToken ?? raw.txHash;
+}
+
+/**
  * Process events for a ledger range using batched RPC fetches.
  *
  * This function:
@@ -106,8 +133,8 @@ export async function processEventBatches(
   const db = getDb();
   const insert = db.prepare(
     `INSERT OR IGNORE INTO events
-      (type, ledger, tx_hash, payload, created_at, tx_application_order, event_index, contract_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      (type, ledger, tx_hash, payload, created_at, tx_application_order, event_index, contract_id, ledger_hash)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   let eventsInserted = 0;
@@ -189,6 +216,7 @@ export async function processEventBatches(
           const createdAt = raw.ledgerClosedAt
             ? new Date(raw.ledgerClosedAt).getTime()
             : Date.now();
+          const ledgerHash = deriveLedgerHash(raw);
 
           const result = insert.run(
             type,
@@ -199,6 +227,7 @@ export async function processEventBatches(
             event.txApplicationOrder,
             event.eventIndex,
             event.contractId,
+            ledgerHash,
           );
           if (result.changes === 1) {
             batchInserted++;

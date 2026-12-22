@@ -185,6 +185,8 @@ declare global {
       apiKeyId?: number;
       /** Expiry timestamp (Unix seconds) of the API key used for this request, if any. */
       apiKeyExpiresAt?: number;
+      /** Sanitized route params produced by the validateParams middleware. */
+      validatedParams?: Record<string, unknown>;
     }
   }
 }
@@ -231,6 +233,7 @@ export const CONTRACT_EVENT_TYPES = [
   'milestone_approved',
   'milestone_rejected',
   'scout_subscribed',
+  'subscription_cancelled',
   'contact_unlocked',
   'connection_created',
   'trial_offer_logged',
@@ -240,9 +243,61 @@ export const CONTRACT_EVENT_TYPES = [
   'fees_withdrawn',
   'player_deactivated',
   'player_reactivated',
+  'token_issued',
+  'token_bought',
+  'token_fee_distributed',
 ] as const;
 
 export type ContractEventType = (typeof CONTRACT_EVENT_TYPES)[number];
+
+// ─── Player token events (indexed) ────────────────────────────────────────────
+
+/** Payload of a `tok_iss` / `token_issued` event emitted by player_token. */
+export interface TokenIssuedPayload {
+  playerId: string;
+  totalSupply: string;
+  issuedLedger?: number;
+  [key: string]: unknown;
+}
+
+/** Payload of a `tok_buy` / `token_bought` event emitted by player_token. */
+export interface TokenBoughtPayload {
+  playerId: string;
+  buyer: string;
+  amount: string;
+  [key: string]: unknown;
+}
+
+/** Payload of a `fee_dist` / `token_fee_distributed` event emitted by player_token. */
+export interface TokenFeeDistributedPayload {
+  playerId: string;
+  recipient?: string;
+  amount: string;
+  [key: string]: unknown;
+}
+
+/** Off-chain projection of on-chain token supply for a player. */
+export interface PlayerTokenSupply {
+  playerId: string;
+  totalSupply: string;
+  issuedLedger: number | null;
+}
+
+/** Off-chain projection of a holder's token balance for a player. */
+export interface PlayerTokenHolding {
+  playerId: string;
+  holder: string;
+  balance: string;
+}
+
+/** Off-chain projection of a fee distribution payout for a player token. */
+export interface PlayerTokenPayout {
+  playerId: string;
+  recipient: string;
+  amount: string;
+  ledger: number;
+  txHash: string;
+}
 
 export interface ContractEvent {
   type: ContractEventType;

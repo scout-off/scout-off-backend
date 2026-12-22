@@ -15,8 +15,9 @@ import { checkWalletOwnership } from '../../middleware/requireOwner';
 /**
  * Bound applied to each section of the dashboard response.
  * Full lists are available via the dedicated paginated endpoints.
+ * Configurable via SCOUT_DASHBOARD_SECTION_LIMIT (default 10).
  */
-const DASHBOARD_SECTION_LIMIT = 10;
+const getDashboardSectionLimit = (): number => config.scoutDashboardSectionLimit;
 
 /**
  * GET /api/scouts/:wallet/dashboard
@@ -46,11 +47,13 @@ export async function getScoutDashboard(
     // checked here so direct callers (unit tests) get the same protection.
     if (!checkWalletOwnership(req, res)) return;
 
+    const sectionLimit = getDashboardSectionLimit();
+
     // ── 1. Subscription status (shared resolver, same as getSubscription) ────
     const subscriptionData = await resolveScoutSubscription(wallet);
 
     // ── 2-4. Bounded sections, fetched concurrently ───────────────────────────
-    const limit = DASHBOARD_SECTION_LIMIT;
+    const limit = sectionLimit;
     const [
       contactsRows,
       contactsTotal,

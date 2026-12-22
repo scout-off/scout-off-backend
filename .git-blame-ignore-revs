@@ -1,3 +1,8 @@
 # Bulk-format commits (Prettier) — ignored by `git blame`.
 # Add the full 40-character SHA of each bulk-format commit below, one per line.
 # See https://git-scm.com/docs/git-config#Documentation/git-config.txt-blameignoreRevsFile
+#
+# TypeScript 5.4 -> current / typescript-eslint v6 -> v8 / ESLint 8 -> 9 flat config migration (#2061)
+# Add the 40-character SHA of each large lint/format-only commit from that migration below,
+# one per line, e.g.:
+# 0000000000000000000000000000000000000000  # chore: migrate to eslint flat config (formatting only)

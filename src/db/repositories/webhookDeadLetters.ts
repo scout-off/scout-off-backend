@@ -40,12 +40,14 @@ export interface InsertDeadLetterInput {
   deliveryId: string;
   failureReason: string;
   attempts: number;
+  /** Earliest time (epoch ms) the DLQ job may retry this row; omitted = immediately. */
+  notBefore?: number | null;
 }
 
 export function insertWebhookDeadLetter(input: InsertDeadLetterInput): WebhookDeadLetter {
   const sql = `INSERT INTO webhook_dead_letters
-    (subscription_id, url, event_type, payload, delivery_id, failure_reason, attempts, status)
-   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`;
+    (subscription_id, url, event_type, payload, delivery_id, failure_reason, attempts, status, not_before)
+   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`;
   return timedQuery(sql, () => {
     const info = getDb()
       .prepare(sql)
@@ -57,6 +59,7 @@ export function insertWebhookDeadLetter(input: InsertDeadLetterInput): WebhookDe
         input.deliveryId,
         input.failureReason,
         input.attempts,
+        input.notBefore != null ? new Date(input.notBefore).toISOString() : null,
       );
     return {
       id: Number(info.lastInsertRowid),

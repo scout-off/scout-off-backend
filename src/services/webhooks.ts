@@ -11,6 +11,7 @@ import {
   recordWebhookDelivery,
   incrementWebhookDeadLettersTotal,
   incrementWebhookCircuitOpenTotal,
+  incrementWebhookRetryAfterClampedTotal,
 } from '../middleware/metrics';
 import { context, propagation, trace, SpanStatusCode } from '@opentelemetry/api';
 import config from '../config';
@@ -23,7 +24,9 @@ import {
   isSuspended,
   recordDeliveryFailure,
   recordDeliverySuccess,
+  suspendSubscription,
 } from './webhookHealth';
+import { auditLog } from '../utils/auditLog';
 
 /**
  * Generate a unique, stable delivery identifier for a webhook event.
@@ -38,10 +41,71 @@ export function generateDeliveryId(): string {
 
 const tracer = trace.getTracer('scout-off-backend');
 
+/** Default set of HTTP statuses that are worth retrying (#2039). */
+export const DEFAULT_RETRYABLE_STATUSES: readonly number[] = [408, 425, 429];
+
+/** Reason recorded when a receiver answers 410 Gone and the subscription is suspended. */
+export const RECEIVER_GONE_REASON = 'receiver_gone';
+
+/**
+ * Classification of a webhook delivery outcome:
+ * - `transient`: network error, timeout, or a retryable HTTP status (408/425/429/5xx)
+ * - `permanent`: a non-retryable 4xx — retrying would fail identically
+ */
+export type WebhookFailureClass = 'transient' | 'permanent';
+
+/**
+ * Error thrown when a receiver responds with a non-retryable 4xx status.
+ * Carries the status code and response class so callers can record them and
+ * dead-letter the delivery without burning retries (#2039).
+ */
+export class WebhookPermanentFailureError extends Error {
+  readonly status: number;
+  readonly responseClass: WebhookFailureClass = 'permanent';
+
+  constructor(status: number, message?: string) {
+    super(message ?? `Webhook dispatch failed permanently with status ${status}`);
+    this.name = 'WebhookPermanentFailureError';
+    this.status = status;
+  }
+}
+
+/**
+ * Error thrown when a receiver responds with a retryable HTTP status and all
+ * attempts are exhausted. Carries the last status code for delivery history.
+ */
+export class WebhookTransientFailureError extends Error {
+  readonly status: number;
+  readonly responseClass: WebhookFailureClass = 'transient';
+
+  constructor(status: number, message?: string) {
+    super(message ?? `Webhook dispatch failed with status ${status}`);
+    this.name = 'WebhookTransientFailureError';
+    this.status = status;
+  }
+}
+
+/**
+ * Returns the set of HTTP statuses that should be retried. Configurable via
+ * `config.webhook.retryableStatuses`; defaults to 408, 425, 429 plus all 5xx.
+ */
+export function getRetryableStatuses(): ReadonlySet<number> {
+  const configured = (config.webhook as { retryableStatuses?: number[] }).retryableStatuses;
+  return new Set(configured && configured.length > 0 ? configured : DEFAULT_RETRYABLE_STATUSES);
+}
+
+/** Whether an HTTP status from a webhook receiver is retryable. */
+export function isRetryableStatus(status: number, retryable: ReadonlySet<number> = getRetryableStatuses()): boolean {
+  if (status >= 500 && status <= 599) return true;
+  return retryable.has(status);
+}
+
 type WebhookRetryOptions = {
   retries?: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
+  /** Overrides the retryable status set (defaults to getRetryableStatuses()). */
+  retryableStatuses?: readonly number[];
   /** When provided, the raw JSON body is signed with HMAC-SHA256 using this secret. */
   secret?: string;
   /**
@@ -139,17 +203,39 @@ export function signWebhookPayload(rawBody: string, secret: string, timestamp: s
   return `sha256=${computeHmac(rawBody, secret, timestamp)}`;
 }
 
-function parseRetryAfter(response: Awaited<ReturnType<typeof fetch>>): number | null {
+/**
+ * Thrown when a receiver asks us (via `Retry-After`) to wait longer than the
+ * configured in-process cap. The delivery must not sleep in memory; the caller
+ * dead-letters it with `notBefore` so the DLQ job retries it later (#2040).
+ */
+export class RetryAfterExceedsCapError extends Error {
+  readonly retryAfterMs: number;
+  readonly notBefore: number;
+
+  constructor(retryAfterMs: number, notBefore: number) {
+    super(`Retry-After of ${retryAfterMs}ms exceeds the in-process retry cap`);
+    this.name = 'RetryAfterExceedsCapError';
+    this.retryAfterMs = retryAfterMs;
+    this.notBefore = notBefore;
+  }
+}
+
+/**
+ * Parses the `Retry-After` header (delta-seconds or HTTP-date) into a delay in
+ * milliseconds. Returns `null` when the header is absent or unparseable.
+ * The raw value is not clamped here — callers decide how to bound it.
+ */
+export function parseRetryAfter(response: Awaited<ReturnType<typeof fetch>>): number | null {
   const retryAfter = response.headers.get('retry-after');
   if (retryAfter === null) return null;
 
   const value = retryAfter.trim();
   if (/^\d+$/.test(value)) {
-    return Math.min(Number(value) * 1000, 2_147_483_647);
+    return Number(value) * 1000;
   }
 
   const retryAt = Date.parse(value);
-  return Number.isNaN(retryAt) ? null : Math.min(Math.max(0, retryAt - Date.now()), 2_147_483_647);
+  return Number.isNaN(retryAt) ? null : Math.max(0, retryAt - Date.now());
 }
 
 /**
@@ -172,7 +258,11 @@ export async function postWebhookWithRetry(
     const baseDelayMs = options.baseDelayMs ?? 500;
     const maxDelayMs = options.maxDelayMs ?? 5000;
     const timeoutMs = options.timeoutMs ?? config.webhook.timeoutMs;
+    const retryableStatuses = options.retryableStatuses
+      ? new Set(options.retryableStatuses)
+      : getRetryableStatuses();
     let lastError: unknown;
+    let attemptsMade = 0;
 
     // Serialize once so the signature is computed over the exact bytes sent.
     const rawBody = JSON.stringify(payload);
@@ -188,6 +278,7 @@ export async function postWebhookWithRetry(
     }
 
     for (let attempt = 1; attempt <= retries; attempt += 1) {
+      attemptsMade = attempt;
       span.setAttribute('webhook.attempt', attempt);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -221,16 +312,28 @@ export async function postWebhookWithRetry(
 
         if (!response.ok) {
           span.setAttribute('webhook.status', response.status);
+          response.body?.resume();
+          if (!isRetryableStatus(response.status, retryableStatuses)) {
+            // Permanent 4xx: retrying would fail identically — stop immediately.
+            span.setAttribute('webhook.response_class', 'permanent');
+            throw new WebhookPermanentFailureError(response.status);
+          }
+          span.setAttribute('webhook.response_class', 'transient');
           if (response.status === 429 || response.status === 503) {
             retryAfterMs = parseRetryAfter(response);
           }
-          response.body?.resume();
-          throw new Error(`Webhook dispatch failed with status ${response.status}`);
+          throw new WebhookTransientFailureError(response.status);
         }
         span.setAttribute('webhook.status', response.status);
+        span.setAttribute('webhook.response_class', 'success');
         response.body?.resume();
         return;
       } catch (err) {
+        if (err instanceof WebhookPermanentFailureError) {
+          // Do not retry permanent failures.
+          lastError = err;
+          break;
+        }
         lastError = controller.signal.aborted
           ? new Error(`Webhook dispatch timed out after ${timeoutMs}ms`)
           : err;
@@ -238,13 +341,24 @@ export async function postWebhookWithRetry(
         clearTimeout(timer);
       }
 
-      if (attempt < retries) {
+      if (retryAfterMs !== null) {
+        // Never sleep in-process longer than the configured cap (#2040).
+        if (retryAfterMs > maxDelayMs) {
+          incrementWebhookRetryAfterClampedTotal();
+          throw new RetryAfterExceedsCapError(retryAfterMs, Date.now() + retryAfterMs);
+        }
+        if (attempt < retries) {
+          await sleep(retryAfterMs);
+          continue;
+        }
+      } else if (attempt < retries) {
         const backoffCapMs = Math.min(baseDelayMs * 2 ** (attempt - 1), maxDelayMs);
-        const delayMs = retryAfterMs ?? Math.floor(Math.random() * (backoffCapMs + 1));
+        const delayMs = Math.floor(Math.random() * (backoffCapMs + 1));
         await sleep(delayMs);
       }
     }
 
+    span.setAttribute('webhook.attempts', attemptsMade);
     throw lastError;
   } catch (err) {
     span.recordException(err as Error);
@@ -313,6 +427,8 @@ function recordDeliveryHistory(
     errorMessage?: string;
     attemptCount?: number;
     latencyMs?: number;
+    statusCode?: number | null;
+    responseClass?: WebhookFailureClass | null;
   },
 ): void {
   try {
@@ -324,6 +440,8 @@ function recordDeliveryHistory(
       status: outcome.status,
       errorMessage: outcome.errorMessage ?? null,
       latencyMs: outcome.latencyMs ?? null,
+      statusCode: outcome.statusCode ?? null,
+      responseClass: outcome.responseClass ?? null,
     });
   } catch (dbErr) {
     logger.warn(
@@ -375,15 +493,41 @@ async function deliverToSubscription(
     // Open circuit: no HTTP call was made, so dead-letter immediately without
     // burning retries or counting another failure against the endpoint (#1512).
     const circuitOpen = err instanceof CircuitBreakerOpenError;
+    // Permanent 4xx failures stop after one attempt and are flagged so the DLQ
+    // job does not keep re-queuing them (#2039).
+    const permanent = err instanceof WebhookPermanentFailureError;
+    const statusCode = permanent ? err.status : null;
+    const responseClass: WebhookFailureClass | null = permanent ? 'permanent' : 'transient';
+    const attempts = circuitOpen ? 0 : permanent ? 1 : RETRY_OPTIONS.retries;
+    // Receiver asked for a wait longer than the in-process cap: persist the
+    // requested time so the DLQ job retries later instead of sleeping (#2040).
+    const retryAfterExceeded = err instanceof RetryAfterExceedsCapError;
     const failureReason = circuitOpen
       ? CIRCUIT_OPEN_REASON
       : err instanceof Error
         ? err.message
         : String(err);
     if (circuitOpen) incrementWebhookCircuitOpenTotal();
-    else await recordDeliveryFailure(subscription);
+    else if (!retryAfterExceeded) await recordDeliveryFailure(subscription);
+    if (permanent && statusCode === 410) {
+      // 410 Gone: the receiver is telling us to stop sending — suspend the
+      // subscription via the existing health mechanism and audit it (#2039).
+      suspendSubscription(subscription.id, RECEIVER_GONE_REASON);
+      auditLog({
+        action: 'webhook.subscription.suspended',
+        actor: 'system',
+        targetType: 'webhook_subscription',
+        targetId: String(subscription.id),
+        metadata: {
+          reason: RECEIVER_GONE_REASON,
+          statusCode,
+          url: subscription.url,
+          deliveryId,
+        },
+      });
+    }
     logger.warn(
-      `[webhooks] delivery exhausted retries — subscriptionId=${subscription.id} url=${subscription.url} eventType=${eventType} reason=${failureReason} delivery_id=${deliveryId}`,
+      `[webhooks] delivery failed (${responseClass}) — subscriptionId=${subscription.id} url=${subscription.url} eventType=${eventType} reason=${failureReason} delivery_id=${deliveryId}`,
     );
     insertWebhookDeadLetter({
       subscriptionId: subscription.id,
@@ -392,15 +536,19 @@ async function deliverToSubscription(
       payload: JSON.stringify(body),
       deliveryId,
       failureReason,
-      attempts: circuitOpen ? 0 : RETRY_OPTIONS.retries,
+      attempts,
+      permanent,
+      ...(retryAfterExceeded ? { notBefore: err.notBefore } : {}),
     });
-    incrementWebhookDeadLettersTotal();
+    incrementWebhookDeadLettersTotal(permanent ? 'permanent' : 'transient');
     recordWebhookDelivery('dead_letter');
     recordDeliveryHistory(subscription, eventType, deliveryId, {
       status: 'failure',
       errorMessage: failureReason,
-      attemptCount: circuitOpen ? 0 : RETRY_OPTIONS.retries,
+      attemptCount: attempts,
       latencyMs: Date.now() - startedAt,
+      statusCode,
+      responseClass,
     });
   }
 }

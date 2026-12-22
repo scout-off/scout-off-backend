@@ -59,6 +59,8 @@ export interface ShutdownDeps {
   /** Close Redis clients and pub/sub subscribers. */
   closeRedis?: () => Promise<void>;
   /** Close the database driver. */
+  /** Close PostgreSQL read-replica pools; runs before closeDb (#2004). */
+  closeReadReplicas?: () => Promise<void>;
   closeDb?: () => Promise<void>;
   /** Flush and shut down the OpenTelemetry SDK. */
   shutdownTracing?: () => Promise<void>;
@@ -213,6 +215,7 @@ export async function runShutdown(deps: ShutdownDeps): Promise<ShutdownResult> {
     onDrainStart,
     drainSse,
     closeRedis,
+    closeReadReplicas,
     closeDb,
     shutdownTracing,
     logger,
@@ -354,6 +357,7 @@ export async function runShutdown(deps: ShutdownDeps): Promise<ShutdownResult> {
   // Step 9: cleanup always runs, with the reserved slice.
   const cleanupSteps: CleanupStep[] = [];
   if (closeRedis) cleanupSteps.push({ name: 'redis', run: closeRedis });
+  if (closeReadReplicas) cleanupSteps.push({ name: 'readReplicas', run: closeReadReplicas });
   if (closeDb) cleanupSteps.push({ name: 'database', run: closeDb });
   if (shutdownTracing) {
     cleanupSteps.push({ name: 'tracing', run: shutdownTracing });
