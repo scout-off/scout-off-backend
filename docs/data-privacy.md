@@ -117,6 +117,70 @@ Admin users cannot anonymize on behalf of a player — this is a self-service
 action only. For admin-initiated deactivation (without full PII scrub), use
 `POST /api/admin/players/:playerId/deactivate`.
 
+## Scout account erasure (#2027)
+
+Scouts (recruiters) can request full erasure of their off-chain wallet data via
+`POST /api/scouts/:wallet/erase` (self-service, requires a fresh SEP-10 token
+issued within the configured re-confirmation window) or the admin variant
+`POST /api/admin/scouts/:wallet/erase`. Both flows share one per-table data
+inventory (`src/utils/scoutDataInventory.ts`) with the data-export flow (#1497),
+so erasure and export always agree on which tables hold scout data.
+
+### Per-table decision
+
+| Table                     | Decision      | Detail                                                                                                                       |
+| ------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `scout_bookmarks`         | Delete        | All rows for the wallet                                                                                                      |
+| `bookmark_folders`        | Delete        | All rows for the wallet                                                                                                      |
+| `scout_player_notes`      | Delete        | Ciphertext rows deleted; per-scout key material rotated (crypto-shred) so any residual copy is unrecoverable                 |
+| `scout_saved_searches`    | Delete        | All rows for the wallet                                                                                                      |
+| `saved_search_notifications` | Delete     | All rows for the wallet                                                                                                      |
+| `api_keys`                | Delete        | All keys for the wallet (immediate revocation)                                                                               |
+| `webhook_subscriptions`   | Delete        | All subscriptions for the wallet                                                                                             |
+| `webhook_deliveries`      | Delete        | All deliveries for the wallet's subscriptions                                                                                |
+| `webhook_dead_letters`    | Delete        | All dead letters for the wallet's subscriptions                                                                              |
+| `wallet_token_sessions`   | Delete        | All sessions for the wallet                                                                                                  |
+| `idempotency_keys`        | Delete        | All keys scoped to the wallet                                                                                                |
+| `profile_views`           | Pseudonymize  | Viewer wallet replaced with a salted hash of the wallet id; player reference and timestamp retained for aggregate counts    |
+| `contact_unlocks`         | Pseudonymize  | Amounts and on-chain tx refs retained; wallet replaced with a salted hash                                                    |
+| `subscriptions`           | Pseudonymize  | Amounts and on-chain tx refs retained; wallet replaced with a salted hash                                                    |
+| `audit_log`               | Retain        | Hash-chained rows are never mutated; PII is redacted via the `audit_log_pii` side table (migration `030_audit_log_pii`)     |
+
+The salt used for pseudonymization is a server-side secret; hashes are not
+reversible and are not comparable across environments.
+
+### Crypto-shredding of encrypted notes
+
+Scout notes are encrypted at rest with AES-256-GCM (`src/utils/fieldCipher.ts`,
+purpose `notes`). Erasure deletes the ciphertext rows **and** rotates any
+per-scout key material, so even a stale backup of the ciphertext cannot be
+decrypted. This is the strongest available guarantee for encrypted fields.
+
+### Token revocation and SSE termination
+
+Erasure adds the wallet to `tokenBlocklist` (revoking all outstanding JWTs and
+SEP-10 tokens) and closes any open SSE sessions for the wallet before returning.
+
+### Idempotency and resumability
+
+The erasure runs as a single database transaction where possible. Long-running
+parts (e.g. key rotation, external unpins) are executed as a resumable job with
+persisted status, so a retry resumes rather than restarts. Running erasure a
+second time succeeds and reports zero changes.
+
+### Audit
+
+Each erasure writes an `audit_log` entry with the actor, timestamp and
+per-table counts only — never the erased data itself.
+
+### On-chain data cannot be erased
+
+Scout activity that touches the Soroban smart contract (transaction hashes,
+on-chain references in `contact_unlocks` and `subscriptions`) is immutable and
+**cannot** be erased. Erasure pseudonymizes the off-chain wallet reference
+while retaining the on-chain transaction reference and amount, as required for
+financial record-keeping.
+
 ## Retention and archives (#1506)
 
 Retention is opt-in (`RETENTION_ENABLED=false` by default). Once enabled, the

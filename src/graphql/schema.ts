@@ -22,7 +22,7 @@ export const typeDefs = /* GraphQL */ `
   }
 
   """
-  Sort field for the players list. Mirrors REST GET /api/players `sortBy`.
+  Sort field for the players list. Mirrors REST GET /api/players "sortBy".
   """
   enum PlayerSortBy {
     relevance
@@ -32,7 +32,7 @@ export const typeDefs = /* GraphQL */ `
   }
 
   """
-  Sort direction for the players list. Mirrors REST GET /api/players `sortOrder`.
+  Sort direction for the players list. Mirrors REST GET /api/players "sortOrder".
   """
   enum SortOrder {
     asc
@@ -60,6 +60,7 @@ export const typeDefs = /* GraphQL */ `
     playerId: String!
     milestoneType: String
     evidenceUri: String
+    evidenceHash: String
     approved: Boolean
     approvedBy: String
     submittedAt: Int
@@ -163,7 +164,7 @@ export const typeDefs = /* GraphQL */ `
     """
     Paginated player list with optional region/position/minTier filters.
     Mirrors GET /api/players, including sortBy/sortOrder and Relay-style
-    cursor pagination (first/after). `page`/`pageSize` are deprecated but
+    cursor pagination (first/after). "page"/"pageSize" are deprecated but
     still supported.
     """
     players(

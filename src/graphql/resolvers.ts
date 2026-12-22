@@ -132,6 +132,46 @@ function serializePlayer(row: PlayerRow) {
   };
 }
 
+/**
+ * Normalize the stored evidence hash for GraphQL output.
+ *
+ * The hash is stored as a 64-char lowercase hex string (SHA-256 digest) in
+ * `pending_milestones.evidence_hash` and on-chain `MilestoneData.evidence_hash`.
+ * Legacy milestones submitted before #2028 have no hash, so the field is
+ * nullable in the schema and resolves to null here.
+ */
+function serializeEvidenceHash(
+  value: string | Uint8Array | null | undefined,
+): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed.toLowerCase() : null;
+  }
+  if (value instanceof Uint8Array) {
+    if (value.length === 0) return null;
+    return Buffer.from(value).toString('hex');
+  }
+  return null;
+}
+
+/**
+ * Serialize a milestone row (indexed DB row or on-chain milestone) so the
+ * GraphQL `Milestone` type always exposes `evidenceHash` with the schema's
+ * nullability (nullable String).
+ */
+function serializeMilestone(row: Record<string, unknown>) {
+  const rawHash =
+    (row.evidenceHash as string | Uint8Array | null | undefined) ??
+    (row.evidence_hash as string | Uint8Array | null | undefined) ??
+    null;
+
+  return {
+    ...row,
+    evidenceHash: serializeEvidenceHash(rawHash),
+  };
+}
+
 // ─── Query resolvers ───────────────────────────────────────────────────────────
 
 const Query = {
@@ -204,7 +244,8 @@ const Query = {
       });
     }
     assertPlayerMilestonesAccess(ctx, player);
-    return ctx.loaders.milestones.load(args.playerId);
+    const rows = await ctx.loaders.milestones.load(args.playerId);
+    return rows.map((row) => serializeMilestone(row as unknown as Record<string, unknown>));
   },
 
   /**
@@ -286,7 +327,8 @@ const Player = {
     if (!canAccessPlayer(parent, { account: ctx.account, role: ctx.role })) {
       return [];
     }
-    return ctx.loaders.milestones.load(parent.player_id);
+    const rows = await ctx.loaders.milestones.load(parent.player_id);
+    return rows.map((row) => serializeMilestone(row as unknown as Record<string, unknown>));
   },
 };
 

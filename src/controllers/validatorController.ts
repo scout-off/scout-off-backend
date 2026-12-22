@@ -1,4 +1,5 @@
 import path from 'path';
+import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
@@ -55,8 +56,160 @@ function isAllowedContentType(contentType: string): boolean {
 }
 
 /**
+ * Dedicated error code returned when the evidence content no longer matches the
+ * hash that was recorded at submission time (#2028).
+ */
+export const EVIDENCE_HASH_MISMATCH_CODE = 'EVIDENCE_HASH_MISMATCH';
+
+/** Error thrown when re-fetched evidence does not match the stored digest. */
+export class EvidenceHashMismatchError extends Error {
+  readonly code = EVIDENCE_HASH_MISMATCH_CODE;
+  readonly status = 409;
+  constructor(message = 'Evidence content no longer matches the recorded hash') {
+    super(message);
+    this.name = 'EvidenceHashMismatchError';
+  }
+}
+
+/** Compute the SHA-256 digest of a buffer. */
+export function sha256Hex(buffer: Buffer): string {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+/**
+ * Decode a base32 (lowercase, no padding) string as used by CIDv1 multihashes.
+ */
+function base32Decode(input: string): Buffer {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  const cleaned = input.toLowerCase().replace(/=+$/, '');
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const ch of cleaned) {
+    const idx = alphabet.indexOf(ch);
+    if (idx === -1) throw new Error(`Invalid base32 character: ${ch}`);
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >>> bits) & 0xff);
+    }
+  }
+  return Buffer.from(out);
+}
+
+/**
+ * Extract the raw multihash bytes from an IPFS CID (v0 base58btc or v1 base32).
+ * Returns null when the CID cannot be parsed.
+ */
+export function decodeCidMultihash(cid: string): Buffer | null {
+  // Strip any path/query from the CID.
+  const bare = cid.split(/[/?#]/)[0];
+  if (!bare) return null;
+
+  // CIDv0: base58btc-encoded multihash starting with "Qm".
+  if (bare.startsWith('Qm')) {
+    try {
+      // Base58 decode.
+      const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+      let num = BigInt(0);
+      for (const ch of bare) {
+        const idx = alphabet.indexOf(ch);
+        if (idx === -1) return null;
+        num = num * BigInt(58) + BigInt(idx);
+      }
+      const bytes: number[] = [];
+      while (num > 0) {
+        bytes.unshift(Number(num & BigInt(0xff)));
+        num >>= BigInt(8);
+      }
+      // Leading '1's map to zero bytes.
+      for (const ch of bare) {
+        if (ch === '1') bytes.unshift(0);
+        else break;
+      }
+      return Buffer.from(bytes);
+    } catch {
+      return null;
+    }
+  }
+
+  // CIDv1: multibase prefix. Support base32 ('b') and base58btc ('z').
+  const multibase = bare[0];
+  const body = bare.slice(1);
+  let decoded: Buffer;
+  try {
+    if (multibase === 'b') {
+      decoded = base32Decode(body);
+    } else if (multibase === 'z') {
+      const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+      let num = BigInt(0);
+      for (const ch of body) {
+        const idx = alphabet.indexOf(ch);
+        if (idx === -1) return null;
+        num = num * BigInt(58) + BigInt(idx);
+      }
+      const bytes: number[] = [];
+      while (num > 0) {
+        bytes.unshift(Number(num & BigInt(0xff)));
+        num >>= BigInt(8);
+      }
+      for (const ch of body) {
+        if (ch === '1') bytes.unshift(0);
+        else break;
+      }
+      decoded = Buffer.from(bytes);
+    } else {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  // CIDv1 layout: <version varint><codec varint><multihash...>
+  // Skip version (1 byte for v1) and codec varint.
+  let offset = 0;
+  const readVarint = (): number | null => {
+    let result = 0;
+    let shift = 0;
+    while (offset < decoded.length) {
+      const byte = decoded[offset++];
+      result |= (byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) return result;
+      shift += 7;
+      if (shift > 35) return null;
+    }
+    return null;
+  };
+  const version = readVarint();
+  if (version === null) return null;
+  const codec = readVarint();
+  if (codec === null) return null;
+  return decoded.subarray(offset);
+}
+
+/**
+ * Verify that the multihash embedded in an IPFS CID matches the SHA-256 digest
+ * of the content bytes. Returns true when they match, false otherwise.
+ * Only sha2-256 (multihash code 0x12) is supported.
+ */
+export function verifyCidMatchesContent(cid: string, content: Buffer): boolean {
+  const multihash = decodeCidMultihash(cid);
+  if (!multihash || multihash.length < 2) return false;
+  const hashCode = multihash[0];
+  const digestLength = multihash[1];
+  // sha2-256 multihash code is 0x12, digest length 32.
+  if (hashCode !== 0x12 || digestLength !== 32) return false;
+  const expected = multihash.subarray(2, 2 + digestLength);
+  if (expected.length !== 32) return false;
+  const actual = crypto.createHash('sha256').update(content).digest();
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+/**
  * Download an HTTPS URL, validate its content and size, then pin the
- * file buffer to IPFS via Pinata.  Returns the resulting CID.
+ * file buffer to IPFS via Pinata.  Returns the resulting CID and the SHA-256
+ * digest of the downloaded bytes.
  *
  * Throws structured errors that the route handler converts to HTTP responses:
  *   - { status: 422, message } — unsupported content type
@@ -67,7 +220,10 @@ function isAllowedContentType(contentType: string): boolean {
  *
  * The download goes through the SSRF-safe fetcher in utils/safeFetch.ts.
  */
-export async function downloadAndPinEvidence(url: string, budgetKey = 'unknown'): Promise<string> {
+export async function downloadAndPinEvidence(
+  url: string,
+  budgetKey = 'unknown',
+): Promise<{ cid: string; evidenceHash: string }> {
   // In local development/test, preserve offline evidence submission without
   // pretending an empty file was pinned. Deployments must never persist a
   // synthetic evidence CID.
@@ -75,7 +231,10 @@ export async function downloadAndPinEvidence(url: string, budgetKey = 'unknown')
     if (config.nodeEnv === 'development' || config.nodeEnv === 'test') {
       const stubFilename = path.basename(new URL(url).pathname) || 'evidence';
       logger.warn('[validator] Pinata not configured — returning local evidence stub CID');
-      return pinJson({ evidenceUri: url, filename: stubFilename });
+      const stubPayload = { evidenceUri: url, filename: stubFilename };
+      const cid = await pinJson(stubPayload);
+      const evidenceHash = sha256Hex(Buffer.from(JSON.stringify(stubPayload)));
+      return { cid, evidenceHash };
     }
     throw new Error(
       'IPFS service unavailable: PINATA_API_KEY and PINATA_SECRET must be set in staging and production',
@@ -137,7 +296,102 @@ export async function downloadAndPinEvidence(url: string, budgetKey = 'unknown')
   }
 
   const filename = path.basename(new URL(fetched.finalUrl).pathname) || 'evidence';
-  return pinFile(buffer, filename, sniffed);
+  const cid = await pinFile(buffer, filename, sniffed);
+  const evidenceHash = sha256Hex(buffer);
+  return { cid, evidenceHash };
+}
+
+/**
+ * Fetch the bytes referenced by an IPFS URI through a gateway and verify that
+ * the CID's multihash matches the content. Returns the SHA-256 digest of the
+ * content on success, or throws EvidenceHashMismatchError when the CID does not
+ * match the fetched bytes.
+ */
+export async function fetchAndVerifyIpfsEvidence(
+  evidenceUri: string,
+  budgetKey = 'unknown',
+): Promise<{ evidenceHash: string; content: Buffer }> {
+  const cid = evidenceUri.startsWith('ipfs://')
+    ? evidenceUri.slice('ipfs://'.length)
+    : evidenceUri;
+  const gatewayBase = config.ipfsGatewayUrl || 'https://ipfs.io/ipfs/';
+  const url = `${gatewayBase.replace(/\/+$/, '')}/${cid}`;
+
+  if (!hasEvidenceBudget(budgetKey)) {
+    recordEvidenceRejection('budget_exceeded');
+    const err = new Error(
+      'Evidence download budget exceeded for this validator; try again later',
+    ) as Error & { status: number };
+    err.status = 429;
+    throw err;
+  }
+
+  let fetched: SafeFetchResult;
+  try {
+    fetched = await safeFetch(url, {
+      maxBytes: config.evidenceMaxBytes,
+      timeoutMs: 30000,
+      maxRedirects: 3,
+    });
+  } catch (fetchErr) {
+    if (fetchErr instanceof SafeFetchError) {
+      recordEvidenceRejection(fetchErr.reason);
+      const err = new Error(fetchErr.message) as Error & { status: number };
+      err.status = fetchErr.status;
+      throw err;
+    }
+    throw fetchErr;
+  }
+  consumeEvidenceBudget(budgetKey, fetched.buffer.length);
+
+  if (!verifyCidMatchesContent(cid, fetched.buffer)) {
+    throw new EvidenceHashMismatchError(
+      'IPFS CID multihash does not match the fetched evidence content',
+    );
+  }
+  return { evidenceHash: sha256Hex(fetched.buffer), content: fetched.buffer };
+}
+
+/**
+ * Re-fetch the evidence referenced by a stored milestone and recompute its
+ * SHA-256 digest. Used on the approval path to detect mutable evidence.
+ */
+export async function recomputeEvidenceHash(
+  evidenceUri: string,
+  budgetKey = 'unknown',
+): Promise<string> {
+  if (evidenceUri.startsWith('https://')) {
+    if (!hasEvidenceBudget(budgetKey)) {
+      recordEvidenceRejection('budget_exceeded');
+      const err = new Error(
+        'Evidence download budget exceeded for this validator; try again later',
+      ) as Error & { status: number };
+      err.status = 429;
+      throw err;
+    }
+    let fetched: SafeFetchResult;
+    try {
+      fetched = await safeFetch(evidenceUri, {
+        maxBytes: config.evidenceMaxBytes,
+        timeoutMs: 30000,
+        maxRedirects: 3,
+      });
+    } catch (fetchErr) {
+      if (fetchErr instanceof SafeFetchError) {
+        recordEvidenceRejection(fetchErr.reason);
+        const err = new Error(fetchErr.message) as Error & { status: number };
+        err.status = fetchErr.status;
+        throw err;
+      }
+      throw fetchErr;
+    }
+    consumeEvidenceBudget(budgetKey, fetched.buffer.length);
+    return sha256Hex(fetched.buffer);
+  }
+
+  // IPFS URI: fetch through gateway and verify the CID multihash.
+  const { evidenceHash } = await fetchAndVerifyIpfsEvidence(evidenceUri, budgetKey);
+  return evidenceHash;
 }
 
 /**
@@ -213,11 +467,14 @@ export async function submitMilestoneEvidence(
     const { playerId, milestoneType, evidenceUri } = milestoneSchema.parse(req.body);
 
     let evidenceCid: string;
+    let evidenceHash: string;
 
     if (evidenceUri.startsWith('https://')) {
       // Download the remote file, validate its content type and size, then pin to IPFS.
       try {
-        evidenceCid = await downloadAndPinEvidence(evidenceUri, req.account ?? 'unknown');
+        const result = await downloadAndPinEvidence(evidenceUri, req.account ?? 'unknown');
+        evidenceCid = result.cid;
+        evidenceHash = result.evidenceHash;
       } catch (downloadErr) {
         const err = downloadErr as Error & { status?: number };
         if (err.status === 422) {
@@ -236,25 +493,28 @@ export async function submitMilestoneEvidence(
       const cid = evidenceUri.startsWith('ipfs://')
         ? evidenceUri.slice('ipfs://'.length)
         : evidenceUri;
-      evidenceCid = await pinJson({ playerId, milestoneType, evidenceUri: cid });
+      const envelope = { playerId, milestoneType, evidenceUri: cid };
+      evidenceCid = await pinJson(envelope);
+      evidenceHash = sha256Hex(Buffer.from(JSON.stringify(envelope)));
     }
+
     // Invalidate milestone + player cache so updated progress tier is reflected
     await invalidateMilestoneCache(playerId);
 
     const validatorWallet = req.account ?? 'unknown';
     const correlationId = getCorrelationId(req);
     logger.info(
-      `[validator] action=submit_milestone validator=${validatorWallet} playerId=${playerId} milestoneType=${milestoneType} evidenceCid=${evidenceCid} correlationId=${correlationId}`,
+      `[validator] action=submit_milestone validator=${validatorWallet} playerId=${playerId} milestoneType=${milestoneType} evidenceCid=${evidenceCid} evidenceHash=${evidenceHash} correlationId=${correlationId}`,
     );
 
     await recordAudit(
       validatorWallet,
       'milestone_submitted',
-      { playerId, milestoneType, evidenceCid },
+      { playerId, milestoneType, evidenceCid, evidenceHash },
       `correlationId=${correlationId}`,
     );
 
-    res.status(201).json({ success: true, data: { evidenceCid } });
+    res.status(201).json({ success: true, data: { evidenceCid, evidenceHash } });
   } catch (err) {
     next(err);
   }
@@ -286,6 +546,7 @@ export async function getPendingMilestones(
     playerId: m.player_id,
     milestoneType: m.milestone_type,
     evidenceUri: m.evidence_uri,
+    evidenceHash: (m as { evidence_hash?: string | null }).evidence_hash ?? null,
     submittedAt: m.submitted_at,
   }));
 
@@ -336,6 +597,7 @@ type BulkApproveResult = {
   milestoneId: string;
   status: 'approved' | 'invalid' | 'unauthorized' | 'already_processed' | 'error';
   error?: string;
+  code?: string;
   warning?: string;
 };
 
@@ -363,9 +625,11 @@ export async function approveBulkMilestones(
       milestone_id: string;
       player_id: string;
       validator_wallet: string;
+      evidence_uri: string;
+      evidence_hash: string | null;
     }>(
       // sql-injection-ok: generated `?` placeholders only; IDs are bound values.
-      `SELECT milestone_id, player_id, validator_wallet FROM pending_milestones WHERE milestone_id IN (${placeholders})`,
+      `SELECT milestone_id, player_id, validator_wallet, evidence_uri, evidence_hash FROM pending_milestones WHERE milestone_id IN (${placeholders})`,
       uniqueIds,
     );
     const pendingById = new Map(rows.map((row) => [row.milestone_id, row]));
@@ -384,6 +648,44 @@ export async function approveBulkMilestones(
           error: 'Not assigned to this validator',
         });
         continue;
+      }
+
+      // Re-fetch and re-hash the evidence before approving (#2028). Refuse
+      // approval when the content no longer matches the recorded digest.
+      if (row.evidence_hash) {
+        try {
+          const currentHash = await recomputeEvidenceHash(row.evidence_uri, validatorWallet);
+          if (currentHash !== row.evidence_hash) {
+            results.push({
+              milestoneId,
+              status: 'error',
+              code: EVIDENCE_HASH_MISMATCH_CODE,
+              error: 'Evidence content no longer matches the recorded hash',
+            });
+            continue;
+          }
+        } catch (verifyErr) {
+          if (verifyErr instanceof EvidenceHashMismatchError) {
+            results.push({
+              milestoneId,
+              status: 'error',
+              code: EVIDENCE_HASH_MISMATCH_CODE,
+              error: verifyErr.message,
+            });
+            continue;
+          }
+          const err = verifyErr as Error & { status?: number };
+          logger.error(
+            `[validator] evidence verification failed for ${milestoneId}: ${err.message}`,
+          );
+          results.push({
+            milestoneId,
+            status: 'error',
+            code: 'EVIDENCE_VERIFICATION_FAILED',
+            error: 'Evidence could not be re-verified before approval',
+          });
+          continue;
+        }
       }
 
       try {
@@ -422,7 +724,12 @@ export async function approveBulkMilestones(
           await recordAudit(
             validatorWallet,
             'milestone_approved',
-            { milestoneId, playerId: row.player_id, bulk: true },
+            {
+              milestoneId,
+              playerId: row.player_id,
+              evidenceHash: row.evidence_hash ?? null,
+              bulk: true,
+            },
             `correlationId=${correlationId}`,
           );
         } catch (err) {
@@ -525,6 +832,9 @@ export async function getValidatorDashboardStats(
           type: e.type as string,
           playerId: (e.payload.player_id ?? e.payload.playerId ?? null) as string | null,
           milestoneId: (e.payload.milestone_id ?? e.payload.milestoneId ?? null) as string | null,
+          evidenceHash: (e.payload.evidence_hash ?? e.payload.evidenceHash ?? null) as
+            | string
+            | null,
           createdAt: e.created_at != null ? toIso(e.created_at) : null,
         })),
       )
