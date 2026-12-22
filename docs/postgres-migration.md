@@ -344,7 +344,91 @@ replicas: 3
   deployment sizes; an external pooler helps once you're running many
   replicas against a database with a limited `max_connections`.
 
+## Local read-replica testing
+
+The default `docker-compose.yml` profile is unchanged: `docker compose up` still
+starts the single `postgres` service and the SQLite-backed backend. To exercise
+read-replica support (`src/db/read-replica.ts`, `DATABASE_READ_URLS`,
+`DATABASE_REPLICA_MAX_LAG_SECONDS`) locally, opt in to the `replica` profile:
+
+```bash
+docker compose --profile replica up -d
+```
+
+This starts three additional services:
+
+| Service            | Purpose                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------- |
+| `postgres-primary` | Primary PostgreSQL node configured with `wal_level=replica`, a replication user and a `pg_hba.conf` entry |
+| `postgres-replica` | Standby initialised with `pg_basebackup` and `primary_conninfo`, streaming WAL from the primary          |
+| `backend-replica`  | Backend wired to both nodes for replica testing                                                           |
+
+`backend-replica` sets:
+
+```yaml
+environment:
+  DB_DRIVER: postgres
+  DATABASE_URL: postgresql://scout_user:password@postgres-primary:5432/scout_off
+  DATABASE_READ_URLS: postgresql://scout_user:password@postgres-replica:5432/scout_off
+  DATABASE_REPLICA_MAX_LAG_SECONDS: '5'
+```
+
+Both PostgreSQL services define health checks (`pg_isready`), and
+`backend-replica` uses `depends_on` with `condition: service_healthy` for both
+`postgres-primary` and `postgres-replica`, so the backend only starts once the
+primary is accepting connections and the standby has finished its base backup
+and is ready to serve reads.
+
+### Verify replication
+
+```bash
+# On the primary: the standby should appear as streaming
+docker compose exec postgres-primary \
+  psql -U scout_user -d scout_off -c "SELECT client_addr, state, sent_lsn, replay_lsn FROM pg_stat_replication;"
+
+# On the replica: confirm it is in recovery and how far behind it is
+docker compose exec postgres-replica \
+  psql -U scout_user -d scout_off -c "SELECT pg_is_in_recovery(), pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn();"
+```
+
+### Simulate lag
+
+`scripts/replica-lag.sh` pauses and resumes WAL replay on the standby so you can
+observe lag detection and failover to the primary:
+
+```bash
+# Pause WAL replay (replica falls behind the primary)
+./scripts/replica-lag.sh pause
+
+# Resume WAL replay (replica catches up)
+./scripts/replica-lag.sh resume
+```
+
+While replay is paused, writes committed on the primary are not visible on the
+replica. Once the replica's lag exceeds `DATABASE_REPLICA_MAX_LAG_SECONDS`, the
+backend marks the replica unhealthy and routes reads to the primary instead.
+
+### Confirm failover to the primary
+
+Query the backend health endpoint and inspect the replica status:
+
+```bash
+curl -s http://localhost:3001/health | jq .
+```
+
+With replay paused and lag above the threshold, the replica should be reported
+as unhealthy (or excluded from the read pool) and reads should be served by
+`postgres-primary`. Resume replay with `./scripts/replica-lag.sh resume` and the
+replica becomes healthy again after it catches up.
+
+Tear the profile down with:
+
+```bash
+docker compose --profile replica down -v
+```
+
 ## Rollback Procedure
+=======
 
 If issues arise, rollback to SQLite:
 
@@ -558,7 +642,11 @@ pg_dump -h postgres-host -U scout_user scout_off | gzip > backup-$(date +%Y%m%d)
 
 **Q: What about read replicas?**
 
-A: PostgreSQL streaming replication is outside the scope of this guide. Refer to PostgreSQL documentation for setting up standby replicas.
+A: The backend supports streaming read replicas via `DATABASE_READ_URLS` and
+`DATABASE_REPLICA_MAX_LAG_SECONDS`. For local testing, use the opt-in `replica`
+compose profile described in
+[Local read-replica testing](#local-read-replica-testing). For production,
+refer to the PostgreSQL documentation for setting up standby replicas.
 
 **Q: How do I monitor PostgreSQL?**
 

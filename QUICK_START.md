@@ -168,6 +168,60 @@ The check compares each built `.wasm` against `contracts/wasm-size-budgets.json`
   ```
 - If `cargo` is not found after install, add `$HOME/.cargo/bin` to `PATH` (or `source "$HOME/.cargo/env"` in your shell profile).
 
+## Local Postgres Read Replica Testing
+
+The backend supports read replicas (`src/db/read-replica.ts`, `DATABASE_READ_URLS`, `DATABASE_REPLICA_MAX_LAG_SECONDS`). To exercise lag detection, failover to primary and read-your-writes behaviour locally, use the opt-in `replica` compose profile. The default compose profile is unchanged — nothing starts unless you pass `--profile replica`.
+
+### Start the stack
+
+```bash
+docker compose --profile replica up -d
+```
+
+This brings up:
+
+- `postgres-primary` — Postgres primary configured with `wal_level=replica`, a replication user and a matching `pg_hba.conf` entry.
+- `postgres-replica` — a physical streaming replica initialised with `pg_basebackup` and `primary_conninfo`.
+- `backend-replica` — the backend wired to both nodes via `DB_DRIVER=postgres`, `DATABASE_URL` pointing at the primary and `DATABASE_READ_URLS` pointing at the replica.
+
+Both Postgres services define health checks, so the backend waits for the primary and the replica to be healthy before starting.
+
+### Verify replication
+
+```bash
+docker compose --profile replica exec postgres-replica psql -U scout_user -d scout_off -c "SELECT pg_is_in_recovery();"
+```
+
+`t` means the replica is in recovery (i.e. streaming from the primary) and `f` means it is acting as a primary.
+
+### Simulate replication lag
+
+```bash
+# Pause WAL replay on the replica
+scripts/replica-lag.sh pause
+
+# Resume WAL replay
+scripts/replica-lag.sh resume
+```
+
+While replay is paused, writes on the primary are not applied to the replica, so the measured replica lag grows.
+
+### Confirm the replica is marked unhealthy
+
+Once the lag exceeds `DATABASE_REPLICA_MAX_LAG_SECONDS`, the backend marks the replica unhealthy and routes reads to the primary. Check the health endpoint:
+
+```bash
+curl -s http://localhost:3000/health | jq
+```
+
+Run `scripts/replica-lag.sh resume` and the replica should become healthy again on the next health check.
+
+### Tear down
+
+```bash
+docker compose --profile replica down -v
+```
+
 ## If You Get Stuck
 
 1. **Check example files** — They show the pattern
