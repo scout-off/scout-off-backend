@@ -302,12 +302,28 @@ export async function setApiKeyLookupHash(id: number, lookupHash: string): Promi
 }
 
 /**
+ * Minimum age (seconds) of the stored `last_used_at` before a new write is
+ * issued. `last_used_at` only exists to answer "is this key actually being
+ * used?" for admins, so a few minutes of staleness is fine and avoids a
+ * synchronous DB write on every single API-key-authenticated request (#675).
+ */
+export const API_KEY_LAST_USED_DEBOUNCE_SECONDS = 300;
+
+/**
  * Update the last_used_at timestamp for an API key.
+ *
+ * Debounced: the write is skipped when the stored timestamp is already within
+ * API_KEY_LAST_USED_DEBOUNCE_SECONDS of now, so repeated requests from the
+ * same key in a short window cost at most one write.
  */
 export async function touchApiKeyLastUsed(id: number): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
-  const sql = `UPDATE api_keys SET last_used_at = ? WHERE id = ?`;
-  await timedQueryAsync(sql, () => getDriver().run(sql, [now, id]));
+  const cutoff = now - API_KEY_LAST_USED_DEBOUNCE_SECONDS;
+  const sql = `
+    UPDATE api_keys SET last_used_at = ?
+    WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)
+  `;
+  await timedQueryAsync(sql, () => getDriver().run(sql, [now, id, cutoff]));
 }
 
 /**
