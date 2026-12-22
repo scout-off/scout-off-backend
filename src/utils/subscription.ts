@@ -6,6 +6,38 @@ export interface ActiveSubscription {
   active: boolean;
   tier: SubscriptionTier | null;
   expiresAt: number | null;
+  /**
+   * Ledger sequence at which the subscription was started (formerly exposed
+   * as `tx_hash`, which was a misnomer — Soroban contracts cannot observe
+   * their own transaction hash). `null` when no subscription is active or
+   * when the record predates the migration and has no ledger info.
+   */
+  startedLedger: number | null;
+}
+
+/**
+ * Raw on-chain `SubscriptionRecord` shape as returned by the contract
+ * bindings. The legacy layout exposed `tx_hash` (actually a ledger sequence);
+ * the migrated layout exposes `started_ledger`.
+ */
+export interface RawSubscriptionRecord {
+  tier?: string;
+  expires_at?: number | string;
+  started_ledger?: number | string;
+  /** @deprecated Legacy field name; holds a ledger sequence, not a tx hash. */
+  tx_hash?: number | string;
+}
+
+/**
+ * Normalises a raw subscription record from either the legacy (`tx_hash`) or
+ * migrated (`started_ledger`) layout into a ledger sequence number.
+ */
+export function extractStartedLedger(record: RawSubscriptionRecord | null | undefined): number | null {
+  if (!record) return null;
+  const raw = record.started_ledger ?? record.tx_hash;
+  if (raw == null) return null;
+  const ledger = Number(raw);
+  return Number.isFinite(ledger) ? ledger : null;
 }
 
 /**
@@ -30,6 +62,7 @@ export async function getActiveSubscription(scoutWallet: string): Promise<Active
       // present so callers always receive a consistent type.
       tier: 'basic',
       expiresAt: onChain.expiresAt != null ? Number(onChain.expiresAt) : null,
+      startedLedger: extractStartedLedger(onChain as RawSubscriptionRecord),
     };
   }
 
@@ -39,15 +72,21 @@ export async function getActiveSubscription(scoutWallet: string): Promise<Active
   });
   const latest = subs.at(-1);
   if (!latest) {
-    return { active: false, tier: null, expiresAt: null };
+    return { active: false, tier: null, expiresAt: null, startedLedger: null };
   }
 
   const expiresAt = latest.payload.subscription_expiry as number;
   const now = Math.floor(Date.now() / 1000);
   const active = expiresAt > now;
   const tier = ((latest.payload.tier as string | undefined) ?? 'basic') as SubscriptionTier;
+  // Event payloads may carry either the legacy `tx_hash` or the migrated
+  // `started_ledger`; both hold a ledger sequence.
+  const startedLedger = extractStartedLedger({
+    started_ledger: latest.payload.started_ledger as number | string | undefined,
+    tx_hash: latest.payload.tx_hash as number | string | undefined,
+  });
 
-  return { active, tier: active ? tier : null, expiresAt };
+  return { active, tier: active ? tier : null, expiresAt, startedLedger };
 }
 
 /** Default grace period in hours after subscription expiry before access is revoked. */

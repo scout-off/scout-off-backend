@@ -111,6 +111,45 @@ runbook](../docs/admin-multisig.md#contract-roles) for API details, role hierarc
 multisig requirements and the one-time `initialize_roles` bootstrap required by
 upgraded instances. Shared and per-contract invariant tests cover membership,
 unauthorized operations, role isolation and last-admin protection.
+
+---
+
+## Storage & Migration Notes
+
+### Subscription record: `tx_hash` → `started_ledger`
+
+Soroban contracts cannot observe their own transaction hash. The original
+`SubscriptionRecord` field named `tx_hash` was therefore mislabelled: `subscribe()`
+populated it with `env.ledger().sequence() as u64`, i.e. a ledger sequence, and
+`cancel_subscription` copied that value forward. Readers (tests, backend bindings,
+future views) could easily misinterpret it as a real transaction hash.
+
+**Decision (lazy migration under a new key).** The stored layout is *not* mutated
+in place, because Soroban `contracttype` structs are encoded by field name and
+renaming a field would break decoding of already-persisted entries. Instead:
+
+- A new type `SubscriptionRecordV2 { tier, expires_at, started_ledger: u32 }` is
+  introduced and stored under a new storage key. `started_ledger` is a `u32`
+  ledger sequence, matching the value that was previously written to `tx_hash`.
+- Reads check the V2 key first and fall back to the legacy `SubscriptionRecord`
+  key. When a legacy record is found, it is transparently converted
+  (`started_ledger = tx_hash as u32`) and re-written under the V2 key, so the
+  migration happens lazily on first read/write of each record.
+- Writes (`subscribe`, renewals, `cancel_subscription`) always persist the V2
+  layout. Legacy entries are never deleted eagerly; they are superseded by the
+  V2 entry once migrated.
+
+**Compatibility guarantees.**
+
+- Records written before the upgrade remain readable, renewable and cancellable
+  after the upgrade; a migration test covers a legacy-layout record being read
+  and renewed.
+- No field named `tx_hash` holds a ledger sequence any more; the public type
+  exposes `started_ledger: u32` instead.
+- Backend code and generated bindings that referenced `tx_hash` must be updated
+  to `started_ledger` (and to the `u32` type). Interface/compat CI checks are
+  updated accordingly.
+
 ---
 
 ## WASM Size Budgets & CI Enforcement
