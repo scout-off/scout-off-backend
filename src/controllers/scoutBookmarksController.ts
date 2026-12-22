@@ -37,6 +37,17 @@ export const addBookmarkSchema = z
   })
   .strict();
 
+// ?folderId= accepts a positive integer string, or 'none'/'root' for unfiled bookmarks.
+export const listBookmarksQuerySchema = z.object({
+  folderId: z
+    .union([
+      z.literal('none'),
+      z.literal('root'),
+      z.string().regex(/^[1-9]\d*$/, 'folderId must be a positive integer, "none" or "root"'),
+    ])
+    .optional(),
+});
+
 export const createBookmarkFolderSchema = z
   .object({
     name: z
@@ -169,7 +180,31 @@ export async function listBookmarks(
   res: Response,
   _next: NextFunction,
 ): Promise<void> {
-  const folderId = req.query.folderId ? parseInt(req.query.folderId as string, 10) : undefined;
+  const parsedQuery = listBookmarksQuerySchema.safeParse({ folderId: req.query.folderId });
+  if (!parsedQuery.success) {
+    res.status(400).json({
+      success: false,
+      error: 'Invalid folderId',
+      code: 'VALIDATION_ERROR',
+      details: parsedQuery.error.issues,
+    });
+    return;
+  }
+
+  const rawFolderId = parsedQuery.data.folderId;
+  let folderId: number | null | undefined;
+  if (rawFolderId === undefined) {
+    folderId = undefined;
+  } else if (rawFolderId === 'none' || rawFolderId === 'root') {
+    folderId = null;
+  } else {
+    folderId = Number(rawFolderId);
+    const folder = await getBookmarkFolderById(folderId, req.params.wallet as string);
+    if (!folder) {
+      res.status(404).json({ success: false, error: 'Folder not found' });
+      return;
+    }
+  }
 
   const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
   const pageSize = clampPageSize(req.query.pageSize ?? DEFAULT_PAGE_SIZE);

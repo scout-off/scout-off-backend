@@ -263,7 +263,20 @@ export async function getBookmarkedPlayersWithDetails(
   let sql: string;
   let params: (string | number | null)[];
 
-  if (folderId !== undefined) {
+  if (folderId === null) {
+    sql = `
+      SELECT
+        p.*,
+        b.created_at AS bookmarked_at,
+        b.folder_id  AS bookmark_folder_id,
+        b.note       AS bookmark_note
+      FROM scout_bookmarks b
+      INNER JOIN players p ON p.player_id = b.player_id
+      WHERE b.scout_wallet = ? AND b.folder_id IS NULL
+      ORDER BY b.created_at DESC
+    `;
+    params = [scoutWallet];
+  } else if (folderId !== undefined) {
     sql = `
       SELECT
         p.*,
@@ -310,7 +323,15 @@ export async function countBookmarkedPlayers(
   let sql: string;
   let params: (string | number | null)[];
 
-  if (folderId !== undefined) {
+  if (folderId === null) {
+    sql = `
+      SELECT COUNT(*) AS cnt
+      FROM scout_bookmarks b
+      INNER JOIN players p ON p.player_id = b.player_id
+      WHERE b.scout_wallet = ? AND b.folder_id IS NULL
+    `;
+    params = [scoutWallet];
+  } else if (folderId !== undefined) {
     sql = `
       SELECT COUNT(*) AS cnt
       FROM scout_bookmarks b
