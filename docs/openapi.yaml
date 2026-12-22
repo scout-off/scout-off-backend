@@ -1,0 +1,55 @@
+openapi: 3.0.3
+info:
+  title: Admin API
+  version: 1.0.0
+paths:
+  /api/admin/events:
+    get:
+      summary: List admin events
+      description: >
+        Returns event rows from the `events` table. The raw `created_at` field is
+        returned in milliseconds since the Unix epoch (matching the storage unit
+        documented in `docs/data-model.md`). Consumers should prefer
+        `created_at_iso`, which is an ISO-8601 UTC timestamp derived from the raw
+        value, to avoid unit ambiguity across endpoints.
+      responses:
+        '200':
+          description: A list of admin events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AdminEvent'
+components:
+  schemas:
+    AdminEvent:
+      type: object
+      required:
+        - id
+        - created_at
+        - created_at_iso
+      properties:
+        id:
+          type: string
+        created_at:
+          type: integer
+          format: int64
+          description: >
+            Raw timestamp from `events.created_at`, expressed in milliseconds
+            since the Unix epoch (UTC).
+          example: 1700000000000
+        created_at_iso:
+          type: string
+          format: date-time
+          description: >
+            ISO-8601 UTC representation of `created_at`, derived from the raw
+            millisecond value.
+          example: '2023-11-14T22:13:20.000Z'
+        ledger_closed_at:
+          type: integer
+          format: int64
+          nullable: true
+          description: >
+            Optional raw timestamp (milliseconds since the Unix epoch, UTC) for
+            when the event's ledger was closed, if stored on the events table.
