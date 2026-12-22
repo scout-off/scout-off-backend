@@ -153,6 +153,9 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
   } else if (type === 'subscription_cancelled') {
     payload.scout = nativeText(topics[1] ? scValToNative(topics[1] as never) : undefined);
     if (tuple.length >= 1) payload.tier = nativeText(tuple[0]);
+  } else if (type === 'fees_withdrawn' && tuple.length >= 2) {
+    payload.admin = nativeText(tuple[0]);
+    payload.amount = jsonSafe(tuple[1]);
   }
 
   const playerTopicIndex =
