@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
+import config from '../config';
 
 interface ReadContext {
   allowReplica: boolean;
@@ -9,8 +10,7 @@ interface ReadContext {
 const requestContext = new AsyncLocalStorage<ReadContext>();
 
 function ttlMs(): number {
-  const seconds = Number(process.env.DATABASE_READ_AFTER_SECONDS ?? '10');
-  return Number.isFinite(seconds) && seconds >= 1 && seconds <= 3600 ? seconds * 1000 : 10000;
+  return config.readYourWrites.readAfterSeconds * 1000;
 }
 function secret(): string {
   return process.env.JWT_SECRET ?? '';

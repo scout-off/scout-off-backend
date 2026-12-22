@@ -1459,6 +1459,40 @@ const config = {
       max: 300000,
       integer: true,
     }),
+    /** Maximum SSE session lifetime in milliseconds (default 24 hours). */
+    maxSessionMs: parseNumericEnv(
+      'SSE_MAX_SESSION_MS',
+      process.env.SSE_MAX_SESSION_MS,
+      24 * 60 * 60 * 1000,
+      { min: 1, max: 7 * 24 * 60 * 60 * 1000, integer: true },
+    ),
+  },
+
+  // ── Validator milestone evidence rate limit ───────────────────────────
+  // Read through the getters in src/routes/validator.ts.
+  milestoneRateLimit: {
+    windowMs: parseNumericEnv(
+      'MILESTONE_RATE_WINDOW_MS',
+      process.env.MILESTONE_RATE_WINDOW_MS,
+      60_000,
+      { min: 1, max: 24 * 60 * 60 * 1000, integer: true },
+    ),
+    max: parseNumericEnv('MILESTONE_RATE_MAX', process.env.MILESTONE_RATE_MAX, 10, {
+      min: 1,
+      max: 100_000,
+      integer: true,
+    }),
+  },
+
+  // ── Read-your-writes replica routing ──────────────────────────────────
+  readYourWrites: {
+    /** Seconds a client's X-Read-After marker stays valid (1–3600). */
+    readAfterSeconds: parseNumericEnv(
+      'DATABASE_READ_AFTER_SECONDS',
+      process.env.DATABASE_READ_AFTER_SECONDS,
+      10,
+      { min: 1, max: 3600, integer: true },
+    ),
   },
 
   // ── In-memory cache limits and TTLs ───────────────────────────────────
