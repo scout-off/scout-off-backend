@@ -9,6 +9,8 @@ import playerRoutes from './routes/player';
 import scoutRoutes from './routes/scout';
 import validatorRoutes from './routes/validator';
 import adminRoutes from './routes/admin';
+import chatRoutes from './routes/chat';
+import moderationRoutes from './routes/moderation';
 import { errorHandler } from './middleware/errorHandler';
 import { requestLogger } from './middleware/requestLogger';
 import { securityHeaders } from './middleware/securityHeaders';
@@ -497,6 +499,8 @@ for (const prefix of prefixes) {
   app.use(`${prefix}/validators`, validatorRoutes);
   app.use(`${prefix}/admin`, adminRoutes);
   app.use(`${prefix}/events`, eventsRoutes);
+  app.use(`${prefix}/threads`, chatRoutes);
+  app.use(`${prefix}/moderation`, moderationRoutes);
 }
 
 // /api/v2 routes — currently identical to v1 handlers; new v2-only routes added here
