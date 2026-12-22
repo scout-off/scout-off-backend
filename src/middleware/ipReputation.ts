@@ -17,6 +17,10 @@
 import { Request, Response, NextFunction } from 'express';
 import config from '../config';
 import { extractClientIp } from '../utils/ipExtractor';
+import { RateLimitStore } from './rateLimitStore';
+import { InMemoryRateLimitStore } from './inMemoryRateLimitStore';
+import { RedisRateLimitStore } from './redisRateLimitStore';
+import { getRedisClient } from '../services/redis';
 import { logger } from '../utils/logger';
 import { ErrorCode } from '../utils/errorCodes';
 import {
@@ -32,8 +36,13 @@ import {
 } from '../services/ipReputation';
 
 const DELAY_MS = 500;
-const RESTRICTED_RATE_LIMIT = 5; // req/min suggestion exposed via header
 const BLOCKED_RETRY_AFTER_SEC = 60;
+
+/** Paths exempt from the restricted-tier rate limit (liveness + metrics). */
+function isExemptFromRestrictedLimit(req: Request): boolean {
+  const path = (req.originalUrl || req.url || '').split('?')[0];
+  return /^\/(health|metrics)(\/|$)/.test(path) || /^\/api\/v\d+\/(health|metrics)(\/|$)/.test(path);
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -139,12 +148,40 @@ export function ipReputationMiddleware(req: Request, res: Response, next: NextFu
 
   if (tier === 'restricted') {
     ipReputationCounters.penalised += 1;
+    const { windowMs, max } = config.ipReputation.restrictedRateLimit;
     // Surface the reduced limit as an advisory header so well-behaved clients
-    // can back off. The actual enforcement is still the existing rateLimit
-    // middleware — this is guidance only.
-    res.setHeader('X-RateLimit-Reputation-Limit', String(RESTRICTED_RATE_LIMIT));
+    // can back off.
+    res.setHeader('X-RateLimit-Reputation-Limit', String(max));
     logger.debug(`[ipReputation] restricted ip=${ip} score=${score}`);
-    next();
+
+    if (isExemptFromRestrictedLimit(req)) {
+      next();
+      return;
+    }
+
+    // Enforce the reduced per-minute budget against the shared rate-limit
+    // store, keyed by the extracted client IP.
+    restrictedRateLimitStore
+      .increment(`ip-reputation:restricted:ip:${ip}`, windowMs)
+      .then(({ count, resetAt }) => {
+        if (count > max) {
+          ipReputationCounters.restrictedLimited += 1;
+          const retryAfterSec = Math.ceil(Math.max(0, resetAt - Date.now()) / 1000);
+          res.setHeader('Retry-After', String(retryAfterSec || 1));
+          res.status(429).json({
+            success: false,
+            error: 'Too many requests — your IP is rate limited due to low reputation.',
+            code: ErrorCode.RATE_LIMITED,
+          });
+          return;
+        }
+        next();
+      })
+      .catch((err) => {
+        // Fail open on store errors, matching the rateLimit middleware policy.
+        logger.warn('[ipReputation] restricted rate-limit store error, failing open', { ip, err });
+        next();
+      });
     return;
   }
 

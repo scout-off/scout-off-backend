@@ -975,6 +975,23 @@ const config = {
         { min: 0, integer: true },
       ),
     },
+    // Enforced per-minute request budget for IPs in the 'restricted' tier.
+    // Enforced by the reputation middleware against the shared rate-limit
+    // store; health and metrics endpoints are exempt.
+    restrictedRateLimit: {
+      windowMs: parseNumericEnv(
+        'IP_REPUTATION_RESTRICTED_WINDOW_MS',
+        process.env.IP_REPUTATION_RESTRICTED_WINDOW_MS,
+        60000,
+        { min: 1, integer: true },
+      ),
+      max: parseNumericEnv(
+        'IP_REPUTATION_RESTRICTED_MAX',
+        process.env.IP_REPUTATION_RESTRICTED_MAX,
+        5,
+        { min: 1, integer: true },
+      ),
+    },
   },
   authRateLimit: {
     windowMs: parseNumericEnv(
