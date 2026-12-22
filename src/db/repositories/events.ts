@@ -18,6 +18,7 @@ interface EventRow {
   payload: string;
   created_at: number | null;
   ledger_hash: string | null;
+  validator?: string | null;
 }
 
 export interface GetEventsOptions {
@@ -138,6 +139,43 @@ export function rollbackEventsFromLedger(ledger: number): void {
   db.prepare('DELETE FROM events WHERE ledger >= ?').run(ledger);
 }
 
+/**
+ * Backfill the indexed `validator` column for existing rows from their JSON
+ * payloads, normalizing the `validator` / `validator_wallet` key ambiguity.
+ * Returns the number of rows updated.
+ */
+export function backfillEventValidators(): number {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT id, payload FROM events
+       WHERE validator IS NULL
+         AND (json_extract(payload, '$.validator') IS NOT NULL
+              OR json_extract(payload, '$.validator_wallet') IS NOT NULL)`,
+    )
+    .all() as Array<{ id: number; payload: string }>;
+  if (rows.length === 0) return 0;
+  const update = db.prepare('UPDATE events SET validator = ? WHERE id = ?');
+  const run = db.transaction((batch: Array<{ id: number; payload: string }>) => {
+    let updated = 0;
+    for (const row of batch) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(row.payload);
+      } catch {
+        continue;
+      }
+      const validator = normalizeEventValidator(parsed);
+      if (validator) {
+        update.run(validator, row.id);
+        updated++;
+      }
+    }
+    return updated;
+  });
+  return run(rows);
+}
+
 export function getEventsCount(
   type?: ContractEventType,
   filters?: Pick<GetEventsOptions, 'payloadFilter' | 'payloadAnyOf' | 'payloadIn' | 'createdAfter'>,
@@ -155,6 +193,104 @@ export function getEventsCount(
     () => db.prepare(sql).get(...params) as { count: number } | undefined,
   );
   return row?.count ?? 0;
+}
+
+// ─── Indexed validator lookups (#2059) ────────────────────────────────────────
+
+/**
+ * Normalize the validator identifier carried by a milestone event payload.
+ *
+ * Historically some emitters used `validator` and others `validator_wallet`;
+ * the indexer now writes a single normalized value into the indexed
+ * `events.validator` column at apply time so queries never need JSON operators.
+ */
+export function normalizeEventValidator(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  const candidate = record.validator ?? record.validator_wallet;
+  if (typeof candidate !== 'string') return null;
+  const trimmed = candidate.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Count events of a given type for a validator using the indexed
+ * `(validator, created_at DESC)` index instead of JSON payload filters.
+ */
+export function getEventsCountByValidator(
+  type: ContractEventType,
+  validator: string,
+  opts?: { createdAfter?: number },
+): number {
+  const db = getDb();
+  const clauses = ['type = ?', 'validator = ?'];
+  const params: unknown[] = [type, validator];
+  if (opts?.createdAfter !== undefined) {
+    clauses.push('created_at >= ?');
+    params.push(opts.createdAfter);
+  }
+  const sql = `SELECT COUNT(*) AS count FROM events WHERE ${clauses.join(' AND ')}`;
+  const row = timedQuery(
+    sql,
+    () => db.prepare(sql).get(...params) as { count: number } | undefined,
+  );
+  return row?.count ?? 0;
+}
+
+/**
+ * Insert a contract event row, populating the indexed `validator` column from
+ * the payload (normalizing `validator` / `validator_wallet`) at apply time.
+ */
+export function insertEventWithValidator(event: {
+  type: ContractEventType;
+  ledger: number;
+  ledger_hash: string | null;
+  payload: unknown;
+  created_at: number | null;
+}): void {
+  const db = getDb();
+  const validator = normalizeEventValidator(event.payload);
+  const sql =
+    'INSERT INTO events (type, ledger, ledger_hash, payload, created_at, validator) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)';
+  db.prepare(sql).run(
+    event.type,
+    event.ledger,
+    event.ledger_hash,
+    JSON.stringify(event.payload),
+    event.created_at,
+    validator,
+  );
+}
+
+/**
+ * Fetch the most recent milestone events for a validator across several event
+ * types in a single bounded query (`IN (types)` + `LIMIT`), ordered newest
+ * first. Replaces the previous per-type `payloadAnyOf` scans and JS merge.
+ */
+export function getRecentMilestoneEventsByValidator(
+  types: ContractEventType[],
+  validator: string,
+  limit: number,
+): EventRecord[] {
+  if (types.length === 0 || limit <= 0) return [];
+  const db = getDb();
+  const placeholders = types.map(() => '?').join(', ');
+  const sql =
+    `SELECT * FROM events WHERE validator = ? AND type IN (${placeholders}) ` +
+    `ORDER BY created_at DESC, id DESC LIMIT ?`;
+  const params: unknown[] = [validator, ...types, limit];
+  const rows = timedQuery(
+    sql,
+    () => db.prepare(sql).all(...params) as EventRow[],
+  );
+  return rows.map((r) => ({
+    source: config.contractId,
+    type: r.type as ContractEventType,
+    payload: JSON.parse(r.payload),
+    contractAddress: config.contractId,
+    created_at: r.created_at,
+  }));
 }
 
 /** Filter accepted by {@link getEventsPage} — mirrors `adminDateRangeSchema` in adminController. */

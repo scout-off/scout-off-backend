@@ -17,25 +17,52 @@ export interface OrderedEventFields {
   txHash: string;
 }
 
-/** RPC-ish event shape we normalize from getEvents responses / fixtures. */
-export interface RawIndexerEvent {
+/**
+ * Local, backend-facing view of a Soroban RPC event.
+ *
+ * Based on `rpc.Api.EventResponse` from the pinned `@stellar/stellar-sdk`
+ * (v17.4.0). Only the fields the indexer actually relies on are listed here,
+ * so field-name drift across SDK versions surfaces as a compile error rather
+ * than silently reading `undefined` through an `any` cast.
+ *
+ * Fields the SDK does not (or not reliably) expose are declared explicitly and
+ * documented below.
+ */
+export interface RpcEvent {
+  /** Ledger sequence number the event was emitted in. */
   ledger: number;
+  /** Transaction hash that produced the event. */
   txHash: string;
   /** Opaque RPC paging / event id, often "ledger-txIndex-eventIndex". */
   id?: string;
+  /** Contract id (C... address) that emitted the event. */
   contractId?: string;
+  /** XDR-decoded topic values. */
   topic?: unknown[];
+  /** XDR-decoded event body. */
   value?: unknown;
+  /** ISO timestamp of the ledger close, when the RPC supplies it. */
   ledgerClosedAt?: string;
-  ledgerHash?: string;
+  /** Opaque paging token returned by `getEvents`. */
   pagingToken?: string;
+  /**
+   * Ledger hash used by reorg detection.
+   *
+   * NOTE: `rpc.Api.EventResponse` in the pinned SDK does not expose a
+   * `ledgerHash` field; some RPC backends / fixtures include it anyway. It is
+   * therefore typed as an optional extension here rather than read via `any`.
+   */
+  ledgerHash?: string;
   /** Optional explicit ordinals when the RPC / fixture supplies them. */
   txIndex?: number;
   eventIndex?: number;
 }
 
+/** RPC-ish event shape we normalize from getEvents responses / fixtures. */
+export interface RawIndexerEvent extends RpcEvent {}
+
 export interface NormalizedIndexerEvent extends OrderedEventFields {
-  raw: RawIndexerEvent;
+  raw: RpcEvent;
 }
 
 /**

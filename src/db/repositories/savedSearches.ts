@@ -81,15 +81,33 @@ export async function insertSavedSearch(p: {
 }
 
 /**
- * List all saved searches for a scout, ordered newest-first.
+ * List saved searches for a scout, ordered newest-first.
+ * Optionally paginated via `limit`/`offset` (both must be non-negative integers).
  */
-export async function getSavedSearchesByScout(scoutWallet: string): Promise<SavedSearchRow[]> {
-  const sql = `
+export async function getSavedSearchesByScout(
+  scoutWallet: string,
+  limit?: number,
+  offset?: number,
+): Promise<SavedSearchRow[]> {
+  const params: (string | number)[] = [scoutWallet];
+  let sql = `
     SELECT * FROM scout_saved_searches
     WHERE scout_wallet = ?
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, id DESC
   `;
-  return timedQueryAsync(sql, () => getDriver().all<SavedSearchRow>(sql, [scoutWallet]));
+  if (limit !== undefined) {
+    sql += ' LIMIT ?';
+    params.push(limit);
+    if (offset !== undefined) {
+      sql += ' OFFSET ?';
+      params.push(offset);
+    }
+  } else if (offset !== undefined) {
+    // SQLite/Postgres require LIMIT before OFFSET; use a large sentinel.
+    sql += ' LIMIT ? OFFSET ?';
+    params.push(Number.MAX_SAFE_INTEGER, offset);
+  }
+  return timedQueryAsync(sql, () => getDriver().all<SavedSearchRow>(sql, params));
 }
 
 /**
@@ -165,7 +183,7 @@ export async function updateSavedSearch(
 
 /**
  * Count saved searches for a scout.
- * Used to enforce the 20 saved searches limit.
+ * Used to enforce the 20 saved searches limit and for dashboard totals.
  */
 export async function countSavedSearchesByScout(scoutWallet: string): Promise<number> {
   const sql = `SELECT COUNT(*) as count FROM scout_saved_searches WHERE scout_wallet = ?`;

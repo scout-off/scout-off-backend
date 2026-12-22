@@ -43,6 +43,7 @@ import {
   normalizeAndSortEvents,
   groupCoTransactionEvents,
   type RawIndexerEvent,
+  type RpcEvent,
 } from '../eventOrdering';
 import { withRestoredCorrelation } from '../txCorrelation';
 import {
@@ -66,6 +67,33 @@ const tracer = trace.getTracer('scout-off-backend');
 // Lazy import cache service to avoid circular dependency
 function getCache() {
   return require('../cache');
+}
+
+/**
+ * Extract the validator wallet from a normalized event payload, normalizing the
+ * `validator` vs `validator_wallet` key ambiguity at apply time so the indexed
+ * `events.validator` column is populated consistently.
+ */
+function extractValidator(payload: Record<string, unknown>): string | null {
+  const value = payload.validator ?? payload.validator_wallet;
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Extract the player id from a normalized event payload, if present.
+ */
+function extractPlayerId(payload: Record<string, unknown>): string | null {
+  const value = payload.player_id;
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Resolve the ledger hash used for reorg detection and persistence. The pinned
+ * stellar-sdk `rpc.Api.EventResponse` does not expose `ledgerHash`; when the
+ * RPC omits it we fall back to `pagingToken` and finally the transaction hash.
+ */
+function resolveLedgerHash(raw: RpcEvent): string {
+  return raw.ledgerHash ?? raw.pagingToken ?? raw.txHash;
 }
 
 /**
@@ -325,8 +353,8 @@ export async function indexEvents(): Promise<void> {
       const insert = db.prepare(
         `INSERT OR IGNORE INTO events
       (type, ledger, ledger_hash, tx_hash, payload, created_at,
-       tx_application_order, event_index, contract_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       tx_application_order, event_index, contract_id, validator, player_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
 
       const lastIndexed = fetchLastIndexedLedger();
@@ -387,7 +415,7 @@ export async function indexEvents(): Promise<void> {
       let reorgLedger: number | null = null;
       for (const raw of response.events) {
         const existingHash = existingHashes.get(raw.ledger);
-        const incomingHash = (raw as any).ledgerHash ?? (raw as any).pagingToken ?? raw.txHash;
+        const incomingHash = resolveLedgerHash(raw);
         if (existingHash && incomingHash && existingHash !== incomingHash) {
           reorgLedger = raw.ledger;
           break;
@@ -401,7 +429,7 @@ export async function indexEvents(): Promise<void> {
 
       // 2. Normalize + sort into deterministic total order, then apply as
       //    co-transaction atomic groups regardless of RPC return order.
-      const rawEvents: RawIndexerEvent[] = response.events.map((raw: any) => ({
+      const rawEvents: RawIndexerEvent[] = response.events.map((raw: RpcEvent) => ({
         ledger: raw.ledger,
         txHash: raw.txHash,
         id: raw.id,
@@ -419,7 +447,7 @@ export async function indexEvents(): Promise<void> {
       const groups = groupCoTransactionEvents(ordered);
 
       const applyOne = async (event: (typeof ordered)[number]): Promise<IndexerEventOutcome> => {
-        const raw = event.raw as any;
+        const raw = event.raw;
 
         // 1. Decode. A throw here means the value shape is unexpected (e.g. a
         //    contract upgrade reshaped the event) — classify as decode_error,
@@ -474,7 +502,7 @@ export async function indexEvents(): Promise<void> {
           event.eventIndex,
         );
         const createdAt = raw.ledgerClosedAt ? new Date(raw.ledgerClosedAt).getTime() : Date.now();
-        const ledgerHash = raw.ledgerHash ?? raw.pagingToken ?? event.txHash;
+        const ledgerHash = resolveLedgerHash(raw) ?? raw.pagingToken ?? event.txHash;
 
         __indexerHooks.beforeInsert(eventId);
         const insertResult = insert.run(
@@ -487,6 +515,8 @@ export async function indexEvents(): Promise<void> {
           event.txApplicationOrder,
           event.eventIndex,
           event.contractId,
+          extractValidator(payload),
+          extractPlayerId(payload),
         );
         const eventInserted = insertResult.changes > 0;
         if (!eventInserted) return outcome;
@@ -769,8 +799,8 @@ export async function replayUnprocessedEvent(
   const insert = db.prepare(
     `INSERT OR IGNORE INTO events
       (type, ledger, ledger_hash, tx_hash, payload, created_at,
-       tx_application_order, event_index, contract_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       tx_application_order, event_index, contract_id, validator, player_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const createdAt = Date.now();
   const ledgerHash = row.tx_hash;
@@ -784,6 +814,8 @@ export async function replayUnprocessedEvent(
     0,
     row.event_index,
     row.contract_id ?? '',
+    extractValidator(payload),
+    extractPlayerId(payload),
   );
 
   // Run side effects for the types that have them (mirrors applyOne).
