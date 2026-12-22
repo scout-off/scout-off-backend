@@ -696,6 +696,49 @@ const config = {
     }
     return n;
   })(),
+  /** How often read replicas are probed for health/lag (ms). */
+  databaseReplicaProbeIntervalMs: parseNumericEnv(
+    'DATABASE_REPLICA_PROBE_INTERVAL_MS',
+    process.env.DATABASE_REPLICA_PROBE_INTERVAL_MS,
+    5000,
+    { min: 100, max: 600000, integer: true },
+  ),
+  /** Replica state older than this is treated as stale/unhealthy (ms). */
+  databaseReplicaStalenessMs: parseNumericEnv(
+    'DATABASE_REPLICA_STALENESS_MS',
+    process.env.DATABASE_REPLICA_STALENESS_MS,
+    15000,
+    { min: 100, max: 3600000, integer: true },
+  ),
+  /** Per-probe timeout for a single replica health query (ms). */
+  databaseReplicaProbeTimeoutMs: parseNumericEnv(
+    'DATABASE_REPLICA_PROBE_TIMEOUT_MS',
+    process.env.DATABASE_REPLICA_PROBE_TIMEOUT_MS,
+    3000,
+    { min: 100, max: 60000, integer: true },
+  ),
+  /**
+   * Read-your-writes window in seconds (#2043): after a mutating request the
+   * client is pinned to the primary for this long via the read-after marker.
+   */
+  databaseReadAfterSeconds: parseNumericEnv(
+    'DATABASE_READ_AFTER_SECONDS',
+    process.env.DATABASE_READ_AFTER_SECONDS,
+    10,
+    { min: 1, max: 3600, integer: true },
+  ),
+  /**
+   * Optional dedicated key for signing read-your-writes markers (#2043).
+   * When unset, a key is derived from JWT_SECRET via HKDF. Read through the
+   * secrets provider so file-based secrets work without an env var.
+   */
+  get readAfterSecret(): string {
+    if ('readAfterSecret' in configOverrides) return configOverrides['readAfterSecret'] as string;
+    return readSecret('READ_AFTER_SECRET') ?? '';
+  },
+  set readAfterSecret(value: string) {
+    configOverrides['readAfterSecret'] = value;
+  },
   /**
    * Enable SSL/TLS for the PostgreSQL connection.
    *
@@ -2112,6 +2155,15 @@ if (config.webhook.retryMaxDelayMs < config.webhook.retryBaseDelayMs) {
   throw new Error(
     `Invalid webhook retry config: WEBHOOK_RETRY_MAX_DELAY_MS (${config.webhook.retryMaxDelayMs}) ` +
       `must be greater than or equal to WEBHOOK_RETRY_BASE_DELAY_MS (${config.webhook.retryBaseDelayMs}).`,
+  );
+}
+
+// Validate replica probe config (#2044): the staleness window must be at least
+// one probe interval, otherwise healthy replicas would flap to stale between probes.
+if (config.databaseReplicaStalenessMs < config.databaseReplicaProbeIntervalMs) {
+  throw new Error(
+    `Invalid replica probe config: DATABASE_REPLICA_STALENESS_MS (${config.databaseReplicaStalenessMs}) ` +
+      `must be greater than or equal to DATABASE_REPLICA_PROBE_INTERVAL_MS (${config.databaseReplicaProbeIntervalMs}).`,
   );
 }
 

@@ -25,6 +25,20 @@ function getTierDivergenceForMetrics(): number {
   return _getTierDivergenceTotal();
 }
 
+// ── Read-replica health ────────────────────────────────────────────────────
+//
+// Read from src/db/read-replica.ts through a getter registered at startup by
+// src/index.ts, for the same circular-import reason as the tier divergence
+// counter above. Until registered (or with no replicas) no series are emitted.
+
+type ReplicaMetric = { label: string; healthy: boolean; lagSeconds: number };
+let _getReplicaMetrics: () => ReplicaMetric[] = () => [];
+
+/** Register the live replica-health getter. Called once at startup by src/index.ts. */
+export function setReplicaMetricsGetter(fn: () => ReplicaMetric[]): void {
+  _getReplicaMetrics = fn;
+}
+
 // ── Audit chain verification (#1539) ─────────────────────────────────────────
 //
 // Kept here (rather than in the verifier service) so the values survive
@@ -1173,6 +1187,28 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   );
   lines.push('# TYPE scout_off_tier_divergence_total counter');
   lines.push(`scout_off_tier_divergence_total ${getTierDivergenceForMetrics()}`);
+
+  // Read-replica health and lag gauges, one series per configured replica.
+  const replicas = _getReplicaMetrics();
+  if (replicas.length > 0) {
+    lines.push(
+      '# HELP scout_off_db_replica_healthy Whether a read replica passed its most recent health probe',
+    );
+    lines.push('# TYPE scout_off_db_replica_healthy gauge');
+    for (const r of replicas) {
+      lines.push(
+        `scout_off_db_replica_healthy{replica="${escapeLabelValue(r.label)}"} ${r.healthy ? 1 : 0}`,
+      );
+    }
+    lines.push(
+      '# HELP scout_off_db_replica_lag_seconds Replication lag of a read replica in seconds as measured by the last probe',
+    );
+    lines.push('# TYPE scout_off_db_replica_lag_seconds gauge');
+    for (const r of replicas) {
+      const lag = Number.isFinite(r.lagSeconds) ? String(r.lagSeconds) : '+Inf';
+      lines.push(`scout_off_db_replica_lag_seconds{replica="${escapeLabelValue(r.label)}"} ${lag}`);
+    }
+  }
 
   // Circuit breaker state gauges and transition counters (#1573).
   // scout_off_circuit_breaker_state: 0=closed, 1=half-open, 2=open

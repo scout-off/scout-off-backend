@@ -1751,7 +1751,8 @@ export interface paths {
         /**
          * List all bookmarked players with full profile summaries.
          * @description List all bookmarked players with full profile summaries.
-         *     Supports ?folderId= query parameter to filter by folder.
+         *     Supports ?folderId= query parameter to filter by folder, or
+         *     ?folderId=none / ?unfiled=true to list bookmarks not in any folder.
          */
         get: operations["listBookmarks"];
         put?: never;
@@ -1783,7 +1784,13 @@ export interface paths {
         delete: operations["removeBookmark"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Move a bookmark between folders and/or edit its note.
+         * @description Move a bookmark between folders and/or edit its note. Pass `folderId: null`
+         *     to move the bookmark to root, or `note: null` to clear the note. Returns 404
+         *     when the bookmark does not exist.
+         */
+        patch: operations["updateBookmark"];
         trace?: never;
     };
     "/scouts/{wallet}/contacts": {
@@ -2053,8 +2060,9 @@ export interface paths {
         };
         get?: never;
         /**
-         * Update a saved search's name and/or filters.
-         * @description Update a saved search's name and/or filters. Returns 404 when not found for this scout.
+         * Update a saved search's name, filters and/or notification setting.
+         * @description Update a saved search's name, filters and/or notification setting.
+         *     Returns 404 when not found for this scout.
          */
         put: operations["updateSavedSearchHandler"];
         post?: never;
@@ -6977,6 +6985,63 @@ export interface operations {
             };
             /** @description { success: false, error: string } - Wallet mismatch */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateBookmark: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional. Replays the original response for retries */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Scout's Stellar public key */
+                wallet: string;
+                /** @description Player ID of the bookmarked player */
+                playerId: string;
+            };
+            cookie?: never;
+        };
+        /** @description { folderId?: number | null, note?: string | null } */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Target folder id, or null to move the bookmark to root */
+                    folderId?: number | null;
+                    /** @description Bookmark note, or null to clear it */
+                    note?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description { success: true, data: { playerId, folderId, note, createdAt } } */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Invalid body or invalid playerId */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Wallet mismatch or folder belongs to another scout */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Bookmark or folder not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

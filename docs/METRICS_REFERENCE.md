@@ -68,6 +68,20 @@ This document lists all Prometheus metrics exported by the ScoutOff backend at t
 - **Buckets**: 0.01, 0.05, 0.1, 0.5, 1, 5 (seconds)
 - **Description**: Database query latency in seconds
 
+### `scout_off_db_replica_healthy`
+
+- **Type**: Gauge
+- **Labels**: `replica` (replica connection identifier with credentials redacted)
+- **Description**: Whether a read replica passed its most recent health probe (`1` = healthy, `0` = unhealthy or timed out)
+- **Notes**: Updated by the read-replica probe loop. A replica that fails to respond within `DATABASE_REPLICA_PROBE_TIMEOUT_MS` is reported as unhealthy.
+
+### `scout_off_db_replica_lag_seconds`
+
+- **Type**: Gauge
+- **Labels**: `replica` (replica connection identifier with credentials redacted)
+- **Description**: Replication lag of a read replica in seconds as measured by the last probe
+- **Notes**: Set to `Infinity` when the probe times out or the lag cannot be determined. Replicas whose lag exceeds `DATABASE_REPLICA_MAX_LAG_SECONDS` are excluded from read selection.
+
 ## IPFS Metrics
 
 ### `ipfs_operation_duration_seconds`

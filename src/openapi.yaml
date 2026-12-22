@@ -3485,7 +3485,10 @@ paths:
       operationId: listBookmarks
       description: |-
         List all bookmarked players with full profile summaries.
-        Supports ?folderId= query parameter to filter by folder.
+        Supports ?folderId= query parameter to filter by folder, or
+        ?folderId=none (equivalently ?unfiled=true) to list only bookmarks
+        that are not in any folder (folder_id IS NULL). A non-numeric
+        folderId other than `none` returns 400.
       parameters:
         - name: wallet
           in: path
@@ -3497,11 +3500,21 @@ paths:
           in: query
           required: false
           schema:
-            type: integer
-          description: Optional — restrict to one folder
+            type: string
+          description: >-
+            Optional — restrict to one folder. Use `none` to list unfiled
+            (root) bookmarks only. Any other non-numeric value returns 400.
+        - name: unfiled
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Optional — when true, list only unfiled (root) bookmarks
       responses:
         '200':
           description: '{ success: true, data: Array<PlayerSummary & { bookmarked_at, folder_id, note }> }'
+        '400':
+          description: '{ success: false, error: string } - Invalid folderId filter'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3562,6 +3575,62 @@ paths:
       x-api-key-scope: write:bookmarks
       x-owner-only: true
   /scouts/{wallet}/bookmarks/{playerId}:
+    patch:
+      tags:
+        - scouts
+      summary: Move a bookmark between folders and/or edit its note.
+      operationId: updateBookmark
+      description: |-
+        Move a bookmark between folders (or to root with `folderId: null`) and/or
+        edit its note (`note: null` clears it). The bookmark's `created_at` is
+        preserved. The target folder must be owned by the authenticated scout.
+        Returns 404 when the bookmark does not exist.
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Scout's Stellar public key
+        - name: playerId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Player's unique identifier (cuid2)
+      requestBody:
+        required: true
+        description: '{ folderId?: number | null, note?: string | null }'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                folderId:
+                  type: integer
+                  nullable: true
+                  description: Target folder ID, or null to move the bookmark to root
+                note:
+                  type: string
+                  maxLength: 2000
+                  nullable: true
+                  description: New note text, or null to clear the note
+              additionalProperties: false
+      responses:
+        '200':
+          description: '{ success: true, data: { scout_wallet, player_id, folder_id, note, created_at } }'
+        '400':
+          description: '{ success: false, error: string } - Invalid body or folderId'
+        '404':
+          description: '{ success: false, error: string } - Bookmark or folder not found'
+      security:
+        - bearerAuth: []
+        - apiKeyAuth:
+            - write:bookmarks
+      x-required-role:
+        - scout
+      x-api-key-scope: write:bookmarks
+      x-owner-only: true
     delete:
       tags:
         - scouts
@@ -4186,7 +4255,9 @@ paths:
           description: Scout's Stellar public key
       responses:
         '200':
-          description: '{ success: true, data: Array<{ id, scout_wallet, name, filters, created_at }> }'
+          description: >-
+            { success: true, data: Array<{ id, scout_wallet, name, filters, notifyEnabled,
+            created_at, updatedAt }> }
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or not the scout role'
       security:
@@ -4205,7 +4276,7 @@ paths:
       description: |-
         Create a new named saved search.  The filter payload is validated against
         the same Zod schema used by the live player-filter endpoint. Capped at 20
-        saved searches per scout.
+        saved searches per scout. `notifyEnabled` defaults to true.
       parameters:
         - name: wallet
           in: path
@@ -4215,7 +4286,7 @@ paths:
           description: Scout's Stellar public key
       requestBody:
         required: true
-        description: '{ name: string, filters: { region?, position?, minTier? } }'
+        description: '{ name: string, filters: { region?, position?, minTier? }, notifyEnabled?: boolean }'
         content:
           application/json:
             schema:
@@ -4236,13 +4307,18 @@ paths:
                       type: integer
                       minimum: 0
                       maximum: 3
+                notifyEnabled:
+                  type: boolean
+                  description: Whether alerts are enabled for this saved search (default true)
               required:
                 - name
                 - filters
               additionalProperties: false
       responses:
         '201':
-          description: '{ success: true, data: { id, scout_wallet, name, filters, created_at } }'
+          description: >-
+            { success: true, data: { id, scout_wallet, name, filters, notifyEnabled, created_at,
+            updatedAt } }
         '400':
           description: '{ success: false, error: string } - Invalid request body'
         '403':
@@ -4261,9 +4337,12 @@ paths:
     put:
       tags:
         - scouts
-      summary: Update a saved search's name and/or filters.
+      summary: Update a saved search's name, filters, and/or notification setting.
       operationId: updateSavedSearchHandler
-      description: Update a saved search's name and/or filters. Returns 404 when not found for this scout.
+      description: |-
+        Update a saved search's name, filters, and/or notification setting
+        (`notifyEnabled`). Returns 404 when not found for this scout. `updatedAt`
+        is refreshed on every update.
       parameters:
         - name: wallet
           in: path

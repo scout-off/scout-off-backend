@@ -41,12 +41,14 @@ import {
 import {
   addBookmark,
   removeBookmark,
+  updateBookmarkHandler,
   listBookmarks,
   createBookmarkFolder,
   listBookmarkFolders,
   deleteBookmarkFolderHandler,
   renameBookmarkFolderHandler,
   addBookmarkSchema,
+  updateBookmarkSchema,
   createBookmarkFolderSchema,
   renameBookmarkFolderSchema,
 } from '../controllers/scoutBookmarksController';
@@ -750,7 +752,10 @@ router
  * Supports ?folderId= query parameter to filter by folder.
  *
  * @param wallet {string} - Scout's Stellar public key
- * @query folderId {integer} - Optional — restrict to one folder
+ * @query folderId {integer|'none'} - Optional — restrict to one folder. Pass
+ *   `folderId=none` (or `unfiled=true`) to list only bookmarks not in any
+ *   folder (`folder_id IS NULL`). Any other non-numeric value returns 400.
+ * @query unfiled {boolean} - Optional — `true` is equivalent to `folderId=none`
  * @response 200 { success: true, data: Array<PlayerSummary & { bookmarked_at, folder_id, note }> }
  * @auth Bearer (scout role required; wallet must match authenticated account)
  */
@@ -772,6 +777,18 @@ router
   .all(methodNotAllowed(['POST', 'GET', 'HEAD']));
 
 /**
+ * PATCH /api/scouts/:wallet/bookmarks/:playerId
+ * Move a bookmark between folders (or to root with `folderId: null`) and/or
+ * edit or clear its note (`note: null`). `created_at` is preserved.
+ *
+ * @param wallet {string} - Scout's Stellar public key
+ * @param playerId {string} - Player's unique identifier (cuid2)
+ * @body { folderId?: number | null, note?: string | null } - Omitted fields are left unchanged
+ * @response 200 { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } }
+ * @response 400 { success: false, error: string } - Invalid body
+ * @response 404 { success: false, error: string } - Bookmark or folder not found
+ * @auth Bearer (scout role required; wallet must match authenticated account)
+ *
  * DELETE /api/scouts/:wallet/bookmarks/:playerId
  * Remove a bookmark. Returns 404 when the bookmark does not exist.
  *
@@ -783,13 +800,24 @@ router
  */
 router
   .route('/:wallet/bookmarks/:playerId')
+  .patch(
+    requireRole('scout'),
+    requireWalletOwner(),
+    requireApiKeyScope('write:bookmarks'),
+    walletRateLimit(),
+    idempotency({
+      requestFingerprint: (req) => `${req.params.wallet}:${req.params.playerId}`,
+    }),
+    validateBody(updateBookmarkSchema),
+    updateBookmarkHandler,
+  )
   .delete(
     requireRole('scout'),
     requireWalletOwner(),
     requireApiKeyScope('write:bookmarks'),
     removeBookmark,
   )
-  .all(methodNotAllowed(['DELETE']));
+  .all(methodNotAllowed(['PATCH', 'DELETE']));
 
 /**
  * POST /api/scouts/:wallet/bookmark-folders
