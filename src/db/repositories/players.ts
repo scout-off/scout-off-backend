@@ -87,6 +87,61 @@ export async function getPlayerProfileHistoryVersioned(
   return rows.map((row, idx) => ({ ...row, version: idx + 1 }));
 }
 
+/**
+ * Counts the number of history rows recorded for a player.
+ */
+export async function countPlayerProfileHistory(playerId: string): Promise<number> {
+  const sql = `SELECT COUNT(*) AS count FROM player_profile_history WHERE player_id = ?`;
+  const row = await timedQueryAsync(sql, () =>
+    getDriver().get<{ count: number | string }>(sql, [playerId]),
+  );
+  return Number(row?.count ?? 0);
+}
+
+/**
+ * Fetches a single history row by its 1-based version number (oldest = 1),
+ * using the same deterministic ordering as `getPlayerProfileHistoryVersioned`
+ * (ORDER BY id ASC) so version numbers stay stable.
+ */
+export async function getPlayerProfileHistoryVersion(
+  playerId: string,
+  version: number,
+): Promise<(PlayerProfileHistoryRow & { version: number }) | null> {
+  if (!Number.isInteger(version) || version < 1) return null;
+  const sql = `SELECT id, metadata_uri, changed_at, tx_hash
+       FROM player_profile_history
+       WHERE player_id = ?
+       ORDER BY id ASC
+       LIMIT 1 OFFSET ?`;
+  const row = await timedQueryAsync(sql, () =>
+    getDriver().get<PlayerProfileHistoryRow>(sql, [playerId, version - 1]),
+  );
+  return row ? { ...row, version } : null;
+}
+
+/**
+ * Fetches the two history rows needed to diff version N against version N-1
+ * (oldest-first ordering, id tie-break). Returns them in ascending version
+ * order; for version 1 only the single row is returned.
+ */
+export async function getPlayerProfileHistoryVersionPair(
+  playerId: string,
+  version: number,
+): Promise<Array<PlayerProfileHistoryRow & { version: number }>> {
+  if (!Number.isInteger(version) || version < 1) return [];
+  const offset = version > 1 ? version - 2 : 0;
+  const limit = version > 1 ? 2 : 1;
+  const sql = `SELECT id, metadata_uri, changed_at, tx_hash
+       FROM player_profile_history
+       WHERE player_id = ?
+       ORDER BY id ASC
+       LIMIT ? OFFSET ?`;
+  const rows = await timedQueryAsync(sql, () =>
+    getDriver().all<PlayerProfileHistoryRow>(sql, [playerId, limit, offset]),
+  );
+  return rows.map((row, idx) => ({ ...row, version: offset + idx + 1 }));
+}
+
 export async function insertOrUpdatePlayer(p: {
   player_id: string;
   on_chain_player_id?: string | null;

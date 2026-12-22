@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import {
   getPlayerProfileHistory,
-  getPlayerProfileHistoryVersioned,
+  getPlayerProfileHistoryVersion,
+  getPlayerProfileHistoryVersionPair,
+  countPlayerProfileHistory,
   getPlayerById,
   getPlayerByWallet,
 } from '../db';
@@ -180,14 +182,14 @@ export async function getPlayerHistoryVersion(
     return;
   }
 
-  // Fetch oldest-first so index 0 = version 1
-  const rows = await getPlayerProfileHistoryVersioned(playerId);
-  const row = rows[version - 1];
+  // Fetch only the requested version (oldest-first ordering, id tie-break)
+  const row = await getPlayerProfileHistoryVersion(playerId, version);
 
   if (!row) {
+    const total = await countPlayerProfileHistory(playerId);
     res.status(404).json({
       success: false,
-      error: `Version ${version} not found — player has ${rows.length} history entry(s)`,
+      error: `Version ${version} not found — player has ${total} history entry(s)`,
       code: ErrorCode.NOT_FOUND,
     });
     return;
