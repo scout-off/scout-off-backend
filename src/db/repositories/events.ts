@@ -286,6 +286,8 @@ export interface EventExportRow {
   ledger: number;
   createdAt: number | null;
   payload: Record<string, unknown>;
+  txHash?: string | null;
+  contractId?: string | null;
 }
 
 /**
@@ -405,7 +407,7 @@ export function* getEventsIterable(
 
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
   const sql =
-    'SELECT type, ledger, payload, created_at FROM events ' +
+    'SELECT type, ledger, payload, created_at, tx_hash, contract_id FROM events ' +
     where +
     ` ORDER BY ${EVENTS_ORDER_BY_SQL}`;
 
@@ -415,6 +417,8 @@ export function* getEventsIterable(
     ledger: number;
     payload: string;
     created_at: number | null;
+    tx_hash: string | null;
+    contract_id: string | null;
   }>;
 
   for (const row of iterator) {
@@ -423,6 +427,8 @@ export function* getEventsIterable(
       ledger: row.ledger,
       createdAt: row.created_at,
       payload: JSON.parse(row.payload),
+      txHash: row.tx_hash,
+      contractId: row.contract_id,
     };
   }
 }

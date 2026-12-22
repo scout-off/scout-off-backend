@@ -571,7 +571,7 @@ paths:
         Timeout: 120 s (overrides the 30 s default — large exports can take up to 60 s).
       responses:
         '200':
-          description: 'CSV file with columns: event_type, ledger, timestamp, payload'
+          description: 'CSV file with columns: event_type, ledger, timestamp, payload, tx_hash, contract_id, timestamp_iso'
         '400':
           description: '{ success: false, error: string } - Invalid date range'
         '401':

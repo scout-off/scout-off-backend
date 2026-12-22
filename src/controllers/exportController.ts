@@ -40,11 +40,15 @@ export function csvEscapeField(value: string): string {
 /** Formats a single event row as one CSV line (including trailing newline). */
 export function formatEventCsvRow(row: EventExportRow): string {
   const timestampSeconds = Math.floor((row.createdAt ?? 0) / 1000);
+  const timestampIso = new Date(row.createdAt ?? 0).toISOString();
   const fields = [
     csvEscapeField(row.type),
     String(row.ledger),
     String(timestampSeconds),
     csvEscapeField(JSON.stringify(row.payload)),
+    csvEscapeField(row.txHash ?? ''),
+    csvEscapeField(row.contractId ?? ''),
+    csvEscapeField(timestampIso),
   ];
   return fields.join(',') + '\n';
 }
@@ -90,6 +94,9 @@ export function formatEventCsvRow(row: EventExportRow): string {
  *   ledger     — ledger sequence number when the event was emitted
  *   timestamp  — Unix epoch seconds
  *   payload    — JSON-encoded event payload
+ *   tx_hash    — Stellar transaction hash that emitted the event
+ *   contract_id — Contract that emitted the event
+ *   timestamp_iso — ISO 8601 timestamp of the event's indexed time
  *
  * Query params (identical semantics to GET /api/admin/events):
  *   startDate  — ISO 8601, inclusive lower bound on the event's indexed time
@@ -134,7 +141,7 @@ export async function exportEvents(
   res.setHeader('Content-Type', 'text/csv');
   res.setHeader('Content-Disposition', 'attachment; filename="events.csv"');
 
-  res.write('event_type,ledger,timestamp,payload\n');
+  res.write('event_type,ledger,timestamp,payload,tx_hash,contract_id,timestamp_iso\n');
 
   const iterable = getEventsIterable({ type: eventTypeFilter, startDate, endDate });
 
