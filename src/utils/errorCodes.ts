@@ -62,6 +62,24 @@ export const ErrorCode = {
   RATE_LIMITED: 'RATE_LIMITED',
 
   /**
+   * HTTP 429 — The API key exceeded its per-window request rate limit.
+   * Client should: Wait for the duration in the `Retry-After` response header before retrying.
+   */
+  API_KEY_RATE_LIMIT_EXCEEDED: 'API_KEY_RATE_LIMIT_EXCEEDED',
+
+  /**
+   * HTTP 429 — The API key exceeded its configured request quota.
+   * Client should: Wait for the quota window to reset or request a higher quota.
+   */
+  API_KEY_QUOTA_EXCEEDED: 'API_KEY_QUOTA_EXCEEDED',
+
+  /**
+   * HTTP 409 — A request with the same Idempotency-Key is still being processed.
+   * Client should: Retry after a short delay; reuse the same Idempotency-Key.
+   */
+  IN_PROGRESS: 'IN_PROGRESS',
+
+  /**
    * HTTP 429 — The account has been temporarily locked after too many failed
    * SEP-10 token exchanges. Client should wait for the `Retry-After` duration.
    */

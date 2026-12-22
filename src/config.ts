@@ -1139,6 +1139,32 @@ const config = {
       { min: 1, integer: true },
     ),
   },
+  /** How long a duplicate request waits for an in-progress idempotent request to finish (ms, #1973). */
+  IDEMPOTENCY_IN_PROGRESS_WAIT_MS: parseNumericEnv(
+    'IDEMPOTENCY_IN_PROGRESS_WAIT_MS',
+    process.env.IDEMPOTENCY_IN_PROGRESS_WAIT_MS,
+    5000,
+    { min: 0, integer: true },
+  ),
+  /** Maximum length of a scout note's content (characters). */
+  SCOUT_NOTE_MAX_LENGTH: parseNumericEnv(
+    'SCOUT_NOTE_MAX_LENGTH',
+    process.env.SCOUT_NOTE_MAX_LENGTH,
+    2000,
+    { min: 1, integer: true },
+  ),
+  /** Maximum GraphQL selection-set nesting depth. */
+  graphqlMaxDepth: parseNumericEnv('GRAPHQL_MAX_DEPTH', process.env.GRAPHQL_MAX_DEPTH, 5, {
+    min: 1,
+    integer: true,
+  }),
+  /** Maximum GraphQL query cost per operation. */
+  graphqlMaxQueryCost: parseNumericEnv(
+    'GRAPHQL_MAX_QUERY_COST',
+    process.env.GRAPHQL_MAX_QUERY_COST,
+    135,
+    { min: 1, integer: true },
+  ),
   /** Lease expiry for pending idempotency claims (ms). A crashed request releases its claim after this window. */
   idempotencyLeaseMs: parseNumericEnv(
     'IDEMPOTENCY_LEASE_MS',
@@ -2071,6 +2097,7 @@ if (config.webhook.retryMaxDelayMs < config.webhook.retryBaseDelayMs) {
 }
 
 export default config;
+export { config };
 
 // ── Metrics protection warning ────────────────────────────────────────────
 //
