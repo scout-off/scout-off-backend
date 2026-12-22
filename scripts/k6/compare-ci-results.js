@@ -4,10 +4,18 @@
 const fs = require('fs');
 
 function metricValues(summary, metricName, scenario) {
-  const taggedName = Object.keys(summary.metrics ?? {}).find(
-    (name) => name.startsWith(`${metricName}{`) && name.includes(`scenario:${scenario}`),
-  );
-  const metric = taggedName ? summary.metrics[taggedName] : undefined;
+  const metrics = summary.metrics ?? {};
+  const scenarioTag = `scenario:${scenario}`;
+  const matchesScenario = (name) => {
+    if (!name.startsWith(`${metricName}{`) || !name.endsWith('}')) return false;
+    const tags = name
+      .slice(metricName.length + 1, -1)
+      .split(',')
+      .map((tag) => tag.trim());
+    return tags.includes(scenarioTag);
+  };
+  const taggedName = Object.keys(metrics).find(matchesScenario);
+  const metric = taggedName ? metrics[taggedName] : undefined;
   if (!metric?.values) {
     throw new Error(`Missing ${metricName} metric for scenario "${scenario}"`);
   }
@@ -122,6 +130,57 @@ function compareResults(baseline, candidate, budgets) {
         failures.push(
           `${scenario} did not record ${scenarioBudget.requiredCounter} ` +
             `(main ${baselineRequiredCount}, candidate ${candidateRequiredCount})`,
+        );
+      }
+    }
+
+    if (scenarioBudget.requiredCounters) {
+      for (const counter of scenarioBudget.requiredCounters) {
+        const baselineCount = finiteMetricValue(
+          metricValues(baseline, counter, scenario),
+          'count',
+          counter,
+          scenario,
+        );
+        const candidateCount = finiteMetricValue(
+          metricValues(candidate, counter, scenario),
+          'count',
+          counter,
+          scenario,
+        );
+        if (baselineCount <= 0 || candidateCount <= 0) {
+          failures.push(
+            `${scenario} did not record ${counter} ` +
+              `(main ${baselineCount}, candidate ${candidateCount})`,
+          );
+        }
+      }
+    }
+
+    if (scenarioBudget.maxP99RegressionPercent !== undefined) {
+      const baselineP99 = finiteMetricValue(
+        metricValues(baseline, 'http_req_duration', scenario),
+        'p(99)',
+        'http_req_duration',
+        scenario,
+      );
+      const candidateP99 = finiteMetricValue(
+        metricValues(candidate, 'http_req_duration', scenario),
+        'p(99)',
+        'http_req_duration',
+        scenario,
+      );
+      const p99Percent =
+        scenarioBudget.maxP99RegressionPercent ?? budgets.maxP99RegressionPercent;
+      const p99Ms = scenarioBudget.maxP99RegressionMs ?? budgets.maxP99RegressionMs ?? 0;
+      const p99Limit = Math.max(baselineP99 * (1 + p99Percent / 100), baselineP99 + p99Ms);
+      console.log(
+        `${scenario}: p99 ${baselineP99.toFixed(1)}ms -> ${candidateP99.toFixed(1)}ms ` +
+          `(budget ${p99Limit.toFixed(1)}ms)`,
+      );
+      if (candidateP99 > p99Limit) {
+        failures.push(
+          `${scenario} p99 exceeds its relative budget (${candidateP99}ms > ${p99Limit}ms)`,
         );
       }
     }

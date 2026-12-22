@@ -48,6 +48,8 @@ export const CONTRACT_ERRORS: Readonly<Record<number, ContractErrorMapping>> = {
     status: 500,
     message: 'Contract is not initialized',
   },
+  // Shared `Error::PlayerNotFound` — also returned by `subscription.pay_to_contact`
+  // when the target player is not registered in the register contract (#2066).
   3: { errorCode: ErrorCode.PLAYER_NOT_FOUND, status: 404, message: 'Player not found on-chain' },
   4: { errorCode: ErrorCode.NOT_FOUND, status: 404, message: 'Contract resource not found' },
   5: {

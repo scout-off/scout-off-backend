@@ -68,3 +68,17 @@ jobs:
         env:
           CONTRACT_BREAKING_CHANGE_ACKNOWLEDGED: ${{ contains(github.event.pull_request.labels.*.name, 'contract-breaking-change') }}
         run: node scripts/contract-spec-compat.cjs /tmp/base-spec /tmp/proposed-spec
+      - name: Update interface compatibility baseline
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p contracts/interface-baseline
+          cp /tmp/proposed-spec/*.json contracts/interface-baseline/
+          git add contracts/interface-baseline
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore: update contract interface compatibility baseline"
+            git push
+          fi

@@ -23,9 +23,38 @@ export interface OnChainMilestone {
   playerId: string;
   milestoneType: string;
   evidenceUri: string;
+  /** Lowercase hex SHA-256 of the canonical evidence bytes, or null for legacy records. */
+  evidenceHash: string | null;
   approved: boolean;
   approvedBy: string | null;
   ledger: number | null;
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Normalize the on-chain `evidence_hash` (BytesN<32>) into a lowercase hex string.
+ * Accepts a Uint8Array/Buffer, an array of byte numbers, or an already-hex string.
+ */
+export function normalizeEvidenceHash(raw: unknown): string | null {
+  if (raw == null) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) return null;
+    return trimmed;
+  }
+  if (raw instanceof Uint8Array) {
+    return raw.length > 0 ? toHex(raw) : null;
+  }
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return null;
+    return toHex(Uint8Array.from(raw.map((b) => Number(b) & 0xff)));
+  }
+  return null;
 }
 
 export interface PageResult<T> {
@@ -46,10 +75,87 @@ export function parseMilestonesFromNative(playerId: string, native: unknown): On
       playerId: String(rec.player_id ?? rec.playerId ?? playerId),
       milestoneType: String(rec.milestone_type ?? rec.milestoneType ?? ''),
       evidenceUri: String(rec.evidence_uri ?? rec.evidenceUri ?? ''),
+      evidenceHash: normalizeEvidenceHash(rec.evidence_hash ?? rec.evidenceHash),
       approved,
       approvedBy: approved ? String(rec.validator ?? rec.approvedBy ?? '') : null,
       ledger: submittedAt != null ? Number(submittedAt) : null,
     };
+  });
+}
+
+export interface SubmitMilestoneParams {
+  validator: string;
+  playerId: string;
+  milestoneType: string;
+  evidenceUri: string;
+  /** Lowercase hex SHA-256 of the canonical evidence bytes (64 hex chars). */
+  evidenceHash: string;
+}
+
+function parseEvidenceHashHex(evidenceHash: string): Buffer {
+  const normalized = (evidenceHash ?? '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalized)) {
+    throw new PaymentError('evidenceHash must be a 64-character hex SHA-256 digest', 'INVALID_ACCOUNT');
+  }
+  return Buffer.from(normalized, 'hex');
+}
+
+/**
+ * Submit a milestone with an on-chain evidence digest via `submit_milestone_v2`.
+ *
+ * The legacy `submit_milestone` entrypoint is intentionally not called here: new
+ * submissions must always bind the evidence URI to its SHA-256 digest.
+ */
+export async function submitMilestone(params: SubmitMilestoneParams): Promise<string> {
+  return tracer.startActiveSpan('stellar.submitMilestone', async (span) => {
+    span.setAttribute('stellar.contract_function', 'submit_milestone_v2');
+    span.setAttribute('stellar.player_id', params.playerId);
+    span.setAttribute('stellar.milestone_type', params.milestoneType);
+    try {
+      if (!params.playerId) {
+        throw new PaymentError('Missing playerId', 'INVALID_ACCOUNT');
+      }
+      if (!params.evidenceUri) {
+        throw new PaymentError('Missing evidenceUri', 'INVALID_ACCOUNT');
+      }
+      const hashBytes = parseEvidenceHashHex(params.evidenceHash);
+
+      const onChainPlayerId = await resolveOnChainPlayerId(params.playerId);
+      if (onChainPlayerId === null) {
+        throw new PaymentError('Player not found on-chain', 'MISSING_PLAYER');
+      }
+
+      const contract = new Contract(config.progressContractId);
+      const validatorKeypair = Keypair.fromSecret(params.validator);
+      const sourceAccount = await server.getAccount(validatorKeypair.publicKey());
+
+      const tx = createTxBuilder(sourceAccount)
+        .addOperation(
+          contract.call(
+            'submit_milestone_v2',
+            nativeToScVal(validatorKeypair.publicKey(), { type: 'address' }),
+            nativeToScVal(onChainPlayerId, { type: 'u64' }),
+            nativeToScVal(params.milestoneType, { type: 'symbol' }),
+            nativeToScVal(params.evidenceUri, { type: 'string' }),
+            nativeToScVal(hashBytes, { type: 'bytes' }),
+          ),
+        )
+        .setTimeout(30)
+        .build();
+
+      const prepared = await server.prepareTransaction(tx);
+      prepared.sign(validatorKeypair);
+      const response = await server.submitTransaction(prepared);
+      span.setAttribute('stellar.tx_hash', response.hash);
+      return response.hash;
+    } catch (err) {
+      span.recordException(err as Error);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
+      span.setAttribute('error.type', (err as Error).name);
+      throw err;
+    } finally {
+      span.end();
+    }
   });
 }
 

@@ -163,6 +163,42 @@ export interface EventsPageFilter {
   type?: ContractEventType;
   startDate?: Date;
   endDate?: Date;
+  /** Inclusive lower bound on `events.ledger`. */
+  fromLedger?: number;
+  /** Inclusive upper bound on `events.ledger`. */
+  toLedger?: number;
+}
+
+/**
+ * Append the shared `type` / `created_at` / `ledger` predicates for an
+ * {@link EventsPageFilter} to `clauses`/`params`. Kept in one place so the
+ * offset, keyset, count and iterable queries stay in lockstep.
+ */
+function appendEventsPageFilter(
+  filter: EventsPageFilter,
+  clauses: string[],
+  params: unknown[],
+): void {
+  if (filter.type) {
+    clauses.push('type = ?');
+    params.push(filter.type);
+  }
+  if (filter.startDate) {
+    clauses.push('created_at >= ?');
+    params.push(filter.startDate.getTime());
+  }
+  if (filter.endDate) {
+    clauses.push('created_at <= ?');
+    params.push(filter.endDate.getTime());
+  }
+  if (filter.fromLedger !== undefined) {
+    clauses.push('ledger >= ?');
+    params.push(filter.fromLedger);
+  }
+  if (filter.toLedger !== undefined) {
+    clauses.push('ledger <= ?');
+    params.push(filter.toLedger);
+  }
 }
 
 /**
@@ -226,18 +262,7 @@ export function getEventsPageKeyset(
   const clauses: string[] = [];
   const params: unknown[] = [];
 
-  if (filter.type) {
-    clauses.push('type = ?');
-    params.push(filter.type);
-  }
-  if (filter.startDate) {
-    clauses.push('created_at >= ?');
-    params.push(filter.startDate.getTime());
-  }
-  if (filter.endDate) {
-    clauses.push('created_at <= ?');
-    params.push(filter.endDate.getTime());
-  }
+  appendEventsPageFilter(filter, clauses, params);
   if (afterCursor) {
     // Keyset condition: rows that come before the cursor in DESC order
     clauses.push('(ledger < ? OR (ledger = ? AND id < ?))');
@@ -250,7 +275,7 @@ export function getEventsPageKeyset(
   params.push(fetchLimit);
 
   const sql =
-    'SELECT id, type, ledger, payload, created_at FROM events ' +
+    'SELECT id, type, ledger, payload, created_at, contract_id, tx_hash FROM events ' +
     where +
     ' ORDER BY ledger DESC, id DESC LIMIT ?';
 
@@ -260,6 +285,8 @@ export function getEventsPageKeyset(
     ledger: number;
     payload: string;
     created_at: number | null;
+    contract_id: string | null;
+    tx_hash: string | null;
   }>;
 
   const hasMore = rawRows.length > limit;
@@ -270,6 +297,8 @@ export function getEventsPageKeyset(
     ledger: r.ledger,
     createdAt: r.created_at,
     payload: JSON.parse(r.payload) as Record<string, unknown>,
+    contractId: r.contract_id,
+    txHash: r.tx_hash,
   }));
 
   let nextCursor: EventsCursor | null = null;
@@ -287,6 +316,10 @@ export interface EventExportRow {
   ledger: number;
   createdAt: number | null;
   payload: Record<string, unknown>;
+  /** `events.contract_id` — the contract that emitted the event, when recorded. */
+  contractId?: string | null;
+  /** `events.tx_hash` — the transaction that emitted the event, when recorded. */
+  txHash?: string | null;
 }
 
 /**
@@ -299,18 +332,7 @@ export function countEventsFiltered(filter: EventsPageFilter): number {
   const clauses: string[] = [];
   const params: unknown[] = [];
 
-  if (filter.type) {
-    clauses.push('type = ?');
-    params.push(filter.type);
-  }
-  if (filter.startDate) {
-    clauses.push('created_at >= ?');
-    params.push(filter.startDate.getTime());
-  }
-  if (filter.endDate) {
-    clauses.push('created_at <= ?');
-    params.push(filter.endDate.getTime());
-  }
+  appendEventsPageFilter(filter, clauses, params);
 
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
   const sql = 'SELECT COUNT(*) AS count FROM events ' + where;
@@ -340,22 +362,11 @@ export function getEventsPage(
   const clauses: string[] = [];
   const params: unknown[] = [];
 
-  if (filter.type) {
-    clauses.push('type = ?');
-    params.push(filter.type);
-  }
-  if (filter.startDate) {
-    clauses.push('created_at >= ?');
-    params.push(filter.startDate.getTime());
-  }
-  if (filter.endDate) {
-    clauses.push('created_at <= ?');
-    params.push(filter.endDate.getTime());
-  }
+  appendEventsPageFilter(filter, clauses, params);
 
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
   const sql =
-    'SELECT type, ledger, payload, created_at FROM events ' +
+    'SELECT type, ledger, payload, created_at, contract_id, tx_hash FROM events ' +
     where +
     ` ORDER BY ${EVENTS_ORDER_BY_SQL} LIMIT ? OFFSET ?`;
   params.push(limit, offset);
@@ -365,6 +376,8 @@ export function getEventsPage(
     ledger: number;
     payload: string;
     created_at: number | null;
+    contract_id: string | null;
+    tx_hash: string | null;
   }>;
 
   return rows.map((r) => ({
@@ -372,6 +385,8 @@ export function getEventsPage(
     ledger: r.ledger,
     createdAt: r.created_at,
     payload: JSON.parse(r.payload),
+    contractId: r.contract_id,
+    txHash: r.tx_hash,
   }));
 }
 
@@ -391,22 +406,11 @@ export function* getEventsIterable(
   const clauses: string[] = [];
   const params: unknown[] = [];
 
-  if (filter.type) {
-    clauses.push('type = ?');
-    params.push(filter.type);
-  }
-  if (filter.startDate) {
-    clauses.push('created_at >= ?');
-    params.push(filter.startDate.getTime());
-  }
-  if (filter.endDate) {
-    clauses.push('created_at <= ?');
-    params.push(filter.endDate.getTime());
-  }
+  appendEventsPageFilter(filter, clauses, params);
 
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
   const sql =
-    'SELECT type, ledger, payload, created_at FROM events ' +
+    'SELECT type, ledger, payload, created_at, contract_id, tx_hash FROM events ' +
     where +
     ` ORDER BY ${EVENTS_ORDER_BY_SQL}`;
 
@@ -416,6 +420,8 @@ export function* getEventsIterable(
     ledger: number;
     payload: string;
     created_at: number | null;
+    contract_id: string | null;
+    tx_hash: string | null;
   }>;
 
   for (const row of iterator) {
@@ -424,6 +430,8 @@ export function* getEventsIterable(
       ledger: row.ledger,
       createdAt: row.created_at,
       payload: JSON.parse(row.payload),
+      contractId: row.contract_id,
+      txHash: row.tx_hash,
     };
   }
 }

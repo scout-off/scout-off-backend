@@ -1,10 +1,16 @@
 import { createHash, randomUUID } from 'crypto';
 import { mkdir, open, unlink, realpath } from 'fs/promises';
 import path from 'path';
+import { gzipSync } from 'zlib';
 import config from '../config';
 import { AuditLogRow, getDriver, purgeExpiredIdempotencyKeys } from '../db';
 import { DbTxHandle } from '../db/driver';
-import { RetentionPolicy, retentionTargets } from '../retentionPolicy';
+import {
+  isAuthoritativeEventType,
+  nonAuthoritativeEventTypes as NON_AUTHORITATIVE_EVENT_TYPES,
+  RetentionPolicy,
+  retentionTargets,
+} from '../retentionPolicy';
 import {
   auditChainContent,
   canonicalJSON,
@@ -27,12 +33,32 @@ export interface RetentionResult {
   eligible: number;
   deleted: number;
   batches: number;
+  /** Events that will be archived (not deleted) because they are authoritative. */
+  archived?: number;
+  /** Events that will be deleted because they are non-authoritative. */
+  deletable?: number;
+  /** True when the policy archives instead of deleting. */
+  archiveOnly?: boolean;
+}
+export interface EventRetentionImpact {
+  authoritativeEligible: number;
+  nonAuthoritativeEligible: number;
+  byType: Record<string, number>;
+  allowEventDelete: boolean;
+  archiveOnly: boolean;
+}
+
+function eventTypeFilter(): string {
+  // Only explicitly non-authoritative types may ever be deleted. Everything
+  // else (including unknown/future types) is treated as authoritative.
+  const placeholders = NON_AUTHORITATIVE_EVENT_TYPES.map(() => '?').join(',');
+  return ` AND type IN (${placeholders})`;
 }
 
 function predicate(policy: RetentionPolicy): string {
   const extra =
     policy.table === 'events'
-      ? " AND type NOT IN ('role_granted', 'role_revoked', 'role_admin_changed')"
+      ? eventTypeFilter()
       : policy.table === 'webhook_dead_letters'
         ? " AND locked_by IS NULL AND status <> 'in_progress'"
         : policy.table === 'data_export_jobs'
@@ -46,11 +72,22 @@ function predicate(policy: RetentionPolicy): string {
       : policy.column;
   return `${column} < ?${extra}`;
 }
+function predicateParams(policy: RetentionPolicy): unknown[] {
+  return policy.table === 'events' ? [...NON_AUTHORITATIVE_EVENT_TYPES] : [];
+}
 function cutoff(policy: RetentionPolicy, now: number): number | string {
   const ms = now - policy.days * DAY_MS;
-  return retentionTargets[policy.table].clock === 'iso'
-    ? new Date(ms).toISOString().replace('T', ' ')
-    : ms;
+  const clock = retentionTargets[policy.table].clock;
+  if (clock === 'iso') return new Date(ms).toISOString().replace('T', ' ');
+  if (clock === 's') return Math.floor(now / 1000) - policy.days * 86400;
+  return ms;
+}
+
+/** Authoritative events are archived rather than deleted unless explicitly allowed. */
+function shouldArchiveEvents(policy: RetentionPolicy): boolean {
+  if (policy.table !== 'events') return false;
+  if (policy.strategy === 'archive-with-checkpoint') return true;
+  return !config.retention.allowEventDelete;
 }
 
 async function selectBatch(
@@ -80,8 +117,61 @@ async function selectBatch(
   return tx.all<Row>(
     // sql-injection-ok: table/key/predicate come from the retentionTargets allowlist; values are bound.
     `SELECT * FROM ${policy.table} WHERE ${predicate(policy)} ORDER BY ${key} LIMIT ?${lock}`,
-    [before, config.retention.batchSize],
+    [before, ...predicateParams(policy), config.retention.batchSize],
   );
+}
+
+/**
+ * Select the next batch of authoritative events to archive. These are events
+ * older than the cutoff whose type is NOT in the non-authoritative allowlist.
+ */
+async function selectAuthoritativeEventBatch(
+  tx: DbTxHandle,
+  policy: RetentionPolicy,
+  before: string | number,
+): Promise<Row[]> {
+  const key = retentionTargets[policy.table].key;
+  const placeholders = NON_AUTHORITATIVE_EVENT_TYPES.map(() => '?').join(',');
+  const lock = config.dbDriver === 'postgres' ? ' FOR UPDATE' : '';
+  return tx.all<Row>(
+    // sql-injection-ok: table/key from the retentionTargets allowlist; type list is bound.
+    `SELECT * FROM events WHERE REPLACE(created_at, 'T', ' ') < ? AND type NOT IN (${placeholders}) ORDER BY ${key} LIMIT ?${lock}`,
+    [before, ...NON_AUTHORITATIVE_EVENT_TYPES, config.retention.batchSize],
+  );
+}
+
+async function archiveEvents(rows: Row[]): Promise<AuditCheckpoint> {
+  if (!config.retention.checkpointKey)
+    throw new Error('Event retention archiving requires a signing key');
+  await mkdir(config.retention.archiveDir, { recursive: true, mode: 0o700 });
+  const filename = `events-${randomUUID()}.ndjson.gz`;
+  const ndjson = rows.map((row) => canonicalJSON(row)).join('\n') + '\n';
+  const compressed = gzipSync(Buffer.from(ndjson, 'utf8'));
+  const handle = await open(checkpointArchivePath(filename), 'wx', 0o600);
+  try {
+    await handle.writeFile(compressed);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  if (process.platform !== 'win32') {
+    const directory = await open(config.retention.archiveDir, 'r');
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  }
+  const last = rows[rows.length - 1];
+  const content = {
+    last_id: Number(last.id),
+    last_hash: createHash('sha256').update(ndjson).digest('hex'),
+    previous_hash: GENESIS_HASH,
+    archive_file: filename,
+    archive_sha256: createHash('sha256').update(compressed).digest('hex'),
+    created_at: new Date().toISOString(),
+  };
+  return { ...content, signature: signCheckpoint(content) };
 }
 
 async function archiveAudit(rows: Row[], previousHash: string): Promise<AuditCheckpoint> {
@@ -155,6 +245,7 @@ async function pruneBatch(policy: RetentionPolicy, before: string | number): Pro
   const driver = getDriver();
   let archive: AuditCheckpoint | undefined;
   let archivedRows: Row[] | undefined;
+  const archiveEventsMode = shouldArchiveEvents(policy);
   if (policy.table === 'audit_log') {
     if (!config.retention.checkpointKey) throw new Error('Audit retention requires a signing key');
     const snapshot = await driver.transaction(async (tx) => {
@@ -167,44 +258,78 @@ async function pruneBatch(policy: RetentionPolicy, before: string | number): Pro
     if (!snapshot.rows.length) return 0;
     archivedRows = snapshot.rows;
     archive = await archiveAudit(snapshot.rows, snapshot.checkpoint?.last_hash ?? GENESIS_HASH);
+  } else if (archiveEventsMode) {
+    const snapshot = await driver.transaction(async (tx) => {
+      await tx.lockForWrite('events');
+      return selectAuthoritativeEventBatch(tx, policy, before);
+    });
+    if (!snapshot.length) return 0;
+    archivedRows = snapshot;
+    archive = await archiveEvents(snapshot);
   }
   return driver.transaction(async (tx) => {
     await tx.lockForWrite('retention');
     if (policy.table === 'audit_log') await tx.lockForWrite('audit_log');
+    if (policy.table === 'events' && archiveEventsMode) await tx.lockForWrite('events');
     if (policy.table === 'idempotency_keys')
       return purgeExpiredIdempotencyKeys(Number(before), config.retention.batchSize, tx);
-    const rows = await selectBatch(tx, policy, before);
+    const rows =
+      policy.table === 'events' && archiveEventsMode
+        ? await selectAuthoritativeEventBatch(tx, policy, before)
+        : await selectBatch(tx, policy, before);
     if (!rows.length) return 0;
     if (archive) {
-      const previous = await latestAuditCheckpoint(tx);
-      if (
-        canonicalJSON(rows) !== canonicalJSON(archivedRows) ||
-        (previous?.last_hash ?? GENESIS_HASH) !== archive.previous_hash
-      ) {
-        // Another process made progress while this process wrote its archive.
-        // Leave the harmless orphan; do not prune a different prefix.
-        return 0;
+      if (policy.table === 'events') {
+        if (canonicalJSON(rows) !== canonicalJSON(archivedRows)) {
+          // Another process made progress while this process wrote its archive.
+          // Leave the harmless orphan; do not prune a different prefix.
+          return 0;
+        }
+        await tx.run(
+          `INSERT INTO audit_checkpoints
+          (last_id, last_hash, previous_hash, archive_file, archive_sha256, created_at, signature) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            archive.last_id,
+            archive.last_hash,
+            archive.previous_hash,
+            archive.archive_file,
+            archive.archive_sha256,
+            archive.created_at,
+            archive.signature,
+          ],
+        );
+      } else {
+        const previous = await latestAuditCheckpoint(tx);
+        if (
+          canonicalJSON(rows) !== canonicalJSON(archivedRows) ||
+          (previous?.last_hash ?? GENESIS_HASH) !== archive.previous_hash
+        ) {
+          // Another process made progress while this process wrote its archive.
+          // Leave the harmless orphan; do not prune a different prefix.
+          return 0;
+        }
+        await tx.run(
+          `INSERT INTO audit_checkpoints
+          (last_id, last_hash, previous_hash, archive_file, archive_sha256, created_at, signature) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            archive.last_id,
+            archive.last_hash,
+            archive.previous_hash,
+            archive.archive_file,
+            archive.archive_sha256,
+            archive.created_at,
+            archive.signature,
+          ],
+        );
       }
-      await tx.run(
-        `INSERT INTO audit_checkpoints
-        (last_id, last_hash, previous_hash, archive_file, archive_sha256, created_at, signature) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [
-          archive.last_id,
-          archive.last_hash,
-          archive.previous_hash,
-          archive.archive_file,
-          archive.archive_sha256,
-          archive.created_at,
-          archive.signature,
-        ],
-      );
     }
     if (policy.table === 'profile_views') {
+      const secondsPerDay = retentionTargets[policy.table].clock === 's' ? 86400 : DAY_MS;
       for (const row of rows) {
         await tx.run(
           `INSERT INTO profile_view_daily (player_id, scout_wallet, day, view_count) VALUES (?, ?, ?, 1)
           ON CONFLICT (player_id, scout_wallet, day) DO UPDATE SET view_count = profile_view_daily.view_count + 1`,
-          [row.player_id, row.scout_wallet, Math.floor(Number(row.viewed_at) / DAY_MS)],
+          [row.player_id, row.scout_wallet, Math.floor(Number(row.viewed_at) / secondsPerDay)],
         );
       }
     }
@@ -216,6 +341,11 @@ async function pruneBatch(policy: RetentionPolicy, before: string | number): Pro
     }
     const key = retentionTargets[policy.table].key;
     const ids = rows.map((row) => row[key]);
+    if (policy.table === 'events' && archiveEventsMode) {
+      // Authoritative events are archived, never deleted. Role memberships are
+      // derived from events, so they must survive retention untouched.
+      return 0;
+    }
     if (policy.table === 'audit_log') {
       // SQLite deployments may not have foreign_keys enabled; never rely on
       // cascading deletion to enforce the PII retention boundary.
@@ -234,6 +364,48 @@ async function pruneBatch(policy: RetentionPolicy, before: string | number): Pro
   });
 }
 
+/**
+ * Compute the impact of event retention without mutating anything. Used by
+ * `GET /api/admin/retention/dry-run` to show what would be archived vs deleted.
+ */
+export async function getEventRetentionImpact(now = Date.now()): Promise<EventRetentionImpact> {
+  const policy = config.retention.policies.find((p) => p.table === 'events');
+  const allowEventDelete = config.retention.allowEventDelete;
+  if (!policy) {
+    return {
+      authoritativeEligible: 0,
+      nonAuthoritativeEligible: 0,
+      byType: {},
+      allowEventDelete,
+      archiveOnly: true,
+    };
+  }
+  const before = cutoff(policy, now);
+  const placeholders = NON_AUTHORITATIVE_EVENT_TYPES.map(() => '?').join(',');
+  const rows = await getDriver().all<{ type: string; count: string | number }>(
+    // sql-injection-ok: type list is bound; table is fixed.
+    `SELECT type, COUNT(*) AS count FROM events WHERE REPLACE(created_at, 'T', ' ') < ? GROUP BY type`,
+    [before],
+  );
+  const byType: Record<string, number> = {};
+  let authoritativeEligible = 0;
+  let nonAuthoritativeEligible = 0;
+  for (const row of rows) {
+    const count = Number(row.count ?? 0);
+    byType[row.type] = count;
+    if (isAuthoritativeEventType(row.type)) authoritativeEligible += count;
+    else nonAuthoritativeEligible += count;
+  }
+  void placeholders;
+  return {
+    authoritativeEligible,
+    nonAuthoritativeEligible,
+    byType,
+    allowEventDelete,
+    archiveOnly: !allowEventDelete,
+  };
+}
+
 let running = false;
 let stopping = false;
 /** Dry runs issue SELECTs only, including no filesystem writes or metric changes. */
@@ -247,14 +419,29 @@ export async function runRetention(dryRun = false, now = Date.now()): Promise<Re
       const count = await getDriver().get<{ count: string | number }>(
         // sql-injection-ok: table/predicate come from the retentionTargets allowlist; values are bound.
         `SELECT COUNT(*) AS count FROM ${policy.table} WHERE ${predicate(policy)}`,
-        [before],
+        [before, ...predicateParams(policy)],
       );
-      const result = {
+      const result: RetentionResult = {
         table: policy.table,
         eligible: Number(count?.count ?? 0),
         deleted: 0,
         batches: 0,
       };
+      if (policy.table === 'events') {
+        const archiveOnly = shouldArchiveEvents(policy);
+        result.archiveOnly = archiveOnly;
+        if (archiveOnly) {
+          const authCount = await getDriver().get<{ count: string | number }>(
+            // sql-injection-ok: type list is bound; table is fixed.
+            `SELECT COUNT(*) AS count FROM events WHERE REPLACE(created_at, 'T', ' ') < ? AND type NOT IN (${NON_AUTHORITATIVE_EVENT_TYPES.map(() => '?').join(',')})`,
+            [before, ...NON_AUTHORITATIVE_EVENT_TYPES],
+          );
+          result.archived = Number(authCount?.count ?? 0);
+          result.deletable = result.eligible;
+        } else {
+          result.deletable = result.eligible;
+        }
+      }
       results.push(result);
       if (dryRun) continue;
       for (let batch = 0; batch < config.retention.maxBatches && !stopping; batch++) {

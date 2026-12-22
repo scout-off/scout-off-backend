@@ -21,11 +21,33 @@ export const typeDefs = /* GraphQL */ `
     milestones: [Milestone!]!
   }
 
+  """
+  Sort field for the players list. Mirrors REST GET /api/players "sortBy".
+  """
+  enum PlayerSortBy {
+    relevance
+    tier
+    region
+    created_at
+  }
+
+  """
+  Sort direction for the players list. Mirrors REST GET /api/players "sortOrder".
+  """
+  enum SortOrder {
+    asc
+    desc
+  }
+
   type PageInfo {
     total: Int!
     page: Int!
     pageSize: Int!
     pages: Int!
+    hasNextPage: Boolean!
+    hasPreviousPage: Boolean!
+    startCursor: String
+    endCursor: String
   }
 
   type PlayerConnection {
@@ -38,6 +60,7 @@ export const typeDefs = /* GraphQL */ `
     playerId: String!
     milestoneType: String
     evidenceUri: String
+    evidenceHash: String
     approved: Boolean
     approvedBy: String
     submittedAt: Int
@@ -70,6 +93,68 @@ export const typeDefs = /* GraphQL */ `
     created_at: Int!
   }
 
+  type Bookmark {
+    id: ID!
+    scout_wallet: String!
+    player_id: String!
+    folder_id: String
+    note: String
+    created_at: Int!
+    player: Player
+  }
+
+  type BookmarkFolder {
+    id: ID!
+    scout_wallet: String!
+    name: String!
+    description: String
+    created_at: Int!
+    updated_at: Int
+    bookmarkCount: Int!
+  }
+
+  type SavedSearch {
+    id: ID!
+    scout_wallet: String!
+    name: String!
+    filters: String
+    created_at: Int!
+    updated_at: Int
+  }
+
+  type Recommendation {
+    id: ID!
+    scout_wallet: String!
+    player_id: String!
+    score: Float
+    reason: String
+    created_at: Int!
+    player: Player
+  }
+
+  type CursorPageInfo {
+    hasNextPage: Boolean!
+    endCursor: String
+  }
+
+  type BookmarkConnection {
+    nodes: [Bookmark!]!
+    pageInfo: CursorPageInfo!
+  }
+
+  type RecommendationConnection {
+    nodes: [Recommendation!]!
+    pageInfo: CursorPageInfo!
+  }
+
+  type Scout {
+    wallet: String!
+    bookmarks(folderId: String, first: Int, after: String): BookmarkConnection!
+    bookmarkFolders: [BookmarkFolder!]!
+    savedSearches: [SavedSearch!]!
+    recommendations(first: Int, after: String): RecommendationConnection!
+  }
+
   type Query {
     """
     Fetch a single player by ID. Returns null if not found or deactivated.
@@ -78,14 +163,20 @@ export const typeDefs = /* GraphQL */ `
 
     """
     Paginated player list with optional region/position/minTier filters.
-    Mirrors GET /api/players.
+    Mirrors GET /api/players, including sortBy/sortOrder and Relay-style
+    cursor pagination (first/after). "page"/"pageSize" are deprecated but
+    still supported.
     """
     players(
       region: String
       position: String
       minTier: Int
-      page: Int
-      pageSize: Int
+      sortBy: PlayerSortBy
+      sortOrder: SortOrder
+      first: Int
+      after: String
+      page: Int @deprecated(reason: "Use first/after cursor pagination")
+      pageSize: Int @deprecated(reason: "Use first/after cursor pagination")
     ): PlayerConnection!
 
     """
@@ -97,5 +188,11 @@ export const typeDefs = /* GraphQL */ `
     Active subscription status for a scout wallet.
     """
     scoutSubscription(wallet: String!): ScoutSubscription
+
+    """
+    Scout-owned read models (bookmarks, folders, saved searches, recommendations).
+    Only accessible to the wallet owner or an admin.
+    """
+    scout(wallet: String!): Scout
   }
 `;

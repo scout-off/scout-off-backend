@@ -117,17 +117,118 @@ Admin users cannot anonymize on behalf of a player — this is a self-service
 action only. For admin-initiated deactivation (without full PII scrub), use
 `POST /api/admin/players/:playerId/deactivate`.
 
+## Scout account erasure (#2027)
+
+Scouts (recruiters) can request full erasure of their off-chain wallet data via
+`POST /api/scouts/:wallet/erase` (self-service, requires a fresh SEP-10 token
+issued within the configured re-confirmation window) or the admin variant
+`POST /api/admin/scouts/:wallet/erase`. Both flows share one per-table data
+inventory (`src/utils/scoutDataInventory.ts`) with the data-export flow (#1497),
+so erasure and export always agree on which tables hold scout data.
+
+### Per-table decision
+
+| Table                     | Decision      | Detail                                                                                                                       |
+| ------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `scout_bookmarks`         | Delete        | All rows for the wallet                                                                                                      |
+| `bookmark_folders`        | Delete        | All rows for the wallet                                                                                                      |
+| `scout_player_notes`      | Delete        | Ciphertext rows deleted; per-scout key material rotated (crypto-shred) so any residual copy is unrecoverable                 |
+| `scout_saved_searches`    | Delete        | All rows for the wallet                                                                                                      |
+| `saved_search_notifications` | Delete     | All rows for the wallet                                                                                                      |
+| `api_keys`                | Delete        | All keys for the wallet (immediate revocation)                                                                               |
+| `webhook_subscriptions`   | Delete        | All subscriptions for the wallet                                                                                             |
+| `webhook_deliveries`      | Delete        | All deliveries for the wallet's subscriptions                                                                                |
+| `webhook_dead_letters`    | Delete        | All dead letters for the wallet's subscriptions                                                                              |
+| `wallet_token_sessions`   | Delete        | All sessions for the wallet                                                                                                  |
+| `idempotency_keys`        | Delete        | All keys scoped to the wallet                                                                                                |
+| `profile_views`           | Pseudonymize  | Viewer wallet replaced with a salted hash of the wallet id; player reference and timestamp retained for aggregate counts    |
+| `contact_unlocks`         | Pseudonymize  | Amounts and on-chain tx refs retained; wallet replaced with a salted hash                                                    |
+| `subscriptions`           | Pseudonymize  | Amounts and on-chain tx refs retained; wallet replaced with a salted hash                                                    |
+| `audit_log`               | Retain        | Hash-chained rows are never mutated; PII is redacted via the `audit_log_pii` side table (migration `030_audit_log_pii`)     |
+
+The salt used for pseudonymization is a server-side secret; hashes are not
+reversible and are not comparable across environments.
+
+### Crypto-shredding of encrypted notes
+
+Scout notes are encrypted at rest with AES-256-GCM (`src/utils/fieldCipher.ts`,
+purpose `notes`). Erasure deletes the ciphertext rows **and** rotates any
+per-scout key material, so even a stale backup of the ciphertext cannot be
+decrypted. This is the strongest available guarantee for encrypted fields.
+
+### Token revocation and SSE termination
+
+Erasure adds the wallet to `tokenBlocklist` (revoking all outstanding JWTs and
+SEP-10 tokens) and closes any open SSE sessions for the wallet before returning.
+
+### Idempotency and resumability
+
+The erasure runs as a single database transaction where possible. Long-running
+parts (e.g. key rotation, external unpins) are executed as a resumable job with
+persisted status, so a retry resumes rather than restarts. Running erasure a
+second time succeeds and reports zero changes.
+
+### Audit
+
+Each erasure writes an `audit_log` entry with the actor, timestamp and
+per-table counts only — never the erased data itself.
+
+### On-chain data cannot be erased
+
+Scout activity that touches the Soroban smart contract (transaction hashes,
+on-chain references in `contact_unlocks` and `subscriptions`) is immutable and
+**cannot** be erased. Erasure pseudonymizes the off-chain wallet reference
+while retaining the on-chain transaction reference and amount, as required for
+financial record-keeping.
+
 ## Retention and archives (#1506)
 
 Retention is opt-in (`RETENTION_ENABLED=false` by default). Once enabled, the
 default policies keep detailed profile views for 180 days, webhook attempts for
-30 days, security events and unclaimed dead letters for 90 days, and indexed
-events and live audit records for 365 days. Expired idempotency responses and
-completed/failed data-export jobs are removed at their existing `expires_at`
-deadline (no extra retention days). Pending exports, claimed dead letters,
-rows with null timestamps, and role events used to derive live role membership
-are preserved. `RETENTION_POLICIES` replaces the whole policy list; see the
-runbook for its JSON format and the bounded scheduler settings.
+30 days, security events and unclaimed dead letters for 90 days, and live audit
+records for 365 days. Expired idempotency responses and completed/failed
+data-export jobs are removed at their existing `expires_at` deadline (no extra
+retention days). Pending exports, claimed dead letters, and rows with null
+timestamps are preserved. `RETENTION_POLICIES` replaces the whole policy list;
+see the runbook for its JSON format and the bounded scheduler settings.
+
+### Event retention (#2026)
+
+The `events` table is the only durable copy of chain history (Soroban RPC keeps
+only a short window), so it is **not** deleted by the default policies. Event
+types are classified as either authoritative or non-authoritative:
+
+- **Authoritative** types (`player_registered`, `milestone_*`, `role_*`,
+  `scout_subscribed`, and any other type that feeds a projection, statistic or
+  rebuild path) are never deleted. If a policy targets them, they are archived
+  with `archive-with-checkpoint` — the same mechanism used for `audit_log`:
+  compressed NDJSON written to durable storage first, then an HMAC-SHA256
+  checkpoint binding the archive digest, row range and boundary hash, and only
+  then the rows are removed. Archived events can be re-imported by the
+  `scripts/import-event-archive.ts` script and verified against the checkpoint.
+- **Non-authoritative** (purely informational) types may be deleted outright
+  once they are older than the policy window.
+
+Derived state is persisted rather than computed from `events` at query time:
+`contract_role_memberships` is now a table maintained by the indexer (with a
+rebuild path from archived and live events), so role grants older than the
+retention window survive retention. Admin/validator statistics and
+recommendations read the persisted projections.
+
+Startup config validation rejects any `RETENTION_POLICIES` entry that would
+delete authoritative event types, with an explicit error naming the offending
+types. Operators who accept the loss of rebuildability can override this by
+setting `RETENTION_ALLOW_EVENT_DELETE=true`; doing so is recorded in the audit
+log. `GET /api/admin/retention/dry-run` reports, per policy, how many rows would
+be deleted versus archived and lists the authoritative event types affected, so
+the impact can be reviewed before enabling retention.
+
+Archived event history and its checkpoints have no automatic deletion policy:
+retain them together with the signing key for as long as the live projections
+or rebuild paths depend on them. Event payloads may still contain PII that was
+redacted in place (see the table above); treat archives as personal data under
+the same lawful basis and handle erasure requests against archives through the
+organization's approved process rather than editing an archive in place.
 
 Old profile views become daily counts per player and viewer in
 `profile_view_daily`. This preserves both lifetime views and exact unique

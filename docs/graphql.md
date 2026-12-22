@@ -92,6 +92,61 @@ type TrialOffer {
   created_at: Int!
 }
 
+type Bookmark {
+  id: ID!
+  scout_wallet: String!
+  player_id: String!
+  folder_id: String
+  note: String
+  created_at: Int!
+  player: Player
+}
+
+type BookmarkFolder {
+  id: ID!
+  scout_wallet: String!
+  name: String!
+  created_at: Int!
+  updated_at: Int
+}
+
+type SavedSearch {
+  id: ID!
+  scout_wallet: String!
+  name: String!
+  filters: String
+  created_at: Int!
+  updated_at: Int
+}
+
+type Recommendation {
+  id: ID!
+  scout_wallet: String!
+  player_id: String!
+  score: Float
+  reason: String
+  created_at: Int!
+  player: Player
+}
+
+type BookmarkConnection {
+  nodes: [Bookmark!]!
+  pageInfo: PageInfo!
+}
+
+type RecommendationConnection {
+  nodes: [Recommendation!]!
+  pageInfo: PageInfo!
+}
+
+type Scout {
+  wallet: String!
+  bookmarks(folderId: ID, first: Int, after: String): BookmarkConnection!
+  bookmarkFolders: [BookmarkFolder!]!
+  savedSearches: [SavedSearch!]!
+  recommendations(first: Int, after: String): RecommendationConnection!
+}
+
 type Query {
   player(id: ID!): Player
   players(
@@ -103,12 +158,39 @@ type Query {
   ): PlayerConnection!
   milestones(playerId: ID!): [Milestone!]!
   scoutSubscription(wallet: String!): ScoutSubscription
+  scout(wallet: String!): Scout
 }
 ```
 
 `ContactUnlock` and `TrialOffer` are schema types reserved for the API
 surface but are not currently returned by a root query. There are no
 mutations.
+
+### Scout read models
+
+`scout(wallet)` exposes the scout-owned read models that back the scout UI,
+with the same data as their REST counterparts:
+
+| Field                         | Arguments                        | REST counterpart                          |
+| ----------------------------- | -------------------------------- | ----------------------------------------- |
+| `Scout.bookmarks`            | `folderId`, `first`, `after`     | Bookmark list endpoints                   |
+| `Scout.bookmarkFolders`      | none                             | Bookmark folder list endpoint             |
+| `Scout.savedSearches`        | none                             | Saved search list endpoint                |
+| `Scout.recommendations`      | `first`, `after`                 | Recommendation list endpoint              |
+
+`bookmarks` and `recommendations` are cursor-paginated connections: `first`
+defaults to 20 and is clamped to 1 through 100, and `after` is the opaque
+cursor from the previous page's `pageInfo`. `folderId` optionally restricts
+bookmarks to a single folder. `bookmarkFolders` and `savedSearches` return
+complete lists.
+
+`Bookmark.player` and `Recommendation.player` resolve the referenced player
+through the GraphQL player loader, so selecting them across a page does not
+issue one query per row. They return `null` when the player is hidden from
+the caller.
+
+These fields are read-only; bookmark, folder, saved search, and
+recommendation mutations are out of scope and remain on REST.
 
 ### Example query
 
@@ -161,11 +243,23 @@ missing required scope returns `UNAUTHORIZED` and includes
 | `Query.milestones`        | Public for active players; owner or admin may access deactivated players       | `read:milestones`        |
 | `Query.player.milestones` | Public for active players; owner or admin may access deactivated players       | `read:milestones`        |
 | `Query.scoutSubscription` | Required; a scout may query only its own wallet, an admin may query any wallet | `read:subscription`      |
+| `Query.scout`             | Required; a scout may query only its own wallet, an admin may query any wallet | `read:bookmarks`         |
+| `Scout.bookmarks`         | Same as `Query.scout`                                                          | `read:bookmarks`         |
+| `Scout.bookmarkFolders`   | Same as `Query.scout`                                                          | `read:bookmarks`         |
+| `Scout.savedSearches`     | Same as `Query.scout`                                                          | `read:saved_searches`    |
+| `Scout.recommendations`   | Same as `Query.scout`                                                          | `read:recommendations`   |
 
 The milestone access decision matches REST: an inaccessible deactivated
 player produces `NOT_FOUND` for the root `milestones` query, and is hidden by
 `player` (which returns `null`). A player owner is identified by the JWT
 account matching the player's wallet; API keys represent scout accounts.
+
+`scout` uses the same authorization rule as `scoutSubscription`: the caller
+must be authenticated, and a scout may only query its own wallet while an
+admin may query any wallet. A non-owner receives `UNAUTHORIZED` (FORBIDDEN).
+Each `Scout` field additionally enforces the restricted API-key scope listed
+above, matching the scope required by the corresponding REST endpoint; a
+missing scope returns `UNAUTHORIZED` with `extensions.requiredScope`.
 
 ## Query depth and cost
 
@@ -225,8 +319,11 @@ The maximum calculated cost is **135**. The operation is rejected when its
 cost is greater than or equal to 135.
 
 - Every field node costs 1, including aliased fields.
-- `player`, `players`, `milestones`, and `scoutSubscription` cost 5 each,
-  plus the cost of their selected sub-fields.
+- `player`, `players`, `milestones`, `scoutSubscription`, and `scout` cost 5
+  each, plus the cost of their selected sub-fields.
+- The scout read-model fields `Scout.bookmarks`, `Scout.bookmarkFolders`,
+  `Scout.savedSearches`, and `Scout.recommendations` are marked as expensive
+  and cost 5 each, plus the cost of their selected sub-fields.
 - Introspection meta-fields are free.
 - Fragment selections are counted when used.
 
@@ -291,9 +388,11 @@ malformed queries or invalid field selections.
 ## Read-only decision
 
 GraphQL is deliberately read-only. The current layer exposes read-heavy
-player discovery, player profiles, milestones, and subscription status while
-REST remains the surface for state-changing workflows such as profile
-updates, contact unlocks, subscriptions, trial offers, and administrative
+player discovery, player profiles, milestones, subscription status, and the
+scout read models (bookmarks, bookmark folders, saved searches, and
+recommendations) while REST remains the surface for state-changing workflows
+such as profile updates, contact unlocks, subscriptions, trial offers,
+bookmark and folder management, saved search management, and administrative
 actions. Keeping mutations out of GraphQL prevents a second write contract
 from diverging from REST authorization, idempotency, auditing, and payment
 behavior. Clients should use the corresponding REST endpoints for writes.

@@ -69,8 +69,57 @@ export async function deleteBookmark(scoutWallet: string, playerId: string): Pro
 }
 
 /**
+ * Update a bookmark's folder and/or note (#2046). `created_at` is preserved.
+ * Only the provided fields are changed; pass `folderId: null` to move the
+ * bookmark to root, or `note: null` to clear the note.
+ * Returns the updated bookmark, or null when it does not exist.
+ */
+export async function updateBookmark(
+  scoutWallet: string,
+  playerId: string,
+  patch: { folderId?: number | null; note?: string | null },
+): Promise<ScoutBookmarkRow | null> {
+  const sets: string[] = [];
+  const params: (string | number | null)[] = [];
+
+  if (patch.folderId !== undefined) {
+    sets.push('folder_id = ?');
+    params.push(patch.folderId);
+  }
+  if (patch.note !== undefined) {
+    sets.push('note = ?');
+    params.push(patch.note);
+  }
+  if (sets.length === 0) {
+    const sql = `SELECT * FROM scout_bookmarks WHERE scout_wallet = ? AND player_id = ?`;
+    return timedQueryAsync(
+      sql,
+      async () =>
+        (await getDriver().get<ScoutBookmarkRow>(sql, [scoutWallet, playerId])) ?? null,
+    );
+  }
+
+  const sql = `
+    UPDATE scout_bookmarks
+    SET ${sets.join(', ')}
+    WHERE scout_wallet = ? AND player_id = ?
+  `;
+  params.push(scoutWallet, playerId);
+
+  return timedQueryAsync(sql, async () => {
+    const info = await getDriver().run(sql, params);
+    if (info.changes === 0) return null;
+    const selectSql = `SELECT * FROM scout_bookmarks WHERE scout_wallet = ? AND player_id = ?`;
+    return (
+      (await getDriver().get<ScoutBookmarkRow>(selectSql, [scoutWallet, playerId])) ?? null
+    );
+  });
+}
+
+/**
  * List all bookmarks for a scout, ordered by creation time (newest first).
- * Optionally filter by folder_id.
+ * Optionally filter by folder_id. Pass `null` to list only unfiled bookmarks
+ * (`folder_id IS NULL`); pass `undefined` to list all bookmarks.
  */
 export async function getBookmarksByScout(
   scoutWallet: string,
@@ -79,7 +128,14 @@ export async function getBookmarksByScout(
   let sql: string;
   let params: (string | number | null)[];
 
-  if (folderId !== undefined) {
+  if (folderId === null) {
+    sql = `
+      SELECT * FROM scout_bookmarks
+      WHERE scout_wallet = ? AND folder_id IS NULL
+      ORDER BY created_at DESC
+    `;
+    params = [scoutWallet];
+  } else if (folderId !== undefined) {
     sql = `
       SELECT * FROM scout_bookmarks
       WHERE scout_wallet = ? AND folder_id = ?
@@ -220,6 +276,94 @@ export async function moveBookmarksToRoot(folderId: number, scoutWallet: string)
   await timedQueryAsync(sql, () => getDriver().run(sql, [folderId, scoutWallet]));
 }
 
+/** Explicit deletion modes for bookmark folders (#2080). */
+export type BookmarkFolderDeleteMode = 'move-to-root' | 'delete-bookmarks' | 'move-to';
+
+export interface BookmarkFolderDeleteResult {
+  removed: boolean;
+  bookmarksMoved: number;
+  bookmarksDeleted: number;
+}
+
+/**
+ * Delete a bookmark folder together with an explicit disposition of its
+ * bookmarks (#2080).  All steps run inside a single transaction so a failure
+ * at any point rolls back the folder deletion and bookmark changes.
+ *
+ * - `move-to-root` (default): bookmarks are detached from the folder
+ *   (`folder_id = NULL`).
+ * - `delete-bookmarks`: the folder's bookmarks are deleted.
+ * - `move-to`: bookmarks are reassigned to `targetFolderId`, which must belong
+ *   to the same scout and differ from the folder being deleted.
+ *
+ * Returns `{ removed: false, bookmarksMoved: 0, bookmarksDeleted: 0 }` when the
+ * folder does not exist for this scout.  Throws when `targetFolderId` is
+ * missing/invalid for `move-to` mode.
+ */
+export async function deleteBookmarkFolderWithMode(
+  folderId: number,
+  scoutWallet: string,
+  mode: BookmarkFolderDeleteMode = 'move-to-root',
+  targetFolderId?: number | null,
+): Promise<BookmarkFolderDeleteResult> {
+  const sql = `DELETE FROM scout_bookmark_folders WHERE id = ? AND scout_wallet = ?`;
+  return timedQueryAsync(sql, async () => {
+    const driver = getDriver();
+    return driver.transaction(async (tx) => {
+      const folder = await tx.get<ScoutBookmarkFolderRow>(
+        `SELECT * FROM scout_bookmark_folders WHERE id = ? AND scout_wallet = ?`,
+        [folderId, scoutWallet],
+      );
+      if (!folder) {
+        return { removed: false, bookmarksMoved: 0, bookmarksDeleted: 0 };
+      }
+
+      let bookmarksMoved = 0;
+      let bookmarksDeleted = 0;
+
+      if (mode === 'move-to') {
+        if (targetFolderId === undefined || targetFolderId === null) {
+          throw new Error('targetFolderId is required for move-to mode');
+        }
+        if (targetFolderId === folderId) {
+          throw new Error('targetFolderId must differ from the folder being deleted');
+        }
+        const target = await tx.get<ScoutBookmarkFolderRow>(
+          `SELECT * FROM scout_bookmark_folders WHERE id = ? AND scout_wallet = ?`,
+          [targetFolderId, scoutWallet],
+        );
+        if (!target) {
+          throw new Error('Target folder not found for this scout');
+        }
+        const info = await tx.run(
+          `UPDATE scout_bookmarks SET folder_id = ? WHERE folder_id = ? AND scout_wallet = ?`,
+          [targetFolderId, folderId, scoutWallet],
+        );
+        bookmarksMoved = info.changes;
+      } else if (mode === 'delete-bookmarks') {
+        const info = await tx.run(
+          `DELETE FROM scout_bookmarks WHERE folder_id = ? AND scout_wallet = ?`,
+          [folderId, scoutWallet],
+        );
+        bookmarksDeleted = info.changes;
+      } else {
+        const info = await tx.run(
+          `UPDATE scout_bookmarks SET folder_id = NULL WHERE folder_id = ? AND scout_wallet = ?`,
+          [folderId, scoutWallet],
+        );
+        bookmarksMoved = info.changes;
+      }
+
+      const del = await tx.run(sql, [folderId, scoutWallet]);
+      if (del.changes === 0) {
+        return { removed: false, bookmarksMoved: 0, bookmarksDeleted: 0 };
+      }
+
+      return { removed: true, bookmarksMoved, bookmarksDeleted };
+    });
+  });
+}
+
 /**
  * Count bookmarks in a folder.
  */
@@ -251,7 +395,8 @@ export interface BookmarkedPlayerRow extends PlayerRow {
  *
  * @param scoutWallet  The scout's Stellar wallet address.
  * @param folderId     Optional folder filter. When provided, only bookmarks in
- *                     that folder are returned.
+ *                     that folder are returned. Pass `null` to list only
+ *                     unfiled bookmarks (`folder_id IS NULL`).
  */
 export async function getBookmarkedPlayersWithDetails(
   scoutWallet: string,
@@ -263,7 +408,20 @@ export async function getBookmarkedPlayersWithDetails(
   let sql: string;
   let params: (string | number | null)[];
 
-  if (folderId !== undefined) {
+  if (folderId === null) {
+    sql = `
+      SELECT
+        p.*,
+        b.created_at AS bookmarked_at,
+        b.folder_id  AS bookmark_folder_id,
+        b.note       AS bookmark_note
+      FROM scout_bookmarks b
+      INNER JOIN players p ON p.player_id = b.player_id
+      WHERE b.scout_wallet = ? AND b.folder_id IS NULL
+      ORDER BY b.created_at DESC
+    `;
+    params = [scoutWallet];
+  } else if (folderId !== undefined) {
     sql = `
       SELECT
         p.*,
@@ -310,7 +468,15 @@ export async function countBookmarkedPlayers(
   let sql: string;
   let params: (string | number | null)[];
 
-  if (folderId !== undefined) {
+  if (folderId === null) {
+    sql = `
+      SELECT COUNT(*) AS cnt
+      FROM scout_bookmarks b
+      INNER JOIN players p ON p.player_id = b.player_id
+      WHERE b.scout_wallet = ? AND b.folder_id IS NULL
+    `;
+    params = [scoutWallet];
+  } else if (folderId !== undefined) {
     sql = `
       SELECT COUNT(*) AS cnt
       FROM scout_bookmarks b
@@ -330,4 +496,53 @@ export async function countBookmarkedPlayers(
 
   const rows = await timedQueryAsync(sql, () => getDriver().all<{ cnt: number }>(sql, params));
   return Number(rows[0]?.cnt ?? 0);
+}
+
+/**
+ * Lightweight attribute row returned by getBookmarkedPlayerAttributes().
+ * Carries only the fields needed for preference derivation (region/position)
+ * plus the player's active flag.
+ */
+export interface BookmarkedPlayerAttributesRow {
+  player_id: string;
+  region: string | null;
+  position: string | null;
+  is_active: number | boolean | null;
+}
+
+/**
+ * Fetch only the preference-relevant attributes (region, position) of a
+ * scout's bookmarked players in a single JOIN query (#2069). Replaces the
+ * N+1 pattern of calling getPlayerById() once per bookmark row inside
+ * buildRecommendations().
+ *
+ * Semantics:
+ * - INNER JOIN on players, matching getBookmarkedPlayersWithDetails(): bookmarks
+ *   whose player_id no longer exists in the players table are silently dropped.
+ * - Deactivated bookmarked players ARE included. Preference derivation is
+ *   based on the scout's historical interest in a player's region/position,
+ *   which remains meaningful even if the player is no longer active; excluding
+ *   them would make recommendations change whenever a bookmarked player is
+ *   deactivated. Callers that want to exclude inactive players can filter on
+ *   the returned `is_active` flag.
+ *
+ * @param scoutWallet  The scout's Stellar wallet address.
+ */
+export async function getBookmarkedPlayerAttributes(
+  scoutWallet: string,
+): Promise<BookmarkedPlayerAttributesRow[]> {
+  const sql = `
+    SELECT
+      p.player_id AS player_id,
+      p.region    AS region,
+      p.position  AS position,
+      p.is_active AS is_active
+    FROM scout_bookmarks b
+    INNER JOIN players p ON p.player_id = b.player_id
+    WHERE b.scout_wallet = ?
+    ORDER BY b.created_at DESC
+  `;
+  return timedQueryAsync(sql, () =>
+    getDriver().all<BookmarkedPlayerAttributesRow>(sql, [scoutWallet]),
+  );
 }

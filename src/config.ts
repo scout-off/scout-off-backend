@@ -696,6 +696,49 @@ const config = {
     }
     return n;
   })(),
+  /** How often read replicas are probed for health/lag (ms). */
+  databaseReplicaProbeIntervalMs: parseNumericEnv(
+    'DATABASE_REPLICA_PROBE_INTERVAL_MS',
+    process.env.DATABASE_REPLICA_PROBE_INTERVAL_MS,
+    5000,
+    { min: 100, max: 600000, integer: true },
+  ),
+  /** Replica state older than this is treated as stale/unhealthy (ms). */
+  databaseReplicaStalenessMs: parseNumericEnv(
+    'DATABASE_REPLICA_STALENESS_MS',
+    process.env.DATABASE_REPLICA_STALENESS_MS,
+    15000,
+    { min: 100, max: 3600000, integer: true },
+  ),
+  /** Per-probe timeout for a single replica health query (ms). */
+  databaseReplicaProbeTimeoutMs: parseNumericEnv(
+    'DATABASE_REPLICA_PROBE_TIMEOUT_MS',
+    process.env.DATABASE_REPLICA_PROBE_TIMEOUT_MS,
+    3000,
+    { min: 100, max: 60000, integer: true },
+  ),
+  /**
+   * Read-your-writes window in seconds (#2043): after a mutating request the
+   * client is pinned to the primary for this long via the read-after marker.
+   */
+  databaseReadAfterSeconds: parseNumericEnv(
+    'DATABASE_READ_AFTER_SECONDS',
+    process.env.DATABASE_READ_AFTER_SECONDS,
+    10,
+    { min: 1, max: 3600, integer: true },
+  ),
+  /**
+   * Optional dedicated key for signing read-your-writes markers (#2043).
+   * When unset, a key is derived from JWT_SECRET via HKDF. Read through the
+   * secrets provider so file-based secrets work without an env var.
+   */
+  get readAfterSecret(): string {
+    if ('readAfterSecret' in configOverrides) return configOverrides['readAfterSecret'] as string;
+    return readSecret('READ_AFTER_SECRET') ?? '';
+  },
+  set readAfterSecret(value: string) {
+    configOverrides['readAfterSecret'] = value;
+  },
   /**
    * Enable SSL/TLS for the PostgreSQL connection.
    *
@@ -850,6 +893,23 @@ const config = {
       5000,
       { min: 1, max: 3600000, integer: true },
     ),
+    /**
+     * Upper bound (ms) on a receiver-supplied `Retry-After` header (#2040).
+     * A receiver can otherwise stall a delivery in-process for up to ~24 days.
+     * When a receiver asks for a longer delay than this, in-process retries
+     * stop and the delivery is dead-lettered with a `not_before` timestamp so
+     * the DLQ job retries it later instead of holding a sleeping promise.
+     * Defaults to `retryMaxDelayMs` when unset.
+     */
+    retryAfterMaxMs: (() => {
+      const raw = process.env.WEBHOOK_RETRY_AFTER_MAX_MS;
+      if (raw === undefined || raw.trim() === '') return undefined as number | undefined;
+      return parseNumericEnv('WEBHOOK_RETRY_AFTER_MAX_MS', raw, 5000, {
+        min: 1,
+        max: 3600000,
+        integer: true,
+      });
+    })(),
     /** Max concurrent indexer webhook deliveries per process (WEBHOOK_DISPATCH_CONCURRENCY). */
     dispatchConcurrency: parseNumericEnv(
       'WEBHOOK_DISPATCH_CONCURRENCY',
@@ -932,6 +992,11 @@ const config = {
     ),
   },
   ipReputation: {
+    // Per-hour decay rate applied to reputation scores (0–1).
+    decayRate: parseNumericEnv('IP_REPUTATION_DECAY_RATE', process.env.IP_REPUTATION_DECAY_RATE, 0.1, {
+      min: 0,
+      max: 1,
+    }),
     // Disabled by default in tests: supertest sends every request from the
     // same loopback IP, so the many negative-path (401/403) assertions a
     // single test file exercises would otherwise accumulate enough
@@ -941,6 +1006,57 @@ const config = {
       process.env.IP_REPUTATION_ENABLED !== undefined
         ? process.env.IP_REPUTATION_ENABLED !== 'false'
         : process.env.NODE_ENV !== 'test',
+    // Point weights applied by the reputation middleware. Configurable so
+    // operators can tune sensitivity without a code change.
+    points: {
+      rateLimitHit: parseNumericEnv(
+        'IP_REPUTATION_POINTS_RATE_LIMIT_HIT',
+        process.env.IP_REPUTATION_POINTS_RATE_LIMIT_HIT,
+        5,
+        { min: 0, integer: true },
+      ),
+      error4xx: parseNumericEnv(
+        'IP_REPUTATION_POINTS_ERROR_4XX',
+        process.env.IP_REPUTATION_POINTS_ERROR_4XX,
+        1,
+        { min: 0, integer: true },
+      ),
+      error5xx: parseNumericEnv(
+        'IP_REPUTATION_POINTS_ERROR_5XX',
+        process.env.IP_REPUTATION_POINTS_ERROR_5XX,
+        2,
+        { min: 0, integer: true },
+      ),
+      authFailure: parseNumericEnv(
+        'IP_REPUTATION_POINTS_AUTH_FAILURE',
+        process.env.IP_REPUTATION_POINTS_AUTH_FAILURE,
+        10,
+        { min: 0, integer: true },
+      ),
+      badUserAgent: parseNumericEnv(
+        'IP_REPUTATION_POINTS_BAD_USER_AGENT',
+        process.env.IP_REPUTATION_POINTS_BAD_USER_AGENT,
+        20,
+        { min: 0, integer: true },
+      ),
+    },
+    // Enforced per-minute request budget for IPs in the 'restricted' tier.
+    // Enforced by the reputation middleware against the shared rate-limit
+    // store; health and metrics endpoints are exempt.
+    restrictedRateLimit: {
+      windowMs: parseNumericEnv(
+        'IP_REPUTATION_RESTRICTED_WINDOW_MS',
+        process.env.IP_REPUTATION_RESTRICTED_WINDOW_MS,
+        60000,
+        { min: 1, integer: true },
+      ),
+      max: parseNumericEnv(
+        'IP_REPUTATION_RESTRICTED_MAX',
+        process.env.IP_REPUTATION_RESTRICTED_MAX,
+        5,
+        { min: 1, integer: true },
+      ),
+    },
   },
   authRateLimit: {
     windowMs: parseNumericEnv(
@@ -989,6 +1105,26 @@ const config = {
       'WEBHOOK_TEST_RATE_LIMIT_MAX',
       process.env.WEBHOOK_TEST_RATE_LIMIT_MAX,
       process.env.NODE_ENV === 'test' ? 1000 : 5,
+      { min: 1, integer: true },
+    ),
+  },
+  // Per-wallet rate limit for the expensive scout read endpoints (#2067):
+  // recommendations (scores up to 10,000 players on cache miss), saved-search
+  // run (two player queries), and the dashboard (several unbounded queries plus
+  // a Soroban simulation). Keyed by authenticated account (`wallet:<account>`)
+  // so one wallet cannot drive sustained heavy load, and cycling pageSize /
+  // cursor values cannot defeat the recommendations cache.
+  scoutExpensiveRateLimit: {
+    windowMs: parseNumericEnv(
+      'SCOUT_EXPENSIVE_RATE_WINDOW_MS',
+      process.env.SCOUT_EXPENSIVE_RATE_WINDOW_MS,
+      60000,
+      { min: 1, integer: true },
+    ),
+    max: parseNumericEnv(
+      'SCOUT_EXPENSIVE_RATE_MAX',
+      process.env.SCOUT_EXPENSIVE_RATE_MAX,
+      process.env.NODE_ENV === 'test' ? 1000 : 30,
       { min: 1, integer: true },
     ),
   },
@@ -1068,6 +1204,46 @@ const config = {
       { min: 1, integer: true },
     ),
   },
+  /** Minimum age a dead-lettered webhook must reach before auto-retry (ms). */
+  webhookDlqMinAgeMs: parseNumericEnv(
+    'WEBHOOK_DLQ_MIN_AGE_MS',
+    process.env.WEBHOOK_DLQ_MIN_AGE_MS,
+    10 * 60 * 1000,
+    { min: 0, integer: true },
+  ),
+  /** Age after which a webhook DLQ row lock is considered abandoned (ms). */
+  webhookDlqStaleLockMs: parseNumericEnv(
+    'WEBHOOK_DLQ_STALE_LOCK_MS',
+    process.env.WEBHOOK_DLQ_STALE_LOCK_MS,
+    15 * 60 * 1000,
+    { min: 1, integer: true },
+  ),
+  /** How long a duplicate request waits for an in-progress idempotent request to finish (ms, #1973). */
+  IDEMPOTENCY_IN_PROGRESS_WAIT_MS: parseNumericEnv(
+    'IDEMPOTENCY_IN_PROGRESS_WAIT_MS',
+    process.env.IDEMPOTENCY_IN_PROGRESS_WAIT_MS,
+    5000,
+    { min: 0, integer: true },
+  ),
+  /** Maximum length of a scout note's content (characters). */
+  SCOUT_NOTE_MAX_LENGTH: parseNumericEnv(
+    'SCOUT_NOTE_MAX_LENGTH',
+    process.env.SCOUT_NOTE_MAX_LENGTH,
+    2000,
+    { min: 1, integer: true },
+  ),
+  /** Maximum GraphQL selection-set nesting depth. */
+  graphqlMaxDepth: parseNumericEnv('GRAPHQL_MAX_DEPTH', process.env.GRAPHQL_MAX_DEPTH, 5, {
+    min: 1,
+    integer: true,
+  }),
+  /** Maximum GraphQL query cost per operation. */
+  graphqlMaxQueryCost: parseNumericEnv(
+    'GRAPHQL_MAX_QUERY_COST',
+    process.env.GRAPHQL_MAX_QUERY_COST,
+    135,
+    { min: 1, integer: true },
+  ),
   /** Lease expiry for pending idempotency claims (ms). A crashed request releases its claim after this window. */
   idempotencyLeaseMs: parseNumericEnv(
     'IDEMPOTENCY_LEASE_MS',
@@ -1101,6 +1277,67 @@ const config = {
     15000,
     { min: 1, integer: true },
   ),
+
+  // ── Soroban transaction submission (#2024) ────────────────────────────────
+  // Controls how `submitAndConfirm()` (src/services/stellarCore.ts) handles
+  // TRY_AGAIN_LATER, DUPLICATE and fee surges when submitting transactions.
+  sorobanSubmission: {
+    /** Maximum inclusion fee (stroops) the routine will bump up to. */
+    maxInclusionFeeStroops: parseNumericEnv(
+      'SOROBAN_MAX_INCLUSION_FEE_STROOPS',
+      process.env.SOROBAN_MAX_INCLUSION_FEE_STROOPS,
+      1_000_000,
+      { min: 1, integer: true },
+    ),
+    /** Maximum number of resubmissions (TRY_AGAIN_LATER / fee bumps) per transaction. */
+    maxResubmissions: parseNumericEnv(
+      'SOROBAN_MAX_RESUBMISSIONS',
+      process.env.SOROBAN_MAX_RESUBMISSIONS,
+      5,
+      { min: 0, max: 50, integer: true },
+    ),
+    /** Base delay (ms) for exponential backoff between resubmissions. */
+    backoffBaseMs: parseNumericEnv(
+      'SOROBAN_RESUBMIT_BACKOFF_BASE_MS',
+      process.env.SOROBAN_RESUBMIT_BACKOFF_BASE_MS,
+      500,
+      { min: 1, max: 60000, integer: true },
+    ),
+    /** Cap (ms) for a single backoff delay between resubmissions. */
+    backoffCapMs: parseNumericEnv(
+      'SOROBAN_RESUBMIT_BACKOFF_CAP_MS',
+      process.env.SOROBAN_RESUBMIT_BACKOFF_CAP_MS,
+      10_000,
+      { min: 1, max: 600000, integer: true },
+    ),
+    /** Base delay (ms) for the exponential confirmation poll backoff. */
+    pollBackoffBaseMs: parseNumericEnv(
+      'SOROBAN_POLL_BACKOFF_BASE_MS',
+      process.env.SOROBAN_POLL_BACKOFF_BASE_MS,
+      1_000,
+      { min: 1, max: 60000, integer: true },
+    ),
+    /** Cap (ms) for a single confirmation poll delay. */
+    pollBackoffCapMs: parseNumericEnv(
+      'SOROBAN_POLL_BACKOFF_CAP_MS',
+      process.env.SOROBAN_POLL_BACKOFF_CAP_MS,
+      10_000,
+      { min: 1, max: 600000, integer: true },
+    ),
+    /**
+     * Platform fee-bump account secret (optional). When set, transactions that
+     * fail with `txInsufficientFee` may be wrapped in a fee-bump transaction
+     * signed by this account instead of rebuilding the inner transaction.
+     */
+    feeBumpSecret: readSecret('SOROBAN_FEE_BUMP_SECRET') ?? '',
+    /** Maximum fee (stroops) the fee-bump account will pay for a wrapped transaction. */
+    feeBumpMaxFeeStroops: parseNumericEnv(
+      'SOROBAN_FEE_BUMP_MAX_FEE_STROOPS',
+      process.env.SOROBAN_FEE_BUMP_MAX_FEE_STROOPS,
+      2_000_000,
+      { min: 1, integer: true },
+    ),
+  },
   requestLog: {
     skipPaths: (
       process.env.LOG_SKIP_PATHS ?? '/health,/health/liveness,/health/readiness,/ready,/metrics'
@@ -1459,6 +1696,40 @@ const config = {
       max: 300000,
       integer: true,
     }),
+    /** Maximum SSE session lifetime in milliseconds (default 24 hours). */
+    maxSessionMs: parseNumericEnv(
+      'SSE_MAX_SESSION_MS',
+      process.env.SSE_MAX_SESSION_MS,
+      24 * 60 * 60 * 1000,
+      { min: 1, max: 7 * 24 * 60 * 60 * 1000, integer: true },
+    ),
+  },
+
+  // ── Validator milestone evidence rate limit ───────────────────────────
+  // Read through the getters in src/routes/validator.ts.
+  milestoneRateLimit: {
+    windowMs: parseNumericEnv(
+      'MILESTONE_RATE_WINDOW_MS',
+      process.env.MILESTONE_RATE_WINDOW_MS,
+      60_000,
+      { min: 1, max: 24 * 60 * 60 * 1000, integer: true },
+    ),
+    max: parseNumericEnv('MILESTONE_RATE_MAX', process.env.MILESTONE_RATE_MAX, 10, {
+      min: 1,
+      max: 100_000,
+      integer: true,
+    }),
+  },
+
+  // ── Read-your-writes replica routing ──────────────────────────────────
+  readYourWrites: {
+    /** Seconds a client's X-Read-After marker stays valid (1–3600). */
+    readAfterSeconds: parseNumericEnv(
+      'DATABASE_READ_AFTER_SECONDS',
+      process.env.DATABASE_READ_AFTER_SECONDS,
+      10,
+      { min: 1, max: 3600, integer: true },
+    ),
   },
 
   // ── In-memory cache limits and TTLs ───────────────────────────────────
@@ -1842,10 +2113,31 @@ const config = {
     if (enabledRaw === 'true' && policies.some((p) => p.table === 'audit_log') && !checkpointKey) {
       throw new Error('Audit retention requires RETENTION_CHECKPOINT_KEY');
     }
+    // #2026: the `events` table is the only durable copy of chain history and
+    // several features derive state from it (e.g. contract_role_memberships).
+    // Deleting authoritative event types is refused unless explicitly allowed.
+    const allowEventDeleteRaw = process.env.RETENTION_ALLOW_EVENT_DELETE ?? 'false';
+    if (!['true', 'false'].includes(allowEventDeleteRaw))
+      throw new Error('RETENTION_ALLOW_EVENT_DELETE must be true or false');
+    const allowEventDelete = allowEventDeleteRaw === 'true';
+    if (enabledRaw === 'true' && !allowEventDelete) {
+      const unsafeEventPolicy = policies.find(
+        (p) => p.table === 'events' && p.strategy === 'delete',
+      );
+      if (unsafeEventPolicy) {
+        throw new Error(
+          'Unsafe retention policy: deleting from the "events" table removes authoritative ' +
+            'chain history that derived state (e.g. contract_role_memberships) depends on. ' +
+            'Use strategy "archive-with-checkpoint" for events, or set ' +
+            'RETENTION_ALLOW_EVENT_DELETE=true to explicitly accept the data loss.',
+        );
+      }
+    }
     return {
       enabled: enabledRaw === 'true',
       policies,
       checkpointKey,
+      allowEventDelete,
       batchSize: parseNumericEnv('RETENTION_BATCH_SIZE', process.env.RETENTION_BATCH_SIZE, 1000, {
         min: 1,
         max: 1000,
@@ -2002,7 +2294,30 @@ if (config.webhook.retryMaxDelayMs < config.webhook.retryBaseDelayMs) {
   );
 }
 
+// Validate replica probe config (#2044): the staleness window must be at least
+// one probe interval, otherwise healthy replicas would flap to stale between probes.
+if (config.databaseReplicaStalenessMs < config.databaseReplicaProbeIntervalMs) {
+  throw new Error(
+    `Invalid replica probe config: DATABASE_REPLICA_STALENESS_MS (${config.databaseReplicaStalenessMs}) ` +
+      `must be greater than or equal to DATABASE_REPLICA_PROBE_INTERVAL_MS (${config.databaseReplicaProbeIntervalMs}).`,
+  );
+}
+// Validate Soroban submission backoff config (#2024): caps must not be below bases.
+if (config.sorobanSubmission.backoffCapMs < config.sorobanSubmission.backoffBaseMs) {
+  throw new Error(
+    `Invalid Soroban submission config: SOROBAN_RESUBMIT_BACKOFF_CAP_MS (${config.sorobanSubmission.backoffCapMs}) ` +
+      `must be greater than or equal to SOROBAN_RESUBMIT_BACKOFF_BASE_MS (${config.sorobanSubmission.backoffBaseMs}).`,
+  );
+}
+if (config.sorobanSubmission.pollBackoffCapMs < config.sorobanSubmission.pollBackoffBaseMs) {
+  throw new Error(
+    `Invalid Soroban submission config: SOROBAN_POLL_BACKOFF_CAP_MS (${config.sorobanSubmission.pollBackoffCapMs}) ` +
+      `must be greater than or equal to SOROBAN_POLL_BACKOFF_BASE_MS (${config.sorobanSubmission.pollBackoffBaseMs}).`,
+  );
+}
+
 export default config;
+export { config };
 
 // ── Metrics protection warning ────────────────────────────────────────────
 //

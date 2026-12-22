@@ -25,6 +25,20 @@ function getTierDivergenceForMetrics(): number {
   return _getTierDivergenceTotal();
 }
 
+// ── Read-replica health ────────────────────────────────────────────────────
+//
+// Read from src/db/read-replica.ts through a getter registered at startup by
+// src/index.ts, for the same circular-import reason as the tier divergence
+// counter above. Until registered (or with no replicas) no series are emitted.
+
+type ReplicaMetric = { label: string; healthy: boolean; lagSeconds: number };
+let _getReplicaMetrics: () => ReplicaMetric[] = () => [];
+
+/** Register the live replica-health getter. Called once at startup by src/index.ts. */
+export function setReplicaMetricsGetter(fn: () => ReplicaMetric[]): void {
+  _getReplicaMetrics = fn;
+}
+
 // ── Audit chain verification (#1539) ─────────────────────────────────────────
 //
 // Kept here (rather than in the verifier service) so the values survive
@@ -460,11 +474,13 @@ export function getStuckPendingPinsCount(): number {
 export interface WebhookCounters {
   deadLettersTotal: number;
   retrySuccessTotal: number;
+  retryAfterClampedTotal: number;
 }
 
 export const webhookCountersStore: WebhookCounters = {
   deadLettersTotal: 0,
   retrySuccessTotal: 0,
+  retryAfterClampedTotal: 0,
 };
 
 /** Per-subscription gauge for current dead-letter queue depth. */
@@ -510,6 +526,11 @@ export function getWebhookCircuitOpenTotal(): number {
 /** Increment webhook_retry_success_total counter. */
 export function incrementWebhookRetrySuccessTotal(): void {
   webhookCountersStore.retrySuccessTotal += 1;
+}
+
+/** Increment webhook_retry_after_clamped_total (receiver Retry-After exceeded the cap). */
+export function incrementWebhookRetryAfterClampedTotal(): void {
+  webhookCountersStore.retryAfterClampedTotal += 1;
 }
 
 /** Returns a snapshot of webhook counters. */
@@ -816,6 +837,22 @@ export const legacyAdminCalls: Readonly<Record<string, number>> = legacyAdminCal
 /** Increment scout_off_legacy_admin_calls_total for a deprecated admin route. */
 export function incLegacyAdminCall(route: string): void {
   legacyAdminCallsStore[route] = (legacyAdminCallsStore[route] ?? 0) + 1;
+}
+
+// ─── Legacy scout-notes route usage counter (#2074) ───────────────────────────
+
+const legacyScoutNotesCallsStore: Record<string, number> = {
+  get_note: 0,
+  put_note: 0,
+  list_notes: 0,
+};
+
+/** Read-only view of legacy scout-notes route call counts (exposed for tests and diagnostics). */
+export const legacyScoutNotesCalls: Readonly<Record<string, number>> = legacyScoutNotesCallsStore;
+
+/** Increment scout_off_legacy_scout_notes_calls_total for a deprecated single-note route. */
+export function incLegacyScoutNotesCall(route: string): void {
+  legacyScoutNotesCallsStore[route] = (legacyScoutNotesCallsStore[route] ?? 0) + 1;
 }
 
 // ─── Indexer webhook dispatch queue metrics ───────────────────────────────────
@@ -1228,6 +1265,11 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   lines.push('# HELP scout_off_webhook_retry_success_total Successful dead-letter auto-retries');
   lines.push('# TYPE scout_off_webhook_retry_success_total counter');
   lines.push(`scout_off_webhook_retry_success_total ${webhook.retrySuccessTotal}`);
+  lines.push(
+    '# HELP scout_off_webhook_retry_after_clamped_total Receiver Retry-After values clamped to the in-process cap',
+  );
+  lines.push('# TYPE scout_off_webhook_retry_after_clamped_total counter');
+  lines.push(`scout_off_webhook_retry_after_clamped_total ${webhook.retryAfterClampedTotal}`);
 
   // IP reputation counters.
   lines.push(
@@ -1240,6 +1282,13 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   );
   lines.push('# TYPE ip_reputation_penalised_total counter');
   lines.push(`ip_reputation_penalised_total ${ipReputationCounters.penalised}`);
+  lines.push(
+    '# HELP ip_reputation_restricted_rate_limited_total Total number of requests rejected by the restricted-tier rate limit',
+  );
+  lines.push('# TYPE ip_reputation_restricted_rate_limited_total counter');
+  lines.push(
+    `ip_reputation_restricted_rate_limited_total ${ipReputationCounters.restrictedLimited}`,
+  );
 
   // Tier divergence counter (#1132) — counts mismatches between derived off-chain
   // tier and the stored progress_level detected by the reconciliation job.
@@ -1250,6 +1299,28 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   );
   lines.push('# TYPE scout_off_tier_divergence_total counter');
   lines.push(`scout_off_tier_divergence_total ${getTierDivergenceForMetrics()}`);
+
+  // Read-replica health and lag gauges, one series per configured replica.
+  const replicas = _getReplicaMetrics();
+  if (replicas.length > 0) {
+    lines.push(
+      '# HELP scout_off_db_replica_healthy Whether a read replica passed its most recent health probe',
+    );
+    lines.push('# TYPE scout_off_db_replica_healthy gauge');
+    for (const r of replicas) {
+      lines.push(
+        `scout_off_db_replica_healthy{replica="${escapeLabelValue(r.label)}"} ${r.healthy ? 1 : 0}`,
+      );
+    }
+    lines.push(
+      '# HELP scout_off_db_replica_lag_seconds Replication lag of a read replica in seconds as measured by the last probe',
+    );
+    lines.push('# TYPE scout_off_db_replica_lag_seconds gauge');
+    for (const r of replicas) {
+      const lag = Number.isFinite(r.lagSeconds) ? String(r.lagSeconds) : '+Inf';
+      lines.push(`scout_off_db_replica_lag_seconds{replica="${escapeLabelValue(r.label)}"} ${lag}`);
+    }
+  }
 
   // Circuit breaker state gauges and transition counters (#1573).
   // scout_off_circuit_breaker_state: 0=closed, 1=half-open, 2=open
@@ -1394,6 +1465,15 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   lines.push('# TYPE scout_off_legacy_admin_calls_total counter');
   for (const [route, count] of Object.entries(legacyAdminCallsStore)) {
     lines.push(`scout_off_legacy_admin_calls_total{route="${escapeLabelValue(route)}"} ${count}`);
+  }
+  lines.push(
+    '# HELP scout_off_legacy_scout_notes_calls_total Calls to deprecated legacy scout-notes routes',
+  );
+  lines.push('# TYPE scout_off_legacy_scout_notes_calls_total counter');
+  for (const [route, count] of Object.entries(legacyScoutNotesCallsStore)) {
+    lines.push(
+      `scout_off_legacy_scout_notes_calls_total{route="${escapeLabelValue(route)}"} ${count}`,
+    );
   }
   lines.push('# HELP scout_off_webhook_dispatch_queue_depth Indexer webhook dispatch queue depth');
   lines.push('# TYPE scout_off_webhook_dispatch_queue_depth gauge');

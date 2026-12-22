@@ -14,6 +14,10 @@ export interface FeeWithdrawalRow {
   tx_hash: string;
   admin_wallet: string;
   created_at: string;
+  /** 'pending' until confirmed by a matching on-chain `fees_withdrawn` event. */
+  status: string;
+  /** 1 when the withdrawal was performed outside this backend (no pending row). */
+  external: number;
 }
 
 /**
@@ -30,8 +34,8 @@ export async function insertFeeWithdrawal(p: {
 }): Promise<number> {
   const sql = `
     INSERT INTO fee_withdrawals
-      (idempotency_key, treasury_address, amount_stroops, tx_hash, admin_wallet, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
+      (idempotency_key, treasury_address, amount_stroops, tx_hash, admin_wallet, created_at, status, external)
+    VALUES (?, ?, ?, ?, ?, ?, 'pending', 0)
     RETURNING id
   `;
   return timedQueryAsync(sql, async () => {
@@ -54,6 +58,58 @@ export async function getFeeWithdrawalByIdempotencyKey(
   return timedQueryAsync(
     sql,
     async () => (await getDriver().get<FeeWithdrawalRow>(sql, [key])) ?? null,
+  );
+}
+
+/** Look up a withdrawal row by its on-chain transaction hash. */
+export async function getFeeWithdrawalByTxHash(
+  txHash: string,
+): Promise<FeeWithdrawalRow | null> {
+  const sql = `SELECT * FROM fee_withdrawals WHERE tx_hash = ? LIMIT 1`;
+  return timedQueryAsync(
+    sql,
+    async () => (await getDriver().get<FeeWithdrawalRow>(sql, [txHash])) ?? null,
+  );
+}
+
+/**
+ * Mark a pending withdrawal row as confirmed from a matching on-chain event.
+ * Returns true when a row was updated.
+ */
+export async function confirmFeeWithdrawalByTxHash(txHash: string): Promise<boolean> {
+  const sql = `UPDATE fee_withdrawals SET status = 'confirmed' WHERE tx_hash = ?`;
+  return timedQueryAsync(sql, async () => {
+    const info = await getDriver().run(sql, [txHash]);
+    return (info.changes ?? 0) > 0;
+  });
+}
+
+/**
+ * Record a withdrawal observed on-chain that has no backend row (performed
+ * outside this backend). Flagged `external` and already confirmed.
+ * Idempotent on tx_hash.
+ */
+export async function insertExternalFeeWithdrawal(p: {
+  treasuryAddress: string;
+  amountStroops: string;
+  txHash: string;
+  adminWallet: string;
+  createdAt: string;
+}): Promise<void> {
+  const sql = `
+    INSERT INTO fee_withdrawals
+      (idempotency_key, treasury_address, amount_stroops, tx_hash, admin_wallet, created_at, status, external)
+    VALUES (NULL, ?, ?, ?, ?, ?, 'confirmed', 1)
+    ON CONFLICT(tx_hash) DO NOTHING
+  `;
+  await timedQueryAsync(sql, () =>
+    getDriver().run(sql, [
+      p.treasuryAddress,
+      p.amountStroops,
+      p.txHash,
+      p.adminWallet,
+      p.createdAt,
+    ]),
   );
 }
 

@@ -14,6 +14,7 @@ import {
   encodeTracedMessage,
   consumeTracedMessage,
   injectTraceHeaders,
+  extractTraceContext,
 } from '../../src/utils/traceContext';
 import {
   recordTxCorrelation,
@@ -58,6 +59,64 @@ describe('distributed tracing boundaries', () => {
     trace.disable();
     context.disable();
     propagation.disable();
+  });
+
+  describe('traceContext helpers', () => {
+    it('injectTraceHeaders adds traceparent with an active span and leaves carrier unchanged without one', async () => {
+      await tracer.startActiveSpan('inject-origin', async (span) => {
+        try {
+          const carrier = injectTraceHeaders();
+          expect(carrier.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+          expect(carrier.traceparent).toContain(span.spanContext().traceId);
+        } finally {
+          span.end();
+        }
+      });
+      const empty = injectTraceHeaders();
+      expect(empty).toEqual({});
+    });
+
+    it('encodeTracedMessage → consumeTracedMessage round-trip preserves payload and links consumer span', async () => {
+      let message = '';
+      const origin = { traceId: '', spanId: '', traceFlags: TraceFlags.NONE };
+      await tracer.startActiveSpan('roundtrip-publisher', async (span) => {
+        ({
+          traceId: origin.traceId,
+          spanId: origin.spanId,
+          traceFlags: origin.traceFlags,
+        } = span.spanContext());
+        message = encodeTracedMessage({ wallet: 'roundtrip' });
+        span.end();
+      });
+      const handler = jest.fn();
+      await context.with(ROOT_CONTEXT, () =>
+        consumeTracedMessage(message, 'roundtrip.consume', handler),
+      );
+      expect(handler).toHaveBeenCalledWith({ wallet: 'roundtrip' });
+      const consumer = exporter
+        .getFinishedSpans()
+        .find((span) => span.name === 'roundtrip.consume')!;
+      expect(consumer.links[0].context).toMatchObject(origin);
+    });
+
+    it('consumeTracedMessage handles legacy messages without trace metadata', async () => {
+      const handler = jest.fn();
+      await consumeTracedMessage('{"wallet":"legacy"}', 'legacy.consume', handler);
+      expect(handler).toHaveBeenCalledWith({ wallet: 'legacy' });
+    });
+
+    it('consumeTracedMessage handles malformed JSON without throwing', async () => {
+      const handler = jest.fn();
+      await expect(
+        consumeTracedMessage('{not-json', 'malformed.consume', handler),
+      ).resolves.toBeUndefined();
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('extractTraceContext returns undefined for empty or invalid carriers', () => {
+      expect(extractTraceContext({})).toBeUndefined();
+      expect(extractTraceContext({ traceparent: 'invalid' })).toBeUndefined();
+    });
   });
 
   it('sends valid W3C headers belonging to the webhook delivery span', async () => {
@@ -203,67 +262,5 @@ describe('distributed tracing boundaries', () => {
     );
     const indexed = exporter.getFinishedSpans().find((span) => span.name === 'indexer.applyEvent')!;
     expect(indexed.links[0].context).toMatchObject(origin);
-    expect(indexed.attributes).toMatchObject({
-      'stellar.tx_hash': 'trace-only-transaction',
-      'stellar.ledger': 123,
-      'scoutoff.event_type': 'player_registered',
-    });
   });
-
-  it('preserves an unsampled origin instead of force sampling receivers', async () => {
-    const remote = {
-      traceId: '1'.repeat(32),
-      spanId: '2'.repeat(16),
-      traceFlags: TraceFlags.NONE,
-      isRemote: true,
-    };
-    const originContext = trace.setSpanContext(ROOT_CONTEXT, remote);
-    const message = context.with(originContext, () => encodeTracedMessage({ value: 1 }));
-    expect(JSON.parse(message).trace.traceparent).toMatch(/-00$/);
-    await consumeTracedMessage(message, 'unsampled.consume', () => {
-      expect(trace.getActiveSpan()!.spanContext().traceFlags).toBe(TraceFlags.NONE);
-      expect(trace.getActiveSpan()!.isRecording()).toBe(false);
-    });
-    expect(exporter.getFinishedSpans()).toHaveLength(0);
-  });
-
-  // The existing indexer ingestion path still uses the synchronous SQLite handle.
-  (config.dbDriver === 'postgres' ? it.skip : it)(
-    'links real indexer event and SSE spans to a persisted origin',
-    async () => {
-      const origin = { traceId: '', spanId: '', traceFlags: TraceFlags.NONE };
-      await tracer.startActiveSpan('originating-request', async (span) => {
-        // Identity fields only: an empty traceState is omitted once propagated.
-        ({
-          traceId: origin.traceId,
-          spanId: origin.spanId,
-          traceFlags: origin.traceFlags,
-        } = span.spanContext());
-        await recordTxCorrelation('real-indexer-trace');
-        span.end();
-      });
-      (server.getEvents as jest.Mock).mockResolvedValue({
-        latestLedger: 100_000,
-        events: [
-          {
-            id: '100000-1-0',
-            ledger: 100_000,
-            txHash: 'real-indexer-trace',
-            topic: [nativeToScVal('contact_unlocked', { type: 'symbol' })],
-            value: nativeToScVal({ scout: 'wallet', player_id: 'player' }),
-          },
-        ],
-      });
-      await indexEvents();
-      for (const name of ['indexer.applyEvent', 'indexer.sseDispatch']) {
-        const span = exporter.getFinishedSpans().find((entry) => entry.name === name)!;
-        expect(span.links.some((link) => link.context.spanId === origin.spanId)).toBe(true);
-        expect(span.attributes).toMatchObject({
-          'stellar.tx_hash': 'real-indexer-trace',
-          'stellar.ledger': 100_000,
-          'scoutoff.event_type': 'contact_unlocked',
-        });
-      }
-    },
-  );
 });

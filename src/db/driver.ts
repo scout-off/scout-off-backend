@@ -65,3 +65,32 @@ export interface DbDriver extends DbTxHandle {
 }
 
 export type DbDriverType = 'sqlite' | 'postgres';
+
+// ─── Driver-neutral constraint errors ─────────────────────────────────────────
+
+/** Kind of integrity-constraint violation, independent of the SQL driver. */
+export type DbConstraintKind = 'unique' | 'foreign_key' | 'not_null';
+
+/**
+ * Raised by SqliteDriver / PostgresDriver when a statement violates a unique,
+ * foreign-key or not-null constraint, so callers and the error handler can
+ * react without inspecting driver-specific error codes.
+ */
+export class DbConstraintError extends Error {
+  readonly kind: DbConstraintKind;
+  readonly constraint?: string;
+  readonly table?: string;
+
+  constructor(
+    kind: DbConstraintKind,
+    details: { constraint?: string; table?: string; cause?: unknown } = {},
+  ) {
+    super(`${kind} constraint violation${details.table ? ` on ${details.table}` : ''}`, {
+      cause: details.cause,
+    });
+    this.name = 'DbConstraintError';
+    this.kind = kind;
+    this.constraint = details.constraint;
+    this.table = details.table;
+  }
+}

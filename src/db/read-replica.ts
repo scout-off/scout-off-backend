@@ -8,6 +8,7 @@ import { canReadReplica } from '../middleware/readYourWrites';
 
 interface ReplicaState {
   driver: PostgresDriver;
+  label: string;
   healthy: boolean;
   lagSeconds: number;
   checkedAt: number;
@@ -15,13 +16,47 @@ interface ReplicaState {
 const states: ReplicaState[] = [];
 let nextReplica = 0;
 let probeTimer: NodeJS.Timeout | null = null;
+let probeInFlight = false;
+
+/** Strip credentials (and query string) from a replica URL for use as a metric label. */
+export function redactReplicaLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.host || 'unknown';
+    const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
+    return `${host}${path}`;
+  } catch {
+    return 'invalid-url';
+  }
+}
+
+function isFresh(state: ReplicaState, now: number): boolean {
+  return state.healthy && now - state.checkedAt < config.databaseReplicaStalenessMs;
+}
+
+/** Snapshot of per-replica health for the Prometheus exporter (see middleware/metrics.ts). */
+export function getReplicaMetrics(): Array<{ label: string; healthy: boolean; lagSeconds: number }> {
+  return states.map((s) => ({ label: s.label, healthy: s.healthy, lagSeconds: s.lagSeconds }));
+}
+
+/** Rejects with `message` if `promise` does not settle within `timeoutMs`. */
+function probeWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 export function getReplicaHealth(): {
   configured: boolean;
   healthy: boolean;
   lagSeconds: number | null;
 } {
   if (states.length === 0) return { configured: false, healthy: false, lagSeconds: null };
-  const healthy = states.filter((x) => x.healthy && Date.now() - x.checkedAt < 15000);
+  const now = Date.now();
+  const healthy = states.filter((x) => isFresh(x, now));
   return {
     configured: true,
     healthy: healthy.length > 0,
@@ -30,7 +65,8 @@ export function getReplicaHealth(): {
 }
 export function chooseReadDriver(primary: DbDriver): DbDriver {
   if (!canReadReplica()) return primary;
-  const usable = states.filter((s) => s.healthy && Date.now() - s.checkedAt < 15000);
+  const now = Date.now();
+  const usable = states.filter((s) => isFresh(s, now));
   if (!usable.length) return primary;
   const state = usable[nextReplica++ % usable.length];
   // Only read methods ever touch a replica. A mistaken mutation against this
@@ -47,32 +83,54 @@ export function chooseReadDriver(primary: DbDriver): DbDriver {
   };
 }
 export async function probeReplicas(): Promise<void> {
-  const threshold = config.databaseReplicaMaxLagSeconds;
-  await Promise.all(
-    states.map(async (s) => {
-      try {
-        const result = await s.driver.get<{
-          is_standby: boolean;
-          lag_seconds: number | string | null;
-        }>(
-          'SELECT pg_is_in_recovery() AS is_standby, EXTRACT(EPOCH FROM (clock_timestamp() - pg_last_xact_replay_timestamp())) AS lag_seconds',
-        );
-        const lag = Number(result?.lag_seconds);
-        s.lagSeconds = lag;
-        s.healthy =
-          result?.is_standby === true &&
-          result.lag_seconds !== null &&
-          Number.isFinite(lag) &&
-          lag >= 0 &&
-          lag <= threshold;
-      } catch {
-        s.healthy = false;
-        s.lagSeconds = Number.POSITIVE_INFINITY;
-      }
-      s.checkedAt = Date.now();
-    }),
-  );
+  if (probeInFlight) return;
+  probeInFlight = true;
+  try {
+    const threshold = config.databaseReplicaMaxLagSeconds;
+    const timeoutMs = config.databaseReplicaProbeTimeoutMs;
+    await Promise.all(
+      states.map(async (s) => {
+        try {
+          const result = await probeWithTimeout(
+            s.driver.get<{
+              is_standby: boolean;
+              lag_seconds: number | string | null;
+            }>(
+              'SELECT pg_is_in_recovery() AS is_standby, EXTRACT(EPOCH FROM (clock_timestamp() - pg_last_xact_replay_timestamp())) AS lag_seconds',
+            ),
+            timeoutMs,
+            `replica probe timed out after ${timeoutMs}ms`,
+          );
+          const lag = Number(result?.lag_seconds);
+          s.lagSeconds = lag;
+          s.healthy =
+            result?.is_standby === true &&
+            result.lag_seconds !== null &&
+            Number.isFinite(lag) &&
+            lag >= 0 &&
+            lag <= threshold;
+        } catch {
+          s.healthy = false;
+          s.lagSeconds = Number.POSITIVE_INFINITY;
+        }
+        s.checkedAt = Date.now();
+      }),
+    );
+  } finally {
+    probeInFlight = false;
+  }
 }
+
+function scheduleProbe(): void {
+  if (states.length === 0) return;
+  probeTimer = setTimeout(() => {
+    void probeReplicas().finally(() => {
+      if (states.length > 0) scheduleProbe();
+    });
+  }, config.databaseReplicaProbeIntervalMs);
+  probeTimer.unref();
+}
+
 export async function startReadReplicas(): Promise<void> {
   if (config.dbDriver !== 'postgres' || states.length > 0 || config.databaseReadUrls.length === 0)
     return;
@@ -82,16 +140,19 @@ export async function startReadReplicas(): Promise<void> {
       queryTimeoutMs: config.databaseQueryTimeoutMs,
       idleInTransactionSessionTimeoutMs: config.databaseIdleTransactionTimeoutMs,
     });
-    states.push({ driver, healthy: false, lagSeconds: Number.POSITIVE_INFINITY, checkedAt: 0 });
+    states.push({
+      driver,
+      label: redactReplicaLabel(url),
+      healthy: false,
+      lagSeconds: Number.POSITIVE_INFINITY,
+      checkedAt: 0,
+    });
   }
   await probeReplicas(); // Offline replicas never block primary database startup.
-  probeTimer = setInterval(() => {
-    void probeReplicas();
-  }, 5000);
-  probeTimer.unref();
+  scheduleProbe();
 }
 export async function stopReadReplicas(): Promise<void> {
-  if (probeTimer) clearInterval(probeTimer);
+  if (probeTimer) clearTimeout(probeTimer);
   probeTimer = null;
   await Promise.all(states.splice(0).map((s) => s.driver.close()));
 }

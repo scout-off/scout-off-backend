@@ -5,7 +5,52 @@
  */
 
 import type Database from 'better-sqlite3';
-import { DbDriver, DbTxHandle } from './driver';
+import { DbConstraintError, DbDriver, DbTxHandle } from './driver';
+
+/**
+ * Translate a better-sqlite3 constraint violation into a driver-neutral
+ * DbConstraintError. Any other error is returned unchanged so callers can
+ * still surface genuine driver failures.
+ */
+function translateSqliteError(err: unknown): unknown {
+  if (!(err instanceof Error)) return err;
+  const code = (err as { code?: unknown }).code;
+  if (typeof code !== 'string') return err;
+
+  let kind: DbConstraintError['kind'] | undefined;
+  if (code === 'SQLITE_CONSTRAINT_UNIQUE' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
+    kind = 'unique';
+  } else if (code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
+    kind = 'foreign_key';
+  } else if (code === 'SQLITE_CONSTRAINT_NOTNULL') {
+    kind = 'not_null';
+  }
+  if (!kind) return err;
+
+  // better-sqlite3 messages look like:
+  //   UNIQUE constraint failed: scout_saved_searches.scout_wallet, scout_saved_searches.name
+  //   FOREIGN KEY constraint failed
+  //   NOT NULL constraint failed: bookmark_folders.name
+  const message = err.message ?? '';
+  let table: string | undefined;
+  let constraint: string | undefined;
+  const match = /constraint failed:\s*(.+)$/i.exec(message);
+  if (match) {
+    const columns = match[1]
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const tables = new Set<string>();
+    for (const col of columns) {
+      const dot = col.indexOf('.');
+      if (dot > 0) tables.add(col.slice(0, dot));
+    }
+    if (tables.size === 1) table = [...tables][0];
+    constraint = columns.join(', ');
+  }
+
+  return new DbConstraintError(kind, { constraint, table, cause: err });
+}
 
 export class SqliteDriver implements DbDriver {
   /**
@@ -26,34 +71,54 @@ export class SqliteDriver implements DbDriver {
   constructor(private db: Database.Database) {}
 
   async all<T>(sql: string, params?: unknown[]): Promise<T[]> {
-    const stmt = this.db.prepare(sql);
-    return (params ? stmt.all(...params) : stmt.all()) as T[];
+    try {
+      const stmt = this.db.prepare(sql);
+      return (params ? stmt.all(...params) : stmt.all()) as T[];
+    } catch (err) {
+      throw translateSqliteError(err);
+    }
   }
 
   async get<T>(sql: string, params?: unknown[]): Promise<T | undefined> {
-    const stmt = this.db.prepare(sql);
-    return (params ? stmt.get(...params) : stmt.get()) as T | undefined;
+    try {
+      const stmt = this.db.prepare(sql);
+      return (params ? stmt.get(...params) : stmt.get()) as T | undefined;
+    } catch (err) {
+      throw translateSqliteError(err);
+    }
   }
 
   async value<T>(sql: string, params?: unknown[]): Promise<T | undefined> {
-    const stmt = this.db.prepare(sql);
-    const row = params ? stmt.get(...params) : stmt.get();
-    if (!row) return undefined;
-    // Return the first column value
-    return Object.values(row as Record<string, unknown>)[0] as T;
+    try {
+      const stmt = this.db.prepare(sql);
+      const row = params ? stmt.get(...params) : stmt.get();
+      if (!row) return undefined;
+      // Return the first column value
+      return Object.values(row as Record<string, unknown>)[0] as T;
+    } catch (err) {
+      throw translateSqliteError(err);
+    }
   }
 
   async run(sql: string, params?: unknown[]): Promise<{ changes: number; lastId: number }> {
-    const stmt = this.db.prepare(sql);
-    const info = params ? stmt.run(...params) : stmt.run();
-    return {
-      changes: info.changes,
-      lastId: typeof info.lastInsertRowid === 'number' ? info.lastInsertRowid : 0,
-    };
+    try {
+      const stmt = this.db.prepare(sql);
+      const info = params ? stmt.run(...params) : stmt.run();
+      return {
+        changes: info.changes,
+        lastId: typeof info.lastInsertRowid === 'number' ? info.lastInsertRowid : 0,
+      };
+    } catch (err) {
+      throw translateSqliteError(err);
+    }
   }
 
   async exec(sql: string): Promise<void> {
-    this.db.exec(sql);
+    try {
+      this.db.exec(sql);
+    } catch (err) {
+      throw translateSqliteError(err);
+    }
   }
 
   /**
@@ -73,7 +138,11 @@ export class SqliteDriver implements DbDriver {
         exec: this.exec.bind(this),
         lockForWrite: this.lockForWrite.bind(this),
       };
-      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.exec('BEGIN IMMEDIATE');
+      } catch (err) {
+        throw translateSqliteError(err);
+      }
       try {
         const result = await fn(tx);
         this.db.exec('COMMIT');

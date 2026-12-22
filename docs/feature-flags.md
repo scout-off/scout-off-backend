@@ -1,95 +1,59 @@
 # Feature Flags
 
-Runtime feature flags let an admin turn features on or off without a redeploy.
-They are stored in the `feature_flags` table, defined in
-[`src/services/featureFlags.ts`](../src/services/featureFlags.ts), and toggled
-through the admin API.
+Feature flags are stored in the `feature_flags` table and evaluated by
+`src/services/featureFlags.ts`. Each flag has a boolean `enabled` value and an
+optional JSON `rules` column. When `rules` is empty or `null`, the flag behaves
+exactly like a plain boolean flag.
 
-> Keep this doc in sync with `FeatureFlags` in `src/services/featureFlags.ts`
-> and the seed migrations.
+## Rule syntax
 
-## Flags
+`rules` is an ordered array of rule objects. Rules are evaluated top to bottom
+and the first matching rule decides the result. If no rule matches, the flag's
+`enabled` value is used as the fallback.
 
-| Flag                          | Gates                                                                                                                                                                              | Default                                                                                                                                 | Where it's checked                                                                              |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `saved_searches`              | Scout saved-search endpoints: `GET/POST /api/scouts/:wallet/saved-searches`, `PUT/DELETE /api/scouts/:wallet/saved-searches/:id`, `GET /api/scouts/:wallet/saved-searches/:id/run` | **on** (seeded `1` by `db/010_feature_flags.sql`)                                                                                       | `requireFeatureFlag(FeatureFlags.SAVED_SEARCHES)` in `src/routes/scout.ts`                      |
-| `player_tokens_enabled`       | Player token endpoints: `GET /api/players/:playerId/tokens`, `POST /api/players/:playerId/tokens/buy`                                                                              | off (seeded `0` by `db/020_feature_flags_seed.sql`; legacy `player_tokens` rows are migrated by `db/037_player_tokens_flag_rename.sql`) | `featureFlagGuard()` in `src/controllers/playerTokenController.ts` (awaited `isFeatureEnabled`) |
-| `saved_search_alerts_enabled` | Nothing yet. Reserved for saved-search alerts.                                                                                                                                     | off (seeded `0` by `db/020_feature_flags_seed.sql`)                                                                                     | Not checked anywhere (tracked separately).                                                      |
-| `graphql_enabled`             | The `/graphql` endpoint. Requests 404 while it is off (#1126).                                                                                                                     | off (seeded `0`; also `false` in `FLAG_DEFAULTS`)                                                                                       | Cached async `isFeatureEnabled(GRAPHQL_ENABLED)` in the mount guard in `src/graphql/index.ts`   |
+Supported rule keys:
 
-A disabled flag checked by `requireFeatureFlag` returns:
+- `allowWallets`: array of wallet addresses. If the caller's account is in the
+  list, the flag evaluates to `true`.
+- `roles`: array of role names (for example `admin`). If the caller has one of
+  the listed roles, the flag evaluates to `true`.
+- `percentage`: integer from `0` to `100`. The caller is bucketed deterministically
+  using `sha256(flagName + ':' + account) mod 10000 < percentage * 100`.
+
+Unknown keys are rejected by the admin API with `VALIDATION_ERROR`.
+
+## Examples
+
+Allow a specific wallet and roll out to 25% of everyone else:
 
 ```json
-{ "success": false, "error": "Feature not available", "code": "FEATURE_DISABLED" }
+[
+  { "allowWallets": ["0x1234...abcd"] },
+  { "percentage": 25 }
+]
 ```
 
-with status `404`, so a disabled feature looks the same as a missing route.
+Enable for admins only:
 
-### Known caveats
-
-- **`saved_search_alerts_enabled` gates nothing.** No code reads it yet, so
-  toggling it changes nothing.
-
-## Toggling flags (admin API)
-
-All endpoints need an admin JWT (`requireRole('admin')`). Every change writes a
-`feature_flag_toggled` audit entry (see [Audit trail](#audit-trail)).
-
-**List all flags.** This reads the DB directly and bypasses the cache:
-
-```bash
-curl -s "$API/api/admin/feature-flags" \
-  -H "Authorization: Bearer $ADMIN_JWT"
+```json
+[
+  { "roles": ["admin"] }
+]
 ```
 
-**Toggle an existing flag.** Returns 404 if the flag hasn't been seeded:
+## Evaluation behavior
 
-```bash
-curl -s -X PUT "$API/api/admin/feature-flags/graphql_enabled" \
-  -H "Authorization: Bearer $ADMIN_JWT" \
-  -H "Content-Type: application/json" \
-  -d '{"enabled": true}'
-```
+- Rules are compiled and cached per process for O(1) evaluation. The cache is
+  invalidated whenever a flag is updated through the admin API.
+- Percentage bucketing is deterministic: the same wallet always receives the
+  same result for a given flag and percentage.
+- Anonymous callers (no authenticated account) skip wallet and percentage rules
+  and fall back to the flag's default `enabled` value.
+- Allow-list and role rules take precedence over percentage rules when listed
+  earlier in the array.
 
-**Create or update a flag by name** (upsert):
+## Admin API
 
-```bash
-curl -s -X PUT "$API/api/admin/feature-flags" \
-  -H "Authorization: Bearer $ADMIN_JWT" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "saved_searches", "enabled": false}'
-```
-
-## Caching and propagation
-
-There are two read paths, each with its own in-process cache:
-
-| Read path                    | Used by                                  | Cache                                                          | Staleness                                                                                                                                     |
-| ---------------------------- | ---------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `isFeatureEnabled()` (async) | `requireFeatureFlag`, player-token guard | Unbounded `Map`, no TTL                                        | Updated immediately by `setFeatureFlag()` **on the instance that handled the toggle**. Other instances keep the old value until they restart. |
-| `isEnabled()` (sync)         | `/graphql` mount guard                   | `Map` with TTL `FEATURE_FLAG_CACHE_TTL_MS` (default `5000` ms) | Up to one TTL on every instance. Falls back to `FLAG_DEFAULTS` (or `false`) when the DB is unreachable or the driver isn't SQLite.            |
-
-**Multi-instance caveat (#658).** Nothing invalidates caches across instances.
-With several replicas, a toggle takes effect at once on the replica that served
-the `PUT`, within `FEATURE_FLAG_CACHE_TTL_MS` for `graphql_enabled` everywhere,
-and **only after a restart** on other replicas for flags read through
-`isFeatureEnabled()`. After toggling `saved_searches` or `player_tokens_enabled` in a
-multi-replica deployment, do a rolling restart.
-
-**Postgres caveat.** `isEnabled()` reads through the better-sqlite3 handle.
-Under `DB_DRIVER=postgres` it always returns the default, so `graphql_enabled`
-stays off whatever the DB says.
-
-## Audit trail
-
-`setFeatureFlag()` records each change through `logAuditEvent` with action
-`feature_flag_toggled` and these `queryParams`:
-
-| Field          | Meaning                                                     |
-| -------------- | ----------------------------------------------------------- |
-| `flag_name`    | The flag that changed                                       |
-| `old_value`    | Value before the change (`false` when the row didn't exist) |
-| `new_value`    | Value after the change                                      |
-| `admin_wallet` | Admin who made the change (also the row's `updated_by`)     |
-
-See [audit-log.md](audit-log.md) for how to query and verify the audit log.
+Flags can be created and updated through the existing admin feature flag
+endpoints. Every change is audited with the actor, the previous value, and the
+new value. Validation failures are returned as `VALIDATION_ERROR`.

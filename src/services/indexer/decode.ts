@@ -57,7 +57,9 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     player_rg: 'player_registered',
     tok_iss: 'token_issued',
     tok_buy: 'token_bought',
+    fee_dist: 'token_fee_distributed',
     fee_upd: 'platform_fee_updated',
+    sub_cancelled: 'subscription_cancelled',
   };
   let type = typeAliases[rawType] ?? rawType;
   const nativeValue = raw.value ? scValToNative(raw.value as never) : undefined;
@@ -97,6 +99,22 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
         metadata_uri: nativeText(tuple[1]),
         position: nativeText(tuple[2]),
         region: nativeText(tuple[3]),
+      },
+    };
+  }
+
+  if (rawType === 'profile_updated') {
+    // Contract emits (Symbol("profile_updated"), player_id) as topics and
+    // (metadata_uri,) as the event value.
+    const onChainPlayerId = nativeText(
+      topics[1] ? scValToNative(topics[1] as never) : undefined,
+    );
+    return {
+      type: 'profile_updated',
+      payload: {
+        player_id: onChainPlayerId,
+        on_chain_player_id: onChainPlayerId,
+        metadata_uri: nativeText(tuple[0]),
       },
     };
   }
@@ -142,11 +160,39 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     if (tuple.length >= 1) payload.connection_type = nativeText(tuple[0]);
   } else if (rawType === 'fee_upd' && tuple.length >= 1) {
     payload.new_bps = tuple[0];
-  } else if (rawType === 'tok_iss' && tuple.length >= 1) {
-    payload.total_supply = tuple[0];
-  } else if (rawType === 'tok_buy' && tuple.length >= 2) {
-    payload.buyer = nativeText(tuple[0]);
-    payload.amount = tuple[1];
+  } else if (rawType === 'tok_iss') {
+    // player_token emits: topics = [tok_iss, player_id], data = (total_supply)
+    // (a legacy shape also carried the player id as data[0]; tolerate both).
+    if (tuple.length >= 2) {
+      payload.player_id = nativeText(tuple[0]);
+      payload.total_supply = tuple[1];
+    } else if (tuple.length >= 1) {
+      payload.total_supply = tuple[0];
+    }
+  } else if (rawType === 'tok_buy') {
+    // player_token emits: topics = [tok_buy, player_id], data = (buyer, amount)
+    // (a legacy shape also carried the player id as data[0]; tolerate both).
+    if (tuple.length >= 3) {
+      payload.player_id = nativeText(tuple[0]);
+      payload.buyer = nativeText(tuple[1]);
+      payload.amount = tuple[2];
+    } else if (tuple.length >= 2) {
+      payload.buyer = nativeText(tuple[0]);
+      payload.amount = tuple[1];
+    }
+  } else if (rawType === 'fee_dist') {
+    // player_token emits: topics = [fee_dist, player_id], data = (holder, amount)
+    // (a legacy shape also carried the player id as data[0]; tolerate both).
+    if (tuple.length >= 3) {
+      payload.player_id = nativeText(tuple[0]);
+      payload.holder = nativeText(tuple[1]);
+      payload.amount = tuple[2];
+    } else if (tuple.length >= 2) {
+      payload.holder = nativeText(tuple[0]);
+      payload.amount = tuple[1];
+    } else if (tuple.length === 1) {
+      payload.amount = tuple[0];
+    }
   } else if (type === 'milestone_submitted' && tuple.length >= 3) {
     payload.milestone_id = nativeText(tuple[0]);
     payload.milestone_type = nativeText(tuple[1]);
@@ -156,10 +202,18 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     payload.milestone_id = nativeText(tuple[0]);
     payload.new_level = tuple[1];
     if (topics[1]) payload.validator = nativeText(scValToNative(topics[1] as never));
+  } else if (type === 'subscription_cancelled') {
+    payload.scout = nativeText(topics[1] ? scValToNative(topics[1] as never) : undefined);
+    if (tuple.length >= 1) payload.tier = nativeText(tuple[0]);
+  } else if (type === 'fees_withdrawn' && tuple.length >= 2) {
+    payload.admin = nativeText(tuple[0]);
+    payload.amount = jsonSafe(tuple[1]);
   }
 
   const playerTopicIndex =
-    rawType.startsWith('tok_') || ['token_issued', 'token_bought'].includes(type)
+    rawType.startsWith('tok_') ||
+    rawType === 'fee_dist' ||
+    ['token_issued', 'token_bought', 'token_fee_distributed'].includes(type)
       ? 1
       : [
             'milestone_submitted',
@@ -182,6 +236,23 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
   if (onChainPlayerId) {
     payload.on_chain_player_id = onChainPlayerId;
     payload.player_id = onChainPlayerId;
+  }
+
+  // Token events: normalise numeric fields to strings so projections can store
+  // them consistently regardless of whether they arrived as bigint/number.
+  if (['token_issued', 'token_bought', 'token_fee_distributed'].includes(type)) {
+    if (payload.total_supply !== undefined && payload.total_supply !== null) {
+      payload.total_supply = nativeText(payload.total_supply);
+    }
+    if (payload.amount !== undefined && payload.amount !== null) {
+      payload.amount = nativeText(payload.amount);
+    }
+    if (payload.buyer !== undefined && payload.buyer !== null) {
+      payload.buyer = nativeText(payload.buyer);
+    }
+    if (payload.holder !== undefined && payload.holder !== null) {
+      payload.holder = nativeText(payload.holder);
+    }
   }
 
   return { type, payload };
@@ -229,50 +300,16 @@ export function serializeEventForReplay(raw: { topic?: unknown[]; value?: unknow
   const toXdr = (sv: unknown): string | null => {
     try {
       if (sv && typeof (sv as { toXdr?: unknown }).toXdr === 'function') {
-        return (sv as { toXdr(fmt?: string): string }).toXdr('base64');
+        return (sv as { toXdr: (encoding: string) => string }).toXdr('base64');
       }
+      if (sv instanceof xdr.ScVal) return sv.toXdr('base64');
       return null;
     } catch {
       return null;
     }
   };
-
-  const topicArr = raw.topic ?? [];
-  const topicXdrs = topicArr.map(toXdr);
-  const topicJson = topicArr.length > 0 ? JSON.stringify(topicXdrs) : null;
-  const valueXdr = toXdr(raw.value);
-  return { topicJson, valueXdr };
-}
-
-/**
- * Rebuild a raw event ({ topic, value }) from the XDR persisted in
- * indexer_unprocessed_events, so a stored event can be replayed through
- * normalizeSorobanEvent after a decoder fix.
- */
-export function deserializeEventFromReplay(
-  topicJson: string | null,
-  valueXdr: string | null,
-): {
-  topic?: xdr.ScVal[];
-  value?: xdr.ScVal;
-} {
-  const out: { topic?: xdr.ScVal[]; value?: xdr.ScVal } = {};
-  if (topicJson) {
-    try {
-      const arr = JSON.parse(topicJson) as (string | null)[];
-      out.topic = arr
-        .filter((x): x is string => typeof x === 'string')
-        .map((x) => xdr.ScVal.fromXdr(x, 'base64'));
-    } catch {
-      /* leave topic undefined */
-    }
-  }
-  if (valueXdr) {
-    try {
-      out.value = xdr.ScVal.fromXdr(valueXdr, 'base64');
-    } catch {
-      /* leave value undefined */
-    }
-  }
-  return out;
+  return {
+    topicJson: raw.topic ? JSON.stringify(raw.topic.map(toXdr)) : null,
+    valueXdr: toXdr(raw.value),
+  };
 }

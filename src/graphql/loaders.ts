@@ -11,7 +11,7 @@
  */
 
 import DataLoader from 'dataloader';
-import { queryEvents } from '../db';
+import { queryEvents, queryPlayersByIds } from '../db';
 import { queryMilestones } from '../services/stellar';
 import { withConcurrencyLimit } from '../utils/concurrency';
 import config from '../config';
@@ -108,14 +108,60 @@ async function batchLoadMilestones(playerIds: readonly string[]): Promise<GqlMil
   });
 }
 
+export interface GqlPlayer {
+  playerId: string;
+  wallet: string;
+  name: string | null;
+  region: string | null;
+  position: string | null;
+  createdAt: number | null;
+  updatedAt: number | null;
+}
+
+/**
+ * Batch-loads players for multiple playerIds in a single DB query.
+ *
+ * Used by scout read models (bookmarks, recommendations) so that resolving a
+ * `player` field across a list of bookmarked/recommended players issues one
+ * batched lookup instead of N+1 queries.
+ *
+ * Missing players resolve to `null` (DataLoader requires one entry per key,
+ * in the same order as the input keys).
+ */
+async function batchLoadPlayers(playerIds: readonly string[]): Promise<(GqlPlayer | null)[]> {
+  const rows = await queryPlayersByIds([...playerIds]);
+
+  const byId = new Map<string, GqlPlayer>();
+  for (const row of rows) {
+    const pid = String(row.player_id ?? row.playerId ?? '');
+    if (!pid) continue;
+    byId.set(pid, {
+      playerId: pid,
+      wallet: String(row.wallet ?? ''),
+      name: row.name != null ? String(row.name) : null,
+      region: row.region != null ? String(row.region) : null,
+      position: row.position != null ? String(row.position) : null,
+      createdAt: typeof row.created_at === 'number' ? row.created_at : null,
+      updatedAt: typeof row.updated_at === 'number' ? row.updated_at : null,
+    });
+  }
+
+  return playerIds.map((pid) => byId.get(pid) ?? null);
+}
+
 export interface RequestLoaders {
   milestones: DataLoader<string, GqlMilestone[]>;
+  playerById: DataLoader<string, GqlPlayer | null>;
 }
 
 /** Creates a fresh set of DataLoaders scoped to a single HTTP request. */
 export function createLoaders(): RequestLoaders {
   return {
     milestones: new DataLoader<string, GqlMilestone[]>(batchLoadMilestones, {
+      // Each playerId is unique — no need for a custom cache key function.
+      cache: true,
+    }),
+    playerById: new DataLoader<string, GqlPlayer | null>(batchLoadPlayers, {
       // Each playerId is unique — no need for a custom cache key function.
       cache: true,
     }),

@@ -153,3 +153,22 @@ export async function dbCancelSubscription(p: { id: number; cancelled_at: number
   const sql = `UPDATE subscriptions SET cancelled_at = ? WHERE id = ?`;
   await timedQueryAsync(sql, () => getDriver().run(sql, [p.cancelled_at, p.id]));
 }
+
+/**
+ * Apply an on-chain `sub_cancelled` event to the scout's latest active
+ * subscription: expire it at the event's ledger close time and mark it
+ * cancelled. Returns the affected row id, or null when the scout has no
+ * active subscription to cancel.
+ */
+export async function dbApplySubscriptionCancellation(p: {
+  scout_wallet: string;
+  cancelled_at: number;
+}): Promise<number | null> {
+  const latest = await getLatestSubscription(p.scout_wallet);
+  if (!latest) return null;
+  const sql = `UPDATE subscriptions SET expires_at = ?, cancelled_at = ? WHERE id = ?`;
+  await timedQueryAsync(sql, () =>
+    getDriver().run(sql, [p.cancelled_at, p.cancelled_at, latest.id]),
+  );
+  return latest.id;
+}

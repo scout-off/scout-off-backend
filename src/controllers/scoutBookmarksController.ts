@@ -19,13 +19,15 @@ import {
   getBookmarkFoldersWithCounts,
   getBookmarkFolderById,
   renameBookmarkFolder,
-  deleteBookmarkFolder,
-  moveBookmarksToRoot,
+  deleteBookmarkFolderWithMode,
+  BookmarkFolderDeleteMode,
+  updateBookmark,
   PlayerRow,
 } from '../db';
 import { getTierMeta } from '../utils/tier';
 import { DEFAULT_PAGE_SIZE, clampPageSize } from '../utils/pagination';
 import { logger } from '../utils/logger';
+import { invalidateRecommendations } from '../services/cache';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -36,6 +38,17 @@ export const addBookmarkSchema = z
     note: z.string().max(2000).optional().nullable(),
   })
   .strict();
+
+// ?folderId= accepts a positive integer string, or 'none'/'root' for unfiled bookmarks.
+export const listBookmarksQuerySchema = z.object({
+  folderId: z
+    .union([
+      z.literal('none'),
+      z.literal('root'),
+      z.string().regex(/^[1-9]\d*$/, 'folderId must be a positive integer, "none" or "root"'),
+    ])
+    .optional(),
+});
 
 export const createBookmarkFolderSchema = z
   .object({
@@ -48,6 +61,29 @@ export const createBookmarkFolderSchema = z
 
 // Rename uses the same name rules as creation.
 export const renameBookmarkFolderSchema = createBookmarkFolderSchema;
+
+export const BOOKMARK_FOLDER_DELETE_MODES = [
+  'move-to-root',
+  'delete-bookmarks',
+  'move-to',
+] as const;
+
+export const deleteBookmarkFolderQuerySchema = z
+  .object({
+    mode: z.enum(BOOKMARK_FOLDER_DELETE_MODES).optional(),
+    targetFolderId: z
+      .string()
+      .regex(/^\d+$/, 'targetFolderId must be a positive integer')
+      .optional(),
+  })
+  .strict();
+
+export const updateBookmarkSchema = z
+  .object({
+    folderId: z.number().int().optional().nullable(),
+    note: z.string().max(2000).optional().nullable(),
+  })
+  .strict();
 
 // ─── Serialization (mirrors filterPlayers in playerController.ts) ─────────────
 
@@ -110,6 +146,7 @@ export async function addBookmark(req: Request, res: Response, _next: NextFuncti
   });
 
   if (inserted) {
+    await invalidateRecommendations(req.params.wallet as string);
     logger.info({
       scout: req.params.wallet as string,
       playerId,
@@ -148,16 +185,70 @@ export async function removeBookmark(
     return;
   }
 
+  await invalidateRecommendations(req.params.wallet as string);
+
   logger.info({ scout: req.params.wallet as string, playerId, action: 'bookmark_removed' });
 
   res.json({ success: true, data: { removed: true, player_id: playerId } });
 }
 
 /**
+ * PATCH /api/scouts/:wallet/bookmarks/:playerId
+ *
+ * Move a bookmark between folders (or to root with folderId: null) and/or
+ * edit its note (null clears the note).  created_at is preserved.
+ * Returns 404 when the bookmark does not exist or the target folder belongs
+ * to another scout.
+ */
+export async function updateBookmarkHandler(
+  req: Request,
+  res: Response,
+  _next: NextFunction,
+): Promise<void> {
+  const { playerId } = req.params as { playerId: string };
+  const wallet = req.params.wallet as string;
+  const { folderId, note } = req.body as { folderId?: number | null; note?: string | null };
+
+  // If a folder is targeted, verify it belongs to this scout
+  if (folderId !== undefined && folderId !== null) {
+    const folder = await getBookmarkFolderById(folderId, wallet);
+    if (!folder) {
+      res.status(404).json({ success: false, error: 'Folder not found' });
+      return;
+    }
+  }
+
+  const updated = await updateBookmark(wallet, playerId, { folderId, note });
+  if (!updated) {
+    res.status(404).json({ success: false, error: 'Bookmark not found' });
+    return;
+  }
+
+  logger.info({
+    scout: wallet,
+    playerId,
+    folderId: updated.folder_id,
+    action: 'bookmark_updated',
+  });
+
+  res.json({
+    success: true,
+    data: {
+      scout_wallet: wallet,
+      player_id: updated.player_id,
+      folder_id: updated.folder_id,
+      note: updated.note,
+      created_at: updated.created_at,
+    },
+  });
+}
+
+/**
  * GET /api/scouts/:wallet/bookmarks
  *
  * List all bookmarked players for the authenticated scout.
- * Supports ?folderId= query parameter to filter by folder.
+ * Supports ?folderId= to filter by folder, ?folderId=none or ?unfiled=true
+ * to list bookmarks not in any folder (folder_id IS NULL).
  * Returns full player profile summaries (same shape as the player list endpoint).
  *
  * Uses a single JOIN query (getBookmarkedPlayersWithDetails) instead of
@@ -169,18 +260,55 @@ export async function listBookmarks(
   res: Response,
   _next: NextFunction,
 ): Promise<void> {
-  const folderId = req.query.folderId ? parseInt(req.query.folderId as string, 10) : undefined;
+  const rawFolderId = req.query.folderId;
+  const rawUnfiled = req.query.unfiled;
+
+  let unfiled = false;
+  let folderId: number | undefined;
+
+  if (rawUnfiled !== undefined) {
+    const value = String(rawUnfiled).toLowerCase();
+    if (value !== 'true' && value !== 'false') {
+      res.status(400).json({ success: false, error: 'Invalid unfiled filter' });
+      return;
+    }
+    unfiled = value === 'true';
+  }
+
+  if (rawFolderId !== undefined && rawFolderId !== '') {
+    const value = String(rawFolderId);
+    if (value.toLowerCase() === 'none') {
+      unfiled = true;
+    } else {
+      if (!/^\d+$/.test(value)) {
+        res.status(400).json({ success: false, error: 'Invalid folderId' });
+        return;
+      }
+      folderId = parseInt(value, 10);
+    }
+  }
+
+  if (folderId !== undefined) {
+    const folder = await getBookmarkFolderById(folderId, req.params.wallet as string);
+    if (!folder) {
+      res.status(404).json({ success: false, error: 'Folder not found' });
+      return;
+    }
+  }
 
   const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
   const pageSize = clampPageSize(req.query.pageSize ?? DEFAULT_PAGE_SIZE);
   const offset = (page - 1) * pageSize;
 
   // Single JOIN query — replaces the previous per-bookmark getPlayerById() loop.
-  const rows = await getBookmarkedPlayersWithDetails(req.params.wallet as string, folderId, {
-    limit: pageSize,
-    offset,
-  });
-  const total = await countBookmarkedPlayers(req.params.wallet as string, folderId);
+  // folder_id IS NULL is requested by passing null as the folder filter.
+  const folderFilter = unfiled ? null : folderId;
+  const rows = await getBookmarkedPlayersWithDetails(
+    req.params.wallet as string,
+    folderFilter,
+    { limit: pageSize, offset },
+  );
+  const total = await countBookmarkedPlayers(req.params.wallet as string, folderFilter);
 
   const enriched = rows.map((row) => ({
     ...serializePlayer(row),
@@ -313,8 +441,16 @@ export async function renameBookmarkFolderHandler(
 /**
  * DELETE /api/scouts/:wallet/bookmark-folders/:folderId
  *
- * Delete a bookmark folder. Bookmarks in the folder are moved to root (folder_id set to NULL).
- * Returns 404 when the folder does not exist or belongs to another scout.
+ * Delete a bookmark folder.  The `?mode=` query parameter controls what
+ * happens to the folder's bookmarks:
+ *   - `move-to-root` (default): bookmarks are moved to the root (folder_id = NULL)
+ *   - `delete-bookmarks`: bookmarks in the folder are deleted
+ *   - `move-to`: bookmarks are moved to `?targetFolderId=` (must be owned by the
+ *     scout and differ from the folder being deleted)
+ *
+ * Folder deletion and bookmark changes happen in a single transaction.
+ * Returns 400 for an invalid mode/targetFolderId, 404 when the folder (or the
+ * target folder) does not exist or belongs to another scout.
  */
 export async function deleteBookmarkFolderHandler(
   req: Request,
@@ -329,29 +465,81 @@ export async function deleteBookmarkFolderHandler(
     return;
   }
 
+  const parsedQuery = deleteBookmarkFolderQuerySchema.safeParse(req.query);
+  if (!parsedQuery.success) {
+    res.status(400).json({
+      success: false,
+      error: parsedQuery.error.issues[0]?.message ?? 'Invalid query parameters',
+    });
+    return;
+  }
+
+  const mode: BookmarkFolderDeleteMode = parsedQuery.data.mode ?? 'move-to-root';
+  const wallet = req.params.wallet as string;
+
+  let targetFolderId: number | null = null;
+  if (mode === 'move-to') {
+    if (!parsedQuery.data.targetFolderId) {
+      res.status(400).json({
+        success: false,
+        error: 'targetFolderId is required when mode is move-to',
+      });
+      return;
+    }
+    targetFolderId = parseInt(parsedQuery.data.targetFolderId, 10);
+    if (targetFolderId === folderIdNum) {
+      res.status(400).json({
+        success: false,
+        error: 'targetFolderId must differ from the folder being deleted',
+      });
+      return;
+    }
+  }
+
   // Verify folder exists and belongs to scout
-  const folder = await getBookmarkFolderById(folderIdNum, req.params.wallet as string);
+  const folder = await getBookmarkFolderById(folderIdNum, wallet);
   if (!folder) {
     res.status(404).json({ success: false, error: 'Folder not found' });
     return;
   }
 
-  // Move bookmarks to root before deleting folder
-  await moveBookmarksToRoot(folderIdNum, req.params.wallet as string);
+  // Verify the target folder exists and belongs to the same scout
+  if (mode === 'move-to' && targetFolderId !== null) {
+    const targetFolder = await getBookmarkFolderById(targetFolderId, wallet);
+    if (!targetFolder) {
+      res.status(404).json({ success: false, error: 'Target folder not found' });
+      return;
+    }
+  }
 
-  // Delete the folder
-  const deleted = await deleteBookmarkFolder(folderIdNum, req.params.wallet as string);
+  // Delete the folder and apply the bookmark changes in one transaction
+  const result = await deleteBookmarkFolderWithMode(folderIdNum, wallet, mode, targetFolderId);
 
-  if (!deleted) {
+  if (!result.removed) {
     res.status(404).json({ success: false, error: 'Folder not found' });
     return;
   }
 
+  // Bookmarks were moved or deleted and the folder removed — refresh recommendations.
+  await invalidateRecommendations(wallet);
+
   logger.info({
-    scout: req.params.wallet as string,
+    scout: wallet,
     folderId: folderIdNum,
+    mode,
+    targetFolderId,
+    bookmarksMoved: result.bookmarksMoved,
+    bookmarksDeleted: result.bookmarksDeleted,
     action: 'folder_deleted',
   });
 
-  res.json({ success: true, data: { deleted: true, folder_id: folderIdNum } });
+  res.json({
+    success: true,
+    data: {
+      removed: true,
+      folderId: folderIdNum,
+      bookmarksMoved: result.bookmarksMoved,
+      bookmarksDeleted: result.bookmarksDeleted,
+    },
+  });
 }
