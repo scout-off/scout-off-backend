@@ -31,6 +31,10 @@ updates:
         patterns:
           - 'soroban-*'
 
+  # GitHub Actions are pinned to full 40-character commit SHAs with a
+  # trailing `# vX.Y.Z` version comment (see CONTRIBUTING.md). Dependabot
+  # reads that comment to resolve the current version and opens PRs that
+  # bump both the SHA and the comment. Grouping keeps PR noise low.
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -47,6 +51,11 @@ updates:
         update-types:
           - minor
           - patch
+      github-actions-major:
+        patterns:
+          - '*'
+        update-types:
+          - major
 
   - package-ecosystem: docker
     directory: /

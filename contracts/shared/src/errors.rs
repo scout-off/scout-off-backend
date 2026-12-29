@@ -81,4 +81,12 @@ pub enum Error {
     ConnectionNotFound = 21,
     /// The connection is already closed and cannot be closed again.
     ConnectionAlreadyClosed = 22,
+    /// The supplied subscription tier is not one of the supported tiers
+    /// (see `TIER_BASIC` / `TIER_PREMIUM` in the subscription contract).
+    /// Returned by `subscription::subscribe`.
+    InvalidTier = 23,
+    /// The supplied subscription duration is outside the allowed
+    /// `MIN_DURATION_DAYS..=MAX_DURATION_DAYS` range. Returned by
+    /// `subscription::subscribe`.
+    InvalidDuration = 24,
 }
