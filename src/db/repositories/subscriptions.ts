@@ -7,6 +7,7 @@
  * Driver status: fully on `getDriver()` (async) — works on both SQLite and PostgreSQL.
  */
 import { getDriver, timedQueryAsync } from '../query';
+import type { UnixSeconds } from '../../utils/time';
 
 // ─── Subscription helpers ─────────────────────────────────────────────────────
 
@@ -14,9 +15,12 @@ export interface SubscriptionRow {
   id: number;
   scout_wallet: string;
   tier: string;
-  expires_at: number;
-  cancelled_at: number | null;
-  created_at: number;
+  /** Unix seconds. */
+  expires_at: UnixSeconds;
+  /** Unix seconds, or null while active. */
+  cancelled_at: UnixSeconds | null;
+  /** Unix seconds. */
+  created_at: UnixSeconds;
   /** On-chain ledger sequence at which the subscription expires (null for API-only rows). */
   expiry_ledger?: number | null;
   /** Canonical Unix-seconds expiry derived from `expiry_ledger` (null for API-only rows). */
@@ -78,6 +82,7 @@ export async function getSubscriptionsByScout(scoutWallet: string): Promise<Subs
 export async function insertSubscription(p: {
   scout_wallet: string;
   tier: string;
+  /** Unix seconds. */
   expires_at: number;
   created_at: number;
   expiry_ledger?: number | null;
@@ -133,6 +138,7 @@ export async function upsertEventSubscription(p: {
 export async function dbRenewSubscription(p: {
   id: number;
   tier: string;
+  /** Unix seconds. */
   expires_at: number;
   expiry_ledger?: number | null;
   subscription_expiry?: number | null;
@@ -149,7 +155,7 @@ export async function dbRenewSubscription(p: {
   );
 }
 
-export async function dbCancelSubscription(p: { id: number; cancelled_at: number }): Promise<void> {
+export async function dbCancelSubscription(p: { id: number; cancelled_at: UnixSeconds }): Promise<void> {
   const sql = `UPDATE subscriptions SET cancelled_at = ? WHERE id = ?`;
   await timedQueryAsync(sql, () => getDriver().run(sql, [p.cancelled_at, p.id]));
 }

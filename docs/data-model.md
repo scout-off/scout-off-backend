@@ -69,3 +69,36 @@ Units used below:
 
 When fixing any of the above, update this document and link the tracking issue
 in the same PR.
+
+## Using the helpers
+
+Never compute a timestamp inline. Import from `src/utils/time.ts`:
+
+```ts
+import {
+  nowSeconds,
+  nowMillis,
+  secondsToMillis,
+  millisToSeconds,
+  type UnixSeconds,
+  type UnixMillis,
+} from '../utils/time';
+
+const createdAt: UnixSeconds = nowSeconds();          // seconds
+const ledgerTime: UnixMillis = nowMillis();           // milliseconds
+const windowStart: UnixMillis = secondsToMillis(since); // explicit conversion
+```
+
+- Repository `*Row` interfaces annotate every timestamp field with its branded type, and query helpers (`createdAfter`, `startDate`, `endDate`, …) declare the unit they expect.
+- Passing a `UnixSeconds` where a `UnixMillis` is expected (or vice versa) is a type error — convert with `secondsToMillis()` / `millisToSeconds()` at the boundary.
+- When comparing a millisecond column (e.g. `events.created_at`) against a seconds-based window, convert once, explicitly, and keep the converted value in a named variable.
+- `src/retentionPolicy.ts` declares a `clock` per retention target; a test inserts a row through the real repository for each target and asserts the stored unit matches the declared clock.
+
+## Changing a column's unit
+
+If a column must move to a different unit, do it as a **two-phase migration pair** so that rolling deploys and in-flight writers never mix units:
+
+1. **Phase 1 (expand):** add a new column (or shadow column) in the target unit, backfill it from the old column, and have writers write **both** columns while readers still use the old one. Ship the code change that reads the new column behind a flag.
+2. **Phase 2 (contract):** after the backfill is verified and all writers are on the new column, switch readers to the new column, drop the old column, and remove the dual-write code.
+
+Never `ALTER` a timestamp column in place with a data conversion in a single migration — a partially applied deploy would leave rows in two different units in the same column.

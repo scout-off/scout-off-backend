@@ -10,13 +10,15 @@ import { getDb, getDriver, timedQuery, timedQueryAsync } from '../query';
 import config from '../../config';
 import { EventRecord, ContractEventType } from '../../types';
 import { EVENTS_ORDER_BY_SQL } from '../../services/eventOrdering';
+import { UnixMillis, dateToMillis } from '../../utils/time';
 
 // ─── Query helpers ────────────────────────────────────────────────────────────
 
 interface EventRow {
   type: string;
   payload: string;
-  created_at: number | null;
+  /** Milliseconds since the Unix epoch (ledger close time). */
+  created_at: UnixMillis | null;
   ledger_hash: string | null;
   validator?: string | null;
 }
@@ -297,7 +299,9 @@ export function getRecentMilestoneEventsByValidator(
 /** Filter accepted by {@link getEventsPage} — mirrors `adminDateRangeSchema` in adminController. */
 export interface EventsPageFilter {
   type?: ContractEventType;
+  /** Inclusive lower bound; compared against `events.created_at` (milliseconds). */
   startDate?: Date;
+  /** Inclusive upper bound; compared against `events.created_at` (milliseconds). */
   endDate?: Date;
   /** Inclusive lower bound on `events.ledger`. */
   fromLedger?: number;
@@ -321,11 +325,11 @@ function appendEventsPageFilter(
   }
   if (filter.startDate) {
     clauses.push('created_at >= ?');
-    params.push(filter.startDate.getTime());
+    params.push(dateToMillis(filter.startDate));
   }
   if (filter.endDate) {
     clauses.push('created_at <= ?');
-    params.push(filter.endDate.getTime());
+    params.push(dateToMillis(filter.endDate));
   }
   if (filter.fromLedger !== undefined) {
     clauses.push('ledger >= ?');
@@ -420,7 +424,7 @@ export function getEventsPageKeyset(
     type: string;
     ledger: number;
     payload: string;
-    created_at: number | null;
+    created_at: UnixMillis | null;
     contract_id: string | null;
     tx_hash: string | null;
   }>;
@@ -450,7 +454,8 @@ export function getEventsPageKeyset(
 export interface EventExportRow {
   type: ContractEventType;
   ledger: number;
-  createdAt: number | null;
+  /** Milliseconds since the Unix epoch (ledger close time). */
+  createdAt: UnixMillis | null;
   payload: Record<string, unknown>;
   /** `events.contract_id` — the contract that emitted the event, when recorded. */
   contractId?: string | null;
@@ -511,7 +516,7 @@ export function getEventsPage(
     type: string;
     ledger: number;
     payload: string;
-    created_at: number | null;
+    created_at: UnixMillis | null;
     contract_id: string | null;
     tx_hash: string | null;
   }>;
@@ -555,7 +560,7 @@ export function* getEventsIterable(
     type: string;
     ledger: number;
     payload: string;
-    created_at: number | null;
+    created_at: UnixMillis | null;
     contract_id: string | null;
     tx_hash: string | null;
   }>;
@@ -598,7 +603,8 @@ export interface UnprocessedEventRow {
   reason: string;
   /** JSON-encoded partially-decoded payload, when available. */
   payload: string | null;
-  created_at: number;
+  /** Milliseconds since the Unix epoch (indexer wall clock at insert time). */
+  created_at: UnixMillis;
 }
 
 /**
@@ -640,7 +646,7 @@ export async function insertUnprocessedEvent(p: {
       p.value_xdr,
       p.reason,
       p.payload,
-      Date.now(),
+      Date.now() as UnixMillis,
     ]),
   );
 }

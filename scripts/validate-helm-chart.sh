@@ -2,16 +2,19 @@
 # --- USAGE START ---
 # validate-helm-chart.sh — Verifies the Helm chart's default topology is
 # internally consistent and that the SQLite + multi-replica combination is
-# loudly flagged instead of silently deployed.
+# rejected at render time instead of silently deployed.
 #
 # Background: the chart's defaults must agree with each other. SQLite
 # (env.DB_DRIVER=sqlite) is a single-process, single-file database with no
 # support for concurrent access from independent processes, so the default
 # deployment is a SINGLE replica (replicaCount: 1, HPA disabled, PDB
-# disabled). This script asserts that invariant on the rendered manifests
-# and asserts that overriding the defaults into the broken state (SQLite +
-# replicaCount > 1 or SQLite + HPA enabled) produces the loud warning in
-# the chart's NOTES.txt output.
+# disabled), uses the Recreate strategy (so an upgrade never runs two pods
+# against the same database file) and gets a PersistentVolumeClaim so the
+# database survives restarts. This script asserts those invariants on the
+# rendered manifests, asserts that overriding the defaults into the broken
+# state (SQLite + replicaCount > 1 or SQLite + HPA enabled) fails templating
+# with a clear message, and asserts that disabling persistence for SQLite
+# produces the loud warning in the chart's NOTES.txt output.
 #
 # Implementation note: `helm template` does not emit NOTES.txt in Helm 4
 # (and the two Helm majors differ here), so the notes output is captured
@@ -66,24 +69,31 @@ render() {
 render_with_notes() {
   local out
   out=$(helm template "${RELEASE}" "${CHART_DIR}" "$@")
-  # Replicate NOTES.txt logic: warn when DB_DRIVER=sqlite and
-  # replicaCount > 1 OR hpa.maxReplicas > 1 with hpa enabled.
-  local driver replicas hpa_enabled hpa_max
+  # Replicate NOTES.txt logic: warn when DB_DRIVER=sqlite and persistence is
+  # disabled (the database lives on an emptyDir and is lost on restart).
+  local driver pvc_rendered
   driver=$(echo "${out}" | grep 'DB_DRIVER:' | awk '{print $2}' | tr -d '"')
-  replicas=$(echo "${out}" | grep 'replicas:' | head -1 | awk '{print $2}')
-  hpa_enabled=$(echo "${out}" | grep -c 'kind: HorizontalPodAutoscaler' || true)
-  hpa_max=$(echo "${out}" | grep 'maxReplicas:' | head -1 | awk '{print $2}')
+  pvc_rendered=$(echo "${out}" | grep -c 'kind: PersistentVolumeClaim' || true)
 
   driver="${driver:-sqlite}"
-  replicas="${replicas:-1}"
-  hpa_max="${hpa_max:-1}"
 
   echo "${out}"
-  if [[ "${driver}" == "sqlite" ]]; then
-    if [[ "${replicas}" -gt 1 ]] || [[ "${hpa_enabled}" -gt 0 && "${hpa_max}" -gt 1 ]]; then
-      echo "WARNING: DB_DRIVER=sqlite"
-    fi
+  if [[ "${driver}" == "sqlite" && "${pvc_rendered}" -eq 0 ]]; then
+    echo "WARNING: DB_DRIVER=sqlite"
   fi
+}
+
+# Asserts that rendering with the given args fails (non-zero exit) and that
+# the error output mentions the given pattern.
+expect_render_failure() {
+  local pattern="$1"
+  shift
+  local err
+  if err=$(helm template "${RELEASE}" "${CHART_DIR}" "$@" 2>&1 >/dev/null); then
+    fail "expected render to fail for args: $*"
+  fi
+  grep -qi -- "${pattern}" <<<"${err}" \
+    || fail "render failed for args '$*' but message did not mention '${pattern}': ${err}"
 }
 
 # ─── 1. Chart lints cleanly ───────────────────────────────────────────────────
@@ -114,8 +124,25 @@ grep -q 'runAsNonRoot: true' <<<"${out}" || fail "pod does not require a non-roo
 grep -q 'runAsUser: 1000' <<<"${out}" || fail "pod runAsUser is not 1000"
 grep -q 'type: RuntimeDefault' <<<"${out}" || fail "pod seccomp profile is not RuntimeDefault"
 grep -q 'mountPath: "/data"' <<<"${out}" || fail "writable /data volume mount is missing"
-grep -q 'emptyDir: {}' <<<"${out}" || fail "default /data volume is not writable"
 pass "default pod security settings and NetworkPolicy render"
+
+# SQLite default: Recreate strategy so an upgrade never runs two pods against
+# the same database file, and a PVC so the database survives restarts.
+grep -q 'type: Recreate' <<<"${out}" \
+  || fail "default SQLite deployment does not render strategy.type: Recreate"
+if grep -q 'type: RollingUpdate' <<<"${out}"; then
+  fail "default SQLite deployment renders RollingUpdate"
+fi
+pass "default SQLite deployment renders Recreate strategy"
+
+grep -q 'kind: PersistentVolumeClaim' <<<"${out}" \
+  || fail "default SQLite install does not render a PersistentVolumeClaim"
+grep -q 'claimName:' <<<"${out}" \
+  || fail "default SQLite pod does not reference the rendered PVC"
+if grep -q 'emptyDir: {}' <<<"${out}"; then
+  fail "default SQLite install still renders an emptyDir /data volume"
+fi
+pass "default SQLite install renders a PVC and mounts it"
 
 if grep -q "kind: HorizontalPodAutoscaler" <<<"${out}"; then
   fail "HPA rendered despite hpa.enabled=false default"
@@ -134,37 +161,47 @@ if grep -q "WARNING: DB_DRIVER=sqlite" <<<"${notes}"; then
 fi
 pass "default render carries no SQLite scaling warning"
 
-# ─── 3. SQLite + replicaCount > 1 must loudly warn ────────────────────────────
+# ─── 3. SQLite + replicaCount > 1 must fail templating ────────────────────────
 
-notes=$(render_with_notes --set replicaCount=2)
+expect_render_failure "replicaCount" --set replicaCount=2
+pass "sqlite + replicaCount=2 fails templating with a clear message"
+
+# ─── 4. SQLite + HPA enabled must fail templating ─────────────────────────────
+
+expect_render_failure "hpa" --set hpa.enabled=true
+pass "sqlite + HPA enabled fails templating with a clear message"
+
+# ─── 4b. SQLite + persistence disabled warns in NOTES.txt ─────────────────────
+
+notes=$(render_with_notes --set persistence.enabled=false)
 grep -q "WARNING: DB_DRIVER=sqlite" <<<"${notes}" \
-  || fail "no warning for sqlite + replicaCount=2"
-pass "sqlite + replicaCount=2 produces the loud warning"
+  || fail "no warning for sqlite + persistence.enabled=false"
+pass "sqlite + persistence disabled produces the loud warning"
 
-# ─── 4. SQLite + HPA enabled must loudly warn ─────────────────────────────────
-
-notes=$(render_with_notes --set hpa.enabled=true)
-grep -q "WARNING: DB_DRIVER=sqlite" <<<"${notes}" \
-  || fail "no warning for sqlite + hpa.enabled=true"
-pass "sqlite + HPA enabled produces the loud warning"
-
-# ─── 5. PostgreSQL + multi-replica must NOT warn and must apply the driver ─────
+# ─── 5. PostgreSQL + multi-replica keeps RollingUpdate and applies the driver ─
 
 out=$(render --set env.DB_DRIVER=postgres --set replicaCount=2)
 grep -q 'DB_DRIVER: "postgres"' <<<"${out}" \
   || fail "env.DB_DRIVER override not applied to ConfigMap"
+grep -q 'type: RollingUpdate' <<<"${out}" \
+  || fail "postgres + replicaCount=2 does not render RollingUpdate"
+if grep -q 'type: Recreate' <<<"${out}"; then
+  fail "postgres + replicaCount=2 wrongly renders Recreate"
+fi
 
 notes=$(render_with_notes --set env.DB_DRIVER=postgres --set replicaCount=2)
 if grep -q "WARNING: DB_DRIVER=sqlite" <<<"${notes}"; then
   fail "postgres + replicaCount=2 wrongly warns"
 fi
-pass "postgres + replicaCount=2 renders without warning"
+pass "postgres + replicaCount=2 renders RollingUpdate without warning"
 
 # ─── 6. PostgreSQL + HPA enabled renders HPA without warning ──────────────────
 
 out=$(render --set env.DB_DRIVER=postgres --set hpa.enabled=true)
 grep -q "kind: HorizontalPodAutoscaler" <<<"${out}" \
   || fail "HPA not rendered for postgres + hpa.enabled=true"
+grep -q 'type: RollingUpdate' <<<"${out}" \
+  || fail "postgres + hpa.enabled=true does not render RollingUpdate"
 
 notes=$(render_with_notes --set env.DB_DRIVER=postgres --set hpa.enabled=true)
 if grep -q "WARNING: DB_DRIVER=sqlite" <<<"${notes}"; then
@@ -178,7 +215,18 @@ grep -q 'claimName: "scout-off-data"' <<<"${out}" \
 if grep -q 'emptyDir: {}' <<<"${out}"; then
   fail "emptyDir rendered despite configured data PVC"
 fi
+if grep -q 'kind: PersistentVolumeClaim' <<<"${out}"; then
+  fail "chart rendered a PVC despite an existing claim being configured"
+fi
 pass "configured data PVC replaces the default emptyDir"
+
+out=$(render --set persistence.enabled=false)
+if grep -q 'kind: PersistentVolumeClaim' <<<"${out}"; then
+  fail "PVC rendered despite persistence.enabled=false"
+fi
+grep -q 'emptyDir: {}' <<<"${out}" \
+  || fail "emptyDir not rendered when persistence.enabled=false"
+pass "persistence.enabled=false renders emptyDir and no PVC"
 
 # ─── 7. Monitoring resources are opt-in ───────────────────────────────────────
 

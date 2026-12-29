@@ -28,6 +28,28 @@ Replicas     : {{ .Values.replicaCount }} (HPA: {{ if .Values.hpa.enabled }}{{ .
 {{- end }}
 
 {{- /* ------------------------------------------------------------------ */}}
+{{- /* SQLite on ephemeral storage loses the database on every restart.   */}}
+{{- /* ------------------------------------------------------------------ */}}
+{{- if and (eq .Values.env.DB_DRIVER "sqlite") (not .Values.persistence.enabled) }}
+
+⚠️  WARNING: DB_DRIVER=sqlite with persistence disabled.
+
+   The SQLite database file lives on EPHEMERAL storage (emptyDir or the
+   container filesystem). Every pod restart, reschedule or upgrade will
+   silently discard the entire database — contracts, audit history and
+   indexer state are permanently lost.
+
+   To keep your data:
+     1. Enable persistence:  --set persistence.enabled=true
+        (a PVC is created automatically unless dataVolume.persistentVolumeClaim
+        names an existing claim), or
+     2. Switch to PostgreSQL:  --set env.DB_DRIVER=postgres
+        --set env.DATABASE_URL=...
+   See DEPLOYMENT.md and docs/runbook.md for details.
+
+{{- end }}
+
+{{- /* ------------------------------------------------------------------ */}}
 {{- /* Audit retention archives must be on persistent, shared storage.     */}}
 {{- /* ------------------------------------------------------------------ */}}
 {{- if or (gt (int .Values.replicaCount) 1) (and .Values.hpa.enabled (gt (int .Values.hpa.maxReplicas) 1)) }}
