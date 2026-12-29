@@ -76,6 +76,8 @@ spec:
         {{- end }}
         {{- if $r.high5xxRate.enabled }}
         # Server-error ratio (5xx / all requests) above the configured limit.
+        # NOTE: superseded by the SLO burn-rate alerts (ScoutOffSLOBurnRate*) when
+        # metrics.prometheusRule.slo.enabled is true; kept for backwards compatibility.
         - alert: ScoutOffHigh5xxRate
           expr: 'sum(rate(http_errors_total{range="5xx"}[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 1) > {{ $r.high5xxRate.threshold }}'
           for: {{ $r.high5xxRate.for }}
@@ -105,4 +107,195 @@ spec:
         {{- with $pr.extraRules }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+    {{- if $pr.slo.enabled }}
+    {{- $slo := $pr.slo }}
+    {{- $w := $slo.windows }}
+    - name: scout-off-backend-slo-recording
+      rules:
+        {{- range $name, $def := $slo.objectives }}
+        {{- if $def.enabled }}
+        # SLO {{ $name }}: {{ $def.description }}
+        # Good events (numerator) and total events (denominator) per route template.
+        - record: slo:{{ $name }}:good_events:rate5m
+          expr: >-
+            sum by (route) (rate(http_requests_total{route=~"{{ $def.route }}",status=~"{{ $def.goodStatus }}"}[5m]))
+        - record: slo:{{ $name }}:total_events:rate5m
+          expr: >-
+            sum by (route) (rate(http_requests_total{route=~"{{ $def.route }}"}[5m]))
+        - record: slo:{{ $name }}:availability:ratio5m
+          expr: >-
+            slo:{{ $name }}:good_events:rate5m / clamp_min(slo:{{ $name }}:total_events:rate5m, 1e-9)
+        {{- if $def.latencyThreshold }}
+        - record: slo:{{ $name }}:latency_good_events:rate5m
+          expr: >-
+            sum by (route) (rate(http_request_duration_seconds_bucket{route=~"{{ $def.route }}",le="{{ $def.latencyThreshold }}"}[5m]))
+        - record: slo:{{ $name }}:latency:ratio5m
+          expr: >-
+            slo:{{ $name }}:latency_good_events:rate5m / clamp_min(slo:{{ $name }}:total_events:rate5m, 1e-9)
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- if $slo.objectives.indexerFreshness.enabled }}
+        # SLO indexerFreshness: indexer lag below the configured ledger threshold.
+        - record: slo:indexer_freshness:good_events:rate5m
+          expr: >-
+            avg_over_time((indexer_ledger_lag <= {{ $slo.objectives.indexerFreshness.lagThreshold }})[5m:1m])
+        - record: slo:indexer_freshness:availability:ratio5m
+          expr: slo:indexer_freshness:good_events:rate5m
+        {{- end }}
+        {{- if $slo.objectives.webhookDelivery.enabled }}
+        # SLO webhookDelivery: successful webhook deliveries / all attempts.
+        - record: slo:webhook_delivery:good_events:rate5m
+          expr: >-
+            sum(rate(scout_off_webhook_deliveries_total{result="success"}[5m]))
+        - record: slo:webhook_delivery:total_events:rate5m
+          expr: >-
+            sum(rate(scout_off_webhook_deliveries_total[5m]))
+        - record: slo:webhook_delivery:availability:ratio5m
+          expr: >-
+            slo:webhook_delivery:good_events:rate5m / clamp_min(slo:webhook_delivery:total_events:rate5m, 1e-9)
+        {{- end }}
+    - name: scout-off-backend-slo-alerts
+      rules:
+        {{- range $name, $def := $slo.objectives }}
+        {{- if and $def.enabled $def.availability }}
+        {{- $budget := subf 1.0 $def.availability }}
+        {{- $fast := mulf $budget $w.fastBurnRate }}
+        {{- $medium := mulf $budget $w.mediumBurnRate }}
+        {{- $slow := mulf $budget $w.slowBurnRate }}
+        # Multi-window, multi-burn-rate alerts for SLO {{ $name }} (target {{ $def.availability }}).
+        # Fast burn: {{ $w.fastBurnRate }}x error budget over {{ $w.fastLong }} / {{ $w.fastShort }}.
+        - alert: ScoutOffSLOBurnRateFast{{ $name | title }}
+          expr: >-
+            (1 - (sum(rate(http_requests_total{route=~"{{ $def.route }}",status=~"{{ $def.goodStatus }}"}[{{ $w.fastLong }}]))
+            / clamp_min(sum(rate(http_requests_total{route=~"{{ $def.route }}"}[{{ $w.fastLong }}])), 1e-9))) > {{ $fast }}
+            and
+            (1 - (sum(rate(http_requests_total{route=~"{{ $def.route }}",status=~"{{ $def.goodStatus }}"}[{{ $w.fastShort }}]))
+            / clamp_min(sum(rate(http_requests_total{route=~"{{ $def.route }}"}[{{ $w.fastShort }}])), 1e-9))) > {{ $fast }}
+          for: {{ $w.fastFor }}
+          labels:
+            severity: {{ $slo.severity.page }}
+            slo: {{ $name }}
+            burn_rate: "{{ $w.fastBurnRate }}"
+          annotations:
+            summary: "SLO {{ $name }} is burning error budget fast ({{ $w.fastBurnRate }}x)"
+            description: >-
+              The {{ $name }} availability SLO (target {{ $def.availability }}) is
+              burning its error budget at more than {{ $w.fastBurnRate }}x over both
+              {{ $w.fastLong }} and {{ $w.fastShort }} windows. Page the on-call owner.
+            runbook_url: {{ $pr.runbookUrl }}
+        # Medium burn: {{ $w.mediumBurnRate }}x error budget over {{ $w.mediumLong }} / {{ $w.mediumShort }}.
+        - alert: ScoutOffSLOBurnRateMedium{{ $name | title }}
+          expr: >-
+            (1 - (sum(rate(http_requests_total{route=~"{{ $def.route }}",status=~"{{ $def.goodStatus }}"}[{{ $w.mediumLong }}]))
+            / clamp_min(sum(rate(http_requests_total{route=~"{{ $def.route }}"}[{{ $w.mediumLong }}])), 1e-9))) > {{ $medium }}
+            and
+            (1 - (sum(rate(http_requests_total{route=~"{{ $def.route }}",status=~"{{ $def.goodStatus }}"}[{{ $w.mediumShort }}]))
+            / clamp_min(sum(rate(http_requests_total{route=~"{{ $def.route }}"}[{{ $w.mediumShort }}])), 1e-9))) > {{ $medium }}
+          for: {{ $w.mediumFor }}
+          labels:
+            severity: {{ $slo.severity.ticket }}
+            slo: {{ $name }}
+            burn_rate: "{{ $w.mediumBurnRate }}"
+          annotations:
+            summary: "SLO {{ $name }} is burning error budget ({{ $w.mediumBurnRate }}x)"
+            description: >-
+              The {{ $name }} availability SLO (target {{ $def.availability }}) is
+              burning its error budget at more than {{ $w.mediumBurnRate }}x over both
+              {{ $w.mediumLong }} and {{ $w.mediumShort }} windows.
+            runbook_url: {{ $pr.runbookUrl }}
+        # Slow burn: {{ $w.slowBurnRate }}x error budget over {{ $w.slowLong }} / {{ $w.slowShort }}.
+        - alert: ScoutOffSLOBurnRateSlow{{ $name | title }}
+          expr: >-
+            (1 - (sum(rate(http_requests_total{route=~"{{ $def.route }}",status=~"{{ $def.goodStatus }}"}[{{ $w.slowLong }}]))
+            / clamp_min(sum(rate(http_requests_total{route=~"{{ $def.route }}"}[{{ $w.slowLong }}])), 1e-9))) > {{ $slow }}
+            and
+            (1 - (sum(rate(http_requests_total{route=~"{{ $def.route }}",status=~"{{ $def.goodStatus }}"}[{{ $w.slowShort }}]))
+            / clamp_min(sum(rate(http_requests_total{route=~"{{ $def.route }}"}[{{ $w.slowShort }}])), 1e-9))) > {{ $slow }}
+          for: {{ $w.slowFor }}
+          labels:
+            severity: {{ $slo.severity.ticket }}
+            slo: {{ $name }}
+            burn_rate: "{{ $w.slowBurnRate }}"
+          annotations:
+            summary: "SLO {{ $name }} is slowly burning error budget ({{ $w.slowBurnRate }}x)"
+            description: >-
+              The {{ $name }} availability SLO (target {{ $def.availability }}) is
+              burning its error budget at more than {{ $w.slowBurnRate }}x over both
+              {{ $w.slowLong }} and {{ $w.slowShort }} windows.
+            runbook_url: {{ $pr.runbookUrl }}
+        {{- end }}
+        {{- if and $def.enabled $def.latencyThreshold }}
+        {{- $latBudget := subf 1.0 $def.latencyObjective }}
+        {{- $latFast := mulf $latBudget $w.fastBurnRate }}
+        # Latency SLO {{ $name }}: p95 < {{ $def.latencyThreshold }}s, target {{ $def.latencyObjective }}.
+        - alert: ScoutOffSLOLatencyBurnRateFast{{ $name | title }}
+          expr: >-
+            (1 - (sum(rate(http_request_duration_seconds_bucket{route=~"{{ $def.route }}",le="{{ $def.latencyThreshold }}"}[{{ $w.fastLong }}]))
+            / clamp_min(sum(rate(http_request_duration_seconds_count{route=~"{{ $def.route }}"}[{{ $w.fastLong }}])), 1e-9))) > {{ $latFast }}
+            and
+            (1 - (sum(rate(http_request_duration_seconds_bucket{route=~"{{ $def.route }}",le="{{ $def.latencyThreshold }}"}[{{ $w.fastShort }}]))
+            / clamp_min(sum(rate(http_request_duration_seconds_count{route=~"{{ $def.route }}"}[{{ $w.fastShort }}])), 1e-9))) > {{ $latFast }}
+          for: {{ $w.fastFor }}
+          labels:
+            severity: {{ $slo.severity.page }}
+            slo: {{ $name }}_latency
+            burn_rate: "{{ $w.fastBurnRate }}"
+          annotations:
+            summary: "Latency SLO {{ $name }} is burning error budget fast ({{ $w.fastBurnRate }}x)"
+            description: >-
+              Fewer than {{ $def.latencyObjective }} of {{ $def.route }} requests
+              completed within {{ $def.latencyThreshold }}s over both
+              {{ $w.fastLong }} and {{ $w.fastShort }} windows.
+            runbook_url: {{ $pr.runbookUrl }}
+        {{- end }}
+        {{- end }}
+        {{- if $slo.objectives.indexerFreshness.enabled }}
+        {{- $idxBudget := subf 1.0 $slo.objectives.indexerFreshness.availability }}
+        {{- $idxFast := mulf $idxBudget $w.fastBurnRate }}
+        # Indexer freshness SLO: lag below {{ $slo.objectives.indexerFreshness.lagThreshold }} ledgers.
+        # NOTE: supersedes ScoutOffIndexerLagHigh for paging purposes.
+        - alert: ScoutOffSLOBurnRateFastIndexerFreshness
+          expr: >-
+            avg_over_time((indexer_ledger_lag > {{ $slo.objectives.indexerFreshness.lagThreshold }})[{{ $w.fastLong }}:1m]) > {{ $idxFast }}
+            and
+            avg_over_time((indexer_ledger_lag > {{ $slo.objectives.indexerFreshness.lagThreshold }})[{{ $w.fastShort }}:1m]) > {{ $idxFast }}
+          for: {{ $w.fastFor }}
+          labels:
+            severity: {{ $slo.severity.page }}
+            slo: indexer_freshness
+            burn_rate: "{{ $w.fastBurnRate }}"
+          annotations:
+            summary: "Indexer freshness SLO is burning error budget fast ({{ $w.fastBurnRate }}x)"
+            description: >-
+              indexer_ledger_lag has exceeded {{ $slo.objectives.indexerFreshness.lagThreshold }}
+              for more than {{ $idxFast | humanizePercentage }} of the last
+              {{ $w.fastLong }} and {{ $w.fastShort }} windows.
+            runbook_url: {{ $pr.runbookUrl }}
+        {{- end }}
+        {{- if $slo.objectives.webhookDelivery.enabled }}
+        {{- $whBudget := subf 1.0 $slo.objectives.webhookDelivery.availability }}
+        {{- $whFast := mulf $whBudget $w.fastBurnRate }}
+        # Webhook delivery SLO: successful deliveries / all attempts.
+        - alert: ScoutOffSLOBurnRateFastWebhookDelivery
+          expr: >-
+            (1 - (sum(rate(scout_off_webhook_deliveries_total{result="success"}[{{ $w.fastLong }}]))
+            / clamp_min(sum(rate(scout_off_webhook_deliveries_total[{{ $w.fastLong }}])), 1e-9))) > {{ $whFast }}
+            and
+            (1 - (sum(rate(scout_off_webhook_deliveries_total{result="success"}[{{ $w.fastShort }}]))
+            / clamp_min(sum(rate(scout_off_webhook_deliveries_total[{{ $w.fastShort }}])), 1e-9))) > {{ $whFast }}
+          for: {{ $w.fastFor }}
+          labels:
+            severity: {{ $slo.severity.page }}
+            slo: webhook_delivery
+            burn_rate: "{{ $w.fastBurnRate }}"
+          annotations:
+            summary: "Webhook delivery SLO is burning error budget fast ({{ $w.fastBurnRate }}x)"
+            description: >-
+              Webhook delivery success has fallen below the
+              {{ $slo.objectives.webhookDelivery.availability }} SLO over both
+              {{ $w.fastLong }} and {{ $w.fastShort }} windows.
+            runbook_url: {{ $pr.runbookUrl }}
+        {{- end }}
+    {{- end }}
 {{- end }}

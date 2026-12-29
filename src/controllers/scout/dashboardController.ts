@@ -7,8 +7,9 @@ import {
   getSavedSearchesByScout,
   countSavedSearchesByScout,
 } from '../../db';
-import { resolveScoutSubscription } from '../../services/subscriptionResolver';
+import { resolveSubscription } from '../../utils/subscription';
 import { checkWalletOwnership } from '../../middleware/requireOwner';
+import config from '../../config';
 
 // ─── GET /api/scouts/:wallet/dashboard (#1141) ────────────────────────────────
 
@@ -50,7 +51,7 @@ export async function getScoutDashboard(
     const sectionLimit = getDashboardSectionLimit();
 
     // ── 1. Subscription status (shared resolver, same as getSubscription) ────
-    const subscriptionData = await resolveScoutSubscription(wallet);
+    const subscriptionData = await resolveSubscription(wallet);
 
     // ── 2-4. Bounded sections, fetched concurrently ───────────────────────────
     const limit = sectionLimit;

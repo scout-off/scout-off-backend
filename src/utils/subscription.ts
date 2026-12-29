@@ -1,4 +1,4 @@
-import { queryEvents } from '../db';
+import { getLatestSubscription, queryEvents } from '../db';
 import { getOnChainSubscription } from '../services/stellarCore';
 import { SubscriptionTier } from '../types';
 
@@ -87,86 +87,91 @@ function buildResolved(
 }
 
 /**
- * Single resolver for a scout's subscription state, shared by the dashboard
- * and the subscription endpoint so both return the same shape.
+ * Canonical subscription projection for a scout wallet.
  *
- * 1. Query the on-chain `get_subscription` view (simulation only, behind the
- *    circuit breaker). If it reports an active subscription, use its real tier
- *    and expiry.
- * 2. Fall back to indexed `scout_subscribed` events and check the most recent
- *    one against the current wall-clock time.
+ * Reads the `subscriptions` table (populated both by the HTTP purchase path and
+ * by the indexer when it applies `scout_subscribed` events) and falls back to
+ * the decoded `scout_subscribed` event projection when no row exists yet.
  *
- * Returns `{ active: false, tier: null, expiresAt: null, remainingDays: null,
- * gracePeriodActive: false }` when neither source indicates a subscription.
+ * Consumers must not read `payload.subscription_expiry` from raw events
+ * directly.
  */
-export async function resolveSubscription(scoutWallet: string): Promise<ResolvedSubscription> {
-  // Step 1 — on-chain view
-  const onChain = await getOnChainSubscription(scoutWallet);
-  if (onChain && onChain.active) {
-    const expiresAt = toUnixSeconds(onChain.expiresAt);
-    const resolved = buildResolved(toTier(onChain.tier), expiresAt);
-    if (resolved.active) {
-      return resolved;
-    }
+export async function getSubscriptionProjection(
+  scoutWallet: string,
+): Promise<ActiveSubscription> {
+  const now = Math.floor(Date.now() / 1000);
+
+  const row = await getLatestSubscription(scoutWallet);
+  if (row) {
+    const expiresAt = toUnixSeconds(row.expires_at);
+    const active = expiresAt !== null && expiresAt > now;
+    return {
+      active,
+      tier: active ? toTier(row.tier) : null,
+      expiresAt,
+      startedLedger: extractStartedLedger(row as RawSubscriptionRecord),
+    };
   }
 
-  // Step 2 — indexed events fallback
+  // Fallback — decoded scout_subscribed event projection. The indexer stores
+  // the canonical Unix `subscription_expiry` alongside the raw ledger values.
   const subs = queryEvents('scout_subscribed', {
     payloadFilter: { scout: scoutWallet },
   });
   const latest = subs.at(-1);
   if (!latest) {
-    return { ...EMPTY_SUBSCRIPTION };
-  }
-
-  const expiresAt = toUnixSeconds(latest.payload.subscription_expiry);
-  const tier = toTier(latest.payload.tier);
-  return buildResolved(tier, expiresAt);
-}
-
-/**
- * Resolves the current subscription state for a scout wallet.
- *
- * Delegates to {@link resolveSubscription} and projects the result onto the
- * legacy `ActiveSubscription` shape, including the started ledger sequence
- * derived from either the legacy `tx_hash` or migrated `started_ledger` field.
- */
-export async function getActiveSubscription(scoutWallet: string): Promise<ActiveSubscription> {
-  const resolved = await resolveSubscription(scoutWallet);
-  if (!resolved.active) {
     return { active: false, tier: null, expiresAt: null, startedLedger: null };
   }
 
-  let startedLedger: number | null = null;
+  const expiresAt = toUnixSeconds(latest.payload.subscription_expiry);
+  const active = expiresAt !== null && expiresAt > now;
+  return {
+    active,
+    tier: active ? toTier(latest.payload.tier) : null,
+    expiresAt,
+    // Event payloads may carry either the legacy `tx_hash` or the migrated
+    // `started_ledger`; both hold a ledger sequence.
+    startedLedger: extractStartedLedger({
+      started_ledger: latest.payload.started_ledger as number | string | undefined,
+      tx_hash: latest.payload.tx_hash as number | string | undefined,
+    }),
+  };
+}
 
-  // Prefer the on-chain record for ledger info when available.
+/**
+ * Resolves the current subscription state for a scout wallet:
+ *
+ * 1. Query the on-chain `get_subscription` view (simulation only, behind the
+ *    circuit breaker). If it reports an active subscription, use its real tier
+ *    and expiry.
+ * 2. Fall back to the canonical projection (see `getSubscriptionProjection`).
+ *
+ * Returns `{ active: false, tier: null, expiresAt: null, startedLedger: null }`
+ * when neither source knows of a subscription.
+ */
+export async function getActiveSubscription(scoutWallet: string): Promise<ActiveSubscription> {
   const onChain = await getOnChainSubscription(scoutWallet);
-  if (onChain) {
-    startedLedger = extractStartedLedger(onChain as RawSubscriptionRecord);
-  }
-
-  // Fall back to the most recent indexed event payload.
-  if (startedLedger === null) {
-    const subs = queryEvents('scout_subscribed', {
-      payloadFilter: { scout: scoutWallet },
-    });
-    const latest = subs.at(-1);
-    if (latest) {
-      // Event payloads may carry either the legacy `tx_hash` or the migrated
-      // `started_ledger`; both hold a ledger sequence.
-      startedLedger = extractStartedLedger({
-        started_ledger: latest.payload.started_ledger as number | string | undefined,
-        tx_hash: latest.payload.tx_hash as number | string | undefined,
-      });
+  if (onChain && onChain.active) {
+    const expiresAt = toUnixSeconds(onChain.expiresAt);
+    if (expiresAt !== null && expiresAt > Math.floor(Date.now() / 1000)) {
+      return {
+        active: true,
+        tier: toTier(onChain.tier),
+        expiresAt,
+        startedLedger: extractStartedLedger(onChain as RawSubscriptionRecord),
+      };
     }
   }
+  return getSubscriptionProjection(scoutWallet);
+}
 
-  return {
-    active: resolved.active,
-    tier: resolved.tier,
-    expiresAt: resolved.expiresAt,
-    startedLedger,
-  };
+/**
+ * Single resolver for a scout's subscription state in API shape (remaining
+ * days and grace period included). Same source order as `getActiveSubscription`.
+ */
+export async function resolveSubscription(scoutWallet: string): Promise<ResolvedSubscription> {
+  const { tier, expiresAt } = await getActiveSubscription(scoutWallet);
+  return buildResolved(tier, expiresAt);
 }
 
 /** Default grace period in hours after subscription expiry before access is revoked. */

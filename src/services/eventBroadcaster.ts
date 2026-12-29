@@ -114,6 +114,12 @@ export function isEventRelevantToWallet(
     case 'player_reactivated':
       return (playerId !== undefined && p.player_id === playerId) || p.wallet === wallet;
 
+    case 'contract_paused':
+    case 'contract_unpaused':
+      // Contract state changes are global: every connected client should be
+      // informed so it can short-circuit writes and surface the paused state.
+      return true;
+
     default:
       return false;
   }
@@ -142,6 +148,12 @@ export function isEventMatchingFilter(
   // Player ID filter — look for the player identity in the payload
   if (filter.playerId !== undefined) {
     const p = event.payload;
+    // Contract pause/unpause events are not tied to a single player, so a
+    // player-scoped filter must not drop them.
+    if (event.type === 'contract_paused' || event.type === 'contract_unpaused') {
+      return true;
+    }
+
     const playerInPayload =
       p.player_id === filter.playerId ||
       p.wallet === filter.playerId ||
