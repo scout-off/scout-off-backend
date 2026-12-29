@@ -1341,7 +1341,10 @@ export interface paths {
          */
         get: operations["getModerationBlocks"];
         put?: never;
-        /** POST /moderation/blocks */
+        /**
+         * Block a wallet.
+         * @description Block a wallet.
+         */
         post: operations["postModerationBlocks"];
         delete?: never;
         options?: never;
@@ -1402,7 +1405,10 @@ export interface paths {
          */
         get: operations["getModerationReports"];
         put?: never;
-        /** POST /moderation/reports */
+        /**
+         * Report a wallet for its behaviour in a thread.
+         * @description Report a wallet for its behaviour in a thread.
+         */
         post: operations["postModerationReports"];
         delete?: never;
         options?: never;
@@ -1904,7 +1910,8 @@ export interface paths {
         put?: never;
         /**
          * Bookmark a player with optional folder and note.
-         * @description Bookmark a player with optional folder and note. Idempotent — no error if already bookmarked.
+         * @description Bookmark a player with optional folder and note. Idempotent: re-adding an identical
+         *     bookmark returns 200 with the stored row.
          */
         post: operations["addBookmark"];
         delete?: never;
@@ -2545,7 +2552,10 @@ export interface paths {
          */
         get: operations["getThreadsIdMessages"];
         put?: never;
-        /** POST /threads/{id}/messages */
+        /**
+         * Send a message to a thread.
+         * @description Send a message to a thread.
+         */
         post: operations["postThreadsIdMessages"];
         delete?: never;
         options?: never;
@@ -5015,6 +5025,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description { targetWallet: string } */
         requestBody: {
             content: {
                 "application/json": {
@@ -5023,8 +5034,8 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful response (undocumented — see source). */
-            200: {
+            /** @description { success: true, data: ChatBlock } */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5101,6 +5112,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description { reportedWallet: string, threadId: string, reason: string } */
         requestBody: {
             content: {
                 "application/json": {
@@ -5111,8 +5123,8 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful response (undocumented — see source). */
-            200: {
+            /** @description { success: true, data: ChatReport } */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6247,22 +6259,36 @@ export interface operations {
             };
         };
         responses: {
-            /** @description { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } */
+            /** @description { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } - Already bookmarked */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description { success: false, error: string } - Missing playerId */
+            /** @description { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } - Bookmark created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Invalid body */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description { success: false, error: string } - Player or folder not found */
+            /** @description { success: false, error: string } - Player or folder not found, or player deactivated */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Already bookmarked with a different folderId or note */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7025,6 +7051,12 @@ export interface operations {
                 page?: number;
                 /** @description Default 20, max 100 */
                 pageSize?: number;
+                /** @description Same values as GET /players */
+                sortBy?: string;
+                /** @description asc or desc */
+                sortOrder?: string;
+                /** @description Opaque cursor, same semantics as GET /players */
+                cursor?: string;
             };
             header?: never;
             path: {
@@ -7044,6 +7076,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description { success: false, error: string } - Invalid query parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description { success: false, error: string } - Wallet mismatch or not the scout role */
             403: {
                 headers: {
@@ -7053,6 +7092,13 @@ export interface operations {
             };
             /** @description { success: false, error: string } - Saved search not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Stored filters are corrupt */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7859,6 +7905,7 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description { body: string } */
         requestBody: {
             content: {
                 "application/json": {
@@ -7867,8 +7914,15 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful response (undocumented — see source). */
-            200: {
+            /** @description { success: true, data: ChatMessage } */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Not a participant, or blocked */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

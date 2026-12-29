@@ -511,8 +511,8 @@ export function verifyChallenge(xdr: string): { account: string; clientDomain?: 
     }
 
     // 12. Reject replay of an already-redeemed challenge
-    const nowSeconds = nowSeconds();
-    pruneConsumedChallengeNonces(nowSeconds);
+    const redeemedAt = nowSeconds();
+    pruneConsumedChallengeNonces(redeemedAt);
     // value is Uint8Array in @stellar/stellar-sdk v16+; wrap in Buffer for base64
     const nonceKey = Buffer.from(manageDataOp.value).toString('base64');
     if (consumedChallengeNonces.has(nonceKey)) {
@@ -520,7 +520,7 @@ export function verifyChallenge(xdr: string): { account: string; clientDomain?: 
     }
     consumedChallengeNonces.set(
       nonceKey,
-      maxTime > 0 ? maxTime : nowSeconds + CHALLENGE_TTL_SECONDS,
+      maxTime > 0 ? maxTime : redeemedAt + CHALLENGE_TTL_SECONDS,
     );
 
     span.setAttribute('sep10.account', clientAccountId);

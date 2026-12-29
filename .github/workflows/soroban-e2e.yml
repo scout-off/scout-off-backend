@@ -65,15 +65,15 @@ jobs:
       - name: Build base WASMs (merge-base)
         run: |
           git worktree add --detach /tmp/base "${{ steps.refs.outputs.base_sha }}"
-          (cd /tmp/base && cargo build --release --target wasm32-unknown-unknown --workspace)
+          (cd /tmp/base/contracts && cargo build --release --target wasm32-unknown-unknown --workspace)
           mkdir -p /tmp/wasm/base
-          find /tmp/base/target/wasm32-unknown-unknown/release -maxdepth 1 -name '*.wasm' -exec cp {} /tmp/wasm/base/ \;
+          find /tmp/base/contracts/target/wasm32-unknown-unknown/release -maxdepth 1 -name '*.wasm' -exec cp {} /tmp/wasm/base/ \;
 
       - name: Build head WASMs (PR)
         run: |
-          cargo build --release --target wasm32-unknown-unknown --workspace
+          (cd contracts && cargo build --release --target wasm32-unknown-unknown --workspace)
           mkdir -p /tmp/wasm/head
-          find target/wasm32-unknown-unknown/release -maxdepth 1 -name '*.wasm' -exec cp {} /tmp/wasm/head/ \;
+          find contracts/target/wasm32-unknown-unknown/release -maxdepth 1 -name '*.wasm' -exec cp {} /tmp/wasm/head/ \;
 
       - name: Run base -> head upgrade harness
         env:

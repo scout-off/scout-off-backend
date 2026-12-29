@@ -536,8 +536,15 @@ export async function filterPlayers(
   const minTier = tierResult.tier;
   const { fields } = filterSchema.parse(req.query);
   const query = parsePlayerListQuery(req.query);
-  const { region: sanitizedRegion, position: normalizedPosition, sortBy, sortOrder, page, pageSize, cursor } =
-    query;
+  const {
+    region: sanitizedRegion,
+    position: normalizedPosition,
+    sortBy,
+    sortOrder,
+    page,
+    pageSize,
+    cursor,
+  } = query;
 
   const requestedFields = fields
     ? new Set(

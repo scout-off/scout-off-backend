@@ -38,6 +38,7 @@ router
   .route('/')
   .post(
     requireAuth,
+    walletRateLimit(),
     validateBody(createThreadSchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -62,11 +63,21 @@ router
  * @response 200 { success: true, data: ChatMessage[] }
  * @response 403 { success: false, error: string } - Not a participant
  * @auth Bearer (thread participant)
+ *
+ * POST /api/threads/:id/messages
+ *
+ * Send a message to a thread.
+ *
+ * @body { body: string }
+ * @response 201 { success: true, data: ChatMessage }
+ * @response 403 { success: false, error: string } - Not a participant, or blocked
+ * @auth Bearer (thread participant)
  */
 router
   .route('/:id/messages')
   .get(
     requireAuth,
+    walletRateLimit(),
     validateQuery(listMessagesQuerySchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -85,14 +96,6 @@ router
       }
     },
   )
-  /**
-   * Send a message to a thread.
-   *
-   * @body { body: string }
-   * @response 201 { success: true, data: ChatMessage }
-   * @response 403 { success: false, error: string } - Not a participant, or blocked
-   * @auth Bearer (thread participant)
-   */
   .post(
     requireAuth,
     walletRateLimit({ windowMs: 60_000, max: 20 }),
@@ -121,7 +124,7 @@ router
  */
 router
   .route('/:id/read')
-  .post(requireAuth, async (req: Request, res: Response): Promise<void> => {
+  .post(requireAuth, walletRateLimit(), async (req: Request, res: Response): Promise<void> => {
     try {
       await markRead(req.params.id as string, req.account!);
       res.status(204).send();
