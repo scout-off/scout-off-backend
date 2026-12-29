@@ -42,6 +42,7 @@ jest.mock('../../src/db', () => ({
   // bookmarks
   insertBookmark: jest.fn(),
   deleteBookmark: jest.fn(),
+  updateBookmark: jest.fn(),
   getBookmarksByScout: jest.fn(),
   getBookmarkedPlayersWithDetails: jest.fn(),
   countBookmarkedPlayers: jest.fn().mockResolvedValue(0),
@@ -50,8 +51,7 @@ jest.mock('../../src/db', () => ({
   getBookmarkFoldersWithCounts: jest.fn(),
   getBookmarkFolderById: jest.fn(),
   renameBookmarkFolder: jest.fn(),
-  deleteBookmarkFolder: jest.fn(),
-  moveBookmarksToRoot: jest.fn(),
+  deleteBookmarkFolderWithMode: jest.fn(),
   countBookmarksInFolder: jest.fn(),
 }));
 
@@ -82,6 +82,7 @@ jest.mock('../../src/services/indexer', () => ({
 import {
   getPlayerById,
   insertBookmark,
+  updateBookmark,
   deleteBookmark,
   getBookmarksByScout,
   getBookmarkedPlayersWithDetails,
@@ -90,12 +91,12 @@ import {
   getBookmarkFoldersWithCounts,
   getBookmarkFolderById,
   renameBookmarkFolder,
-  deleteBookmarkFolder,
-  moveBookmarksToRoot,
+  deleteBookmarkFolderWithMode,
   countBookmarksInFolder,
 } from '../../src/db';
 
 const mockGetPlayerById = getPlayerById as jest.Mock;
+const mockUpdateBookmark = updateBookmark as jest.Mock;
 const mockInsertBookmark = insertBookmark as jest.Mock;
 const mockDeleteBookmark = deleteBookmark as jest.Mock;
 const mockGetBookmarks = getBookmarksByScout as jest.Mock;
@@ -104,8 +105,7 @@ const mockInsertBookmarkFolder = insertBookmarkFolder as jest.Mock;
 const mockGetBookmarkFolders = getBookmarkFoldersByScout as jest.Mock;
 const mockGetBookmarkFolderById = getBookmarkFolderById as jest.Mock;
 const mockRenameBookmarkFolder = renameBookmarkFolder as jest.Mock;
-const mockDeleteBookmarkFolder = deleteBookmarkFolder as jest.Mock;
-const mockMoveBookmarksToRoot = moveBookmarksToRoot as jest.Mock;
+const mockDeleteBookmarkFolderWithMode = deleteBookmarkFolderWithMode as jest.Mock;
 const mockCountBookmarksInFolder = countBookmarksInFolder as jest.Mock;
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
@@ -122,6 +122,7 @@ const MOCK_PLAYER = {
   metadata_uri: 'ipfs://QmTest',
   progress_level: 2,
   created_at: 1_700_000_000,
+  is_active: 1,
 };
 
 function makeToken(wallet: string, role = 'scout'): string {
@@ -136,16 +137,16 @@ const scoutBToken = makeToken(SCOUT_B);
 describe('POST /api/scouts/:wallet/bookmarks', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it('bookmarks a player and returns 200', async () => {
+  it('bookmarks a player and returns 201', async () => {
     mockGetPlayerById.mockReturnValueOnce(MOCK_PLAYER);
-    mockInsertBookmark.mockReturnValueOnce(true);
+    mockInsertBookmark.mockResolvedValueOnce({ inserted: true });
 
     const res = await request(app)
       .post(`/api/scouts/${SCOUT_A}/bookmarks`)
       .send({ playerId: PLAYER_ID })
       .set('Authorization', `Bearer ${scoutAToken}`);
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
     expect(res.body.data.player_id).toBe(PLAYER_ID);
     expect(mockInsertBookmark).toHaveBeenCalledTimes(1);
@@ -159,23 +160,26 @@ describe('POST /api/scouts/:wallet/bookmarks', () => {
       name: 'Test Folder',
       created_at: 1,
     });
-    mockInsertBookmark.mockReturnValueOnce(true);
+    mockInsertBookmark.mockResolvedValueOnce({ inserted: true });
 
     const res = await request(app)
       .post(`/api/scouts/${SCOUT_A}/bookmarks`)
       .send({ playerId: PLAYER_ID, folderId: 1, note: 'Great player' })
       .set('Authorization', `Bearer ${scoutAToken}`);
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
     expect(res.body.data.player_id).toBe(PLAYER_ID);
     expect(res.body.data.folder_id).toBe(1);
     expect(res.body.data.note).toBe('Great player');
   });
 
-  it('is idempotent — re-bookmarking does not error (INSERT OR IGNORE)', async () => {
+  it('is idempotent — re-adding an identical bookmark returns the stored row', async () => {
     mockGetPlayerById.mockReturnValue(MOCK_PLAYER);
-    mockInsertBookmark.mockReturnValue(false); // already existed
+    mockInsertBookmark.mockResolvedValue({
+      inserted: false,
+      bookmark: { folder_id: null, note: null, created_at: 1_600_000_000 },
+    });
 
     const res = await request(app)
       .post(`/api/scouts/${SCOUT_A}/bookmarks`)
@@ -185,6 +189,23 @@ describe('POST /api/scouts/:wallet/bookmarks', () => {
     // Must still return 200, not 409
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
+    expect(res.body.data.created_at).toBe(1_600_000_000);
+  });
+
+  it('returns 409 when the player is already bookmarked with another note', async () => {
+    mockGetPlayerById.mockReturnValue(MOCK_PLAYER);
+    mockInsertBookmark.mockResolvedValue({
+      inserted: false,
+      bookmark: { folder_id: null, note: 'stored', created_at: 1_600_000_000 },
+    });
+
+    const res = await request(app)
+      .post(`/api/scouts/${SCOUT_A}/bookmarks`)
+      .send({ playerId: PLAYER_ID, note: 'different' })
+      .set('Authorization', `Bearer ${scoutAToken}`);
+
+    expect(res.status).toBe(409);
+    expect(res.body.data.note).toBe('stored');
   });
 
   it('returns 404 when player does not exist', async () => {
@@ -375,6 +396,7 @@ describe('GET /api/scouts/:wallet/bookmarks', () => {
   });
 
   it('filters by folderId when query param is provided', async () => {
+    mockGetBookmarkFolderById.mockReturnValueOnce({ id: 1, scout_wallet: SCOUT_A, name: 'Test' });
     mockGetBookmarkedPlayers.mockReturnValueOnce([
       {
         player_id: PLAYER_ID,
@@ -446,13 +468,13 @@ describe('add / list / remove bookmark cycle', () => {
   it('completes the full add → list → remove lifecycle', async () => {
     // 1. Add
     mockGetPlayerById.mockReturnValue(MOCK_PLAYER);
-    mockInsertBookmark.mockReturnValueOnce(true);
+    mockInsertBookmark.mockResolvedValueOnce({ inserted: true });
 
     const addRes = await request(app)
       .post(`/api/scouts/${SCOUT_A}/bookmarks`)
       .send({ playerId: PLAYER_ID })
       .set('Authorization', `Bearer ${scoutAToken}`);
-    expect(addRes.status).toBe(200);
+    expect(addRes.status).toBe(201);
 
     // 2. List
     mockGetBookmarkedPlayers.mockReturnValueOnce([
@@ -563,6 +585,51 @@ describe('GET /api/scouts/:wallet/bookmark-folders', () => {
   });
 });
 
+describe('PATCH /api/scouts/:wallet/bookmarks/:playerId', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  const patch = (body: object, token = scoutAToken) =>
+    request(app)
+      .patch(`/api/scouts/${SCOUT_A}/bookmarks/${PLAYER_ID}`)
+      .send(body)
+      .set('Authorization', `Bearer ${token}`);
+
+  it('updates the note and returns the stored bookmark', async () => {
+    mockUpdateBookmark.mockResolvedValueOnce({
+      player_id: PLAYER_ID,
+      folder_id: null,
+      note: 'new',
+      created_at: 1,
+    });
+
+    const res = await patch({ note: 'new' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({
+      scout_wallet: SCOUT_A,
+      player_id: PLAYER_ID,
+      folder_id: null,
+      note: 'new',
+      created_at: 1,
+    });
+  });
+
+  it('returns 404 when the bookmark does not exist', async () => {
+    mockUpdateBookmark.mockResolvedValueOnce(null);
+    expect((await patch({ note: null })).status).toBe(404);
+  });
+
+  it('returns 404 when the target folder is not owned by the scout', async () => {
+    mockGetBookmarkFolderById.mockReturnValueOnce(null);
+    expect((await patch({ folderId: 9 })).status).toBe(404);
+    expect(mockUpdateBookmark).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 for cross-wallet access', async () => {
+    expect((await patch({ note: 'x' }, scoutBToken)).status).toBe(403);
+  });
+});
+
 describe('PATCH /api/scouts/:wallet/bookmark-folders/:folderId', () => {
   beforeEach(() => jest.clearAllMocks());
 
@@ -659,7 +726,11 @@ describe('DELETE /api/scouts/:wallet/bookmark-folders/:folderId', () => {
       name: 'Test',
       created_at: 1,
     });
-    mockDeleteBookmarkFolder.mockReturnValueOnce(true);
+    mockDeleteBookmarkFolderWithMode.mockResolvedValueOnce({
+      removed: true,
+      bookmarksMoved: 2,
+      bookmarksDeleted: 0,
+    });
 
     const res = await request(app)
       .delete(`/api/scouts/${SCOUT_A}/bookmark-folders/1`)
@@ -667,9 +738,13 @@ describe('DELETE /api/scouts/:wallet/bookmark-folders/:folderId', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.data.deleted).toBe(true);
-    expect(mockMoveBookmarksToRoot).toHaveBeenCalledWith(1, SCOUT_A);
-    expect(mockDeleteBookmarkFolder).toHaveBeenCalledWith(1, SCOUT_A);
+    expect(res.body.data).toEqual({
+      removed: true,
+      folderId: 1,
+      bookmarksMoved: 2,
+      bookmarksDeleted: 0,
+    });
+    expect(mockDeleteBookmarkFolderWithMode).toHaveBeenCalledWith(1, SCOUT_A, 'move-to-root', null);
   });
 
   it('returns 404 when folder does not exist', async () => {
@@ -680,7 +755,7 @@ describe('DELETE /api/scouts/:wallet/bookmark-folders/:folderId', () => {
       .set('Authorization', `Bearer ${scoutAToken}`);
 
     expect(res.status).toBe(404);
-    expect(mockMoveBookmarksToRoot).not.toHaveBeenCalled();
+    expect(mockDeleteBookmarkFolderWithMode).not.toHaveBeenCalled();
   });
 
   it('returns 403 for cross-wallet delete', async () => {

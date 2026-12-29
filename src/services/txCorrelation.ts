@@ -3,8 +3,8 @@
  *
  * Lifecycle:
  *   1. HTTP middleware sets correlationId in AsyncLocalStorage.
- *   2. On Soroban submit we stamp a short memo (≤28 bytes, no PII) and persist
- *      (tx_hash → correlation_id) in tx_correlations.
+ *   2. On Soroban submit we persist (tx_hash → correlation_id) in
+ *      tx_correlations. Nothing goes on-chain: Soroban rejects memos.
  *   3. The indexer looks up the correlation by tx_hash, re-enters
  *      requestContext, and links OTEL spans for poll → side-effects → webhooks.
  *   4. Webhook/SSE fan-out inherits the restored ALS context (and may echo the
@@ -27,35 +27,11 @@ import {
   type SpanContext,
 } from '@opentelemetry/api';
 import { injectTraceHeaders, extractTraceContext } from '../utils/traceContext';
-import { Memo } from '@stellar/stellar-sdk';
 import { getDriver } from '../db';
 import { getCorrelationId, requestContext } from '../utils/requestContext';
 import { logger } from '../utils/logger';
 
 const tracer = trace.getTracer('scout-off-backend');
-
-/** Stellar text memos are capped at 28 bytes. */
-export const CORRELATION_MEMO_MAX_BYTES = 28;
-
-/** Prefix used so operators can recognise correlation memos on explorers. */
-export const CORRELATION_MEMO_PREFIX = 'c:';
-
-/**
- * Truncate a correlation id into a memo-safe, non-PII nonce.
- * Full id remains in tx_correlations for indexer lookup.
- */
-export function toCorrelationMemoText(correlationId: string): string {
-  const budget = CORRELATION_MEMO_MAX_BYTES - CORRELATION_MEMO_PREFIX.length;
-  const body = correlationId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, budget);
-  return `${CORRELATION_MEMO_PREFIX}${body}`;
-}
-
-/** Build a Stellar text memo from the current ALS correlation id, or null. */
-export function correlationMemoFromContext(): ReturnType<typeof Memo.text> | null {
-  const cid = getCorrelationId();
-  if (!cid) return null;
-  return Memo.text(toCorrelationMemoText(cid));
-}
 
 /** Persist request correlation and valid W3C context independently. */
 export async function recordTxCorrelation(txHash: string, correlationId?: string): Promise<void> {

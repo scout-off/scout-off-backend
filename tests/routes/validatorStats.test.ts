@@ -16,36 +16,6 @@ const SECRET = process.env.JWT_SECRET ?? 'test-secret';
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 
-jest.mock('../../src/db', () => ({
-  queryEvents: jest.fn(),
-  // Derived from the queryEvents mock so each test configures events once;
-  // mirrors the real COUNT(*) query's createdAfter cut-off.
-  getEventsCount: jest.fn((type: string, filters?: { createdAfter?: number }) => {
-    const { queryEvents: mockedQueryEvents } = jest.requireMock('../../src/db');
-    const events = (mockedQueryEvents(type, filters) ?? []) as Array<{ created_at: number }>;
-    return events.filter(
-      (e) => filters?.createdAfter === undefined || e.created_at >= filters.createdAfter,
-    ).length;
-  }),
-  getPendingMilestones: jest.fn(),
-  getValidatorStats: jest.fn(),
-  // Required by other parts of validatorController
-  getDriver: jest.fn().mockReturnValue({ get: jest.fn().mockResolvedValue(undefined) }),
-  removePendingMilestone: jest.fn(),
-  incrementValidatorApproved: jest.fn(),
-  updatePlayerProgress: jest.fn(),
-  insertAuditLog: jest.fn().mockResolvedValue({
-    id: 1,
-    action: 'pending_milestones_viewed',
-    admin_wallet: '',
-    query_params: '{}',
-    created_at: new Date().toISOString(),
-    prev_hash: '0'.repeat(64),
-    hash: 'mock-hash',
-    event_source: 'app_event',
-  }),
-}));
-
 jest.mock('../../src/services/ipfs', () => ({
   pinJson: jest.fn().mockResolvedValue('QmTestCid123'),
 }));
@@ -61,11 +31,40 @@ jest.mock('../../src/services/cache', () => ({
   invalidateMilestoneCache: jest.fn(),
 }));
 
-import { queryEvents, getPendingMilestones, getValidatorStats } from '../../src/db';
+import { insertPendingMilestone } from '../../src/db';
+import { dbRun } from '../helpers/db';
 
-const mockQueryEvents = queryEvents as jest.Mock;
-const mockGetPendingMilestones = getPendingMilestones as jest.Mock;
-const mockGetValidatorStats = getValidatorStats as jest.Mock;
+interface SeedEvent {
+  type: string;
+  payload: { validator_wallet: string; player_id: string; milestone_id: string };
+  created_at: number;
+}
+
+/** Stores events the way the indexer does, with `validator` and `player_id` filled in. */
+async function seedEvents(events: SeedEvent[]): Promise<void> {
+  for (const [i, e] of events.entries()) {
+    await dbRun(
+      `INSERT INTO events (type, ledger, tx_hash, payload, created_at, player_id, validator)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        e.type,
+        1000 + i,
+        `validator-stats-${i}`,
+        JSON.stringify(e.payload),
+        e.created_at,
+        e.payload.player_id,
+        e.payload.validator_wallet,
+      ],
+    );
+  }
+}
+
+async function seedStats(approved: number, rejected: number): Promise<void> {
+  await dbRun(
+    'INSERT INTO validator_stats (wallet, milestones_approved, milestones_rejected) VALUES (?, ?, ?)',
+    [VALIDATOR_WALLET, approved, rejected],
+  );
+}
 
 // ─── Token helpers ─────────────────────────────────────────────────────────────
 
@@ -89,8 +88,6 @@ const recentApprovedEvent = {
   type: 'milestone_approved',
   payload: { validator_wallet: VALIDATOR_WALLET, player_id: 'player-001', milestone_id: 'ms-001' },
   created_at: nowMs - 1000,
-  source: 'contract',
-  contractAddress: 'contract',
 };
 
 /** An old milestone_approved event (>30 days ago, created_at in ms) */
@@ -98,8 +95,6 @@ const oldApprovedEvent = {
   type: 'milestone_approved',
   payload: { validator_wallet: VALIDATOR_WALLET, player_id: 'player-002', milestone_id: 'ms-002' },
   created_at: nowMs - 31 * DAY_MS,
-  source: 'contract',
-  contractAddress: 'contract',
 };
 
 /** A milestone_submitted event for VALIDATOR_WALLET (created_at in ms) */
@@ -107,21 +102,14 @@ const submittedEvent = {
   type: 'milestone_submitted',
   payload: { validator_wallet: VALIDATOR_WALLET, player_id: 'player-003', milestone_id: 'ms-003' },
   created_at: nowMs - 500,
-  source: 'contract',
-  contractAddress: 'contract',
 };
 
 // ─── Setup ────────────────────────────────────────────────────────────────────
 
-beforeEach(() => {
-  mockQueryEvents.mockReset();
-  mockGetPendingMilestones.mockReset();
-  mockGetValidatorStats.mockReset();
-
-  // Default: return empty arrays for all event types
-  mockQueryEvents.mockReturnValue([]);
-  mockGetPendingMilestones.mockResolvedValue({ data: [], total: 0 });
-  mockGetValidatorStats.mockResolvedValue(null);
+beforeEach(async () => {
+  await dbRun('DELETE FROM events');
+  await dbRun('DELETE FROM pending_milestones');
+  await dbRun('DELETE FROM validator_stats');
 });
 
 // ─── Auth checks ─────────────────────────────────────────────────────────────
@@ -201,12 +189,17 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
   });
 
   it('returns counts from validator_stats table', async () => {
-    mockGetValidatorStats.mockResolvedValue({
-      wallet: VALIDATOR_WALLET,
-      milestones_approved: 42,
-      milestones_rejected: 5,
-    });
-    mockGetPendingMilestones.mockResolvedValue({ data: [], total: 7 });
+    await seedStats(42, 5);
+    for (let i = 0; i < 7; i++) {
+      await insertPendingMilestone(
+        `pending-${i}`,
+        'player-1',
+        VALIDATOR_WALLET,
+        'goal',
+        'ipfs://e',
+        i,
+      );
+    }
 
     const token = makeToken(VALIDATOR_WALLET, 'validator');
     const res = await request(app)
@@ -220,13 +213,7 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
   });
 
   it('counts approvedLast30d from indexed events only within the 30-day window', async () => {
-    // Return the recent approved event for 'milestone_approved' and old one
-    mockQueryEvents.mockImplementation((type: string) => {
-      if (type === 'milestone_approved') return [recentApprovedEvent, oldApprovedEvent];
-      if (type === 'milestone_submitted') return [];
-      if (type === 'milestone_rejected') return [];
-      return [];
-    });
+    await seedEvents([recentApprovedEvent, oldApprovedEvent]);
 
     const token = makeToken(VALIDATOR_WALLET, 'validator');
     const res = await request(app)
@@ -242,41 +229,14 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
     const fiveDaysAgo = Date.now() - 5 * DAY_MS;
     const fortyFiveDaysAgo = Date.now() - 45 * DAY_MS;
 
-    mockGetValidatorStats.mockResolvedValue({
-      wallet: VALIDATOR_WALLET,
-      milestones_approved: 2,
-      milestones_rejected: 0,
-    });
+    await seedStats(2, 0);
 
-    mockQueryEvents.mockImplementation((type: string) => {
-      if (type === 'milestone_approved') {
-        return [
-          {
-            type: 'milestone_approved',
-            payload: {
-              validator_wallet: VALIDATOR_WALLET,
-              player_id: 'player-5d',
-              milestone_id: 'ms-5d',
-            },
-            created_at: fiveDaysAgo,
-            source: 'contract',
-            contractAddress: 'contract',
-          },
-          {
-            type: 'milestone_approved',
-            payload: {
-              validator_wallet: VALIDATOR_WALLET,
-              player_id: 'player-45d',
-              milestone_id: 'ms-45d',
-            },
-            created_at: fortyFiveDaysAgo,
-            source: 'contract',
-            contractAddress: 'contract',
-          },
-        ];
-      }
-      return [];
+    const approved = (milestone_id: string, created_at: number): SeedEvent => ({
+      type: 'milestone_approved',
+      payload: { validator_wallet: VALIDATOR_WALLET, player_id: 'player-1', milestone_id },
+      created_at,
     });
+    await seedEvents([approved('ms-5d', fiveDaysAgo), approved('ms-45d', fortyFiveDaysAgo)]);
 
     const token = makeToken(VALIDATOR_WALLET, 'validator');
     const res = await request(app)
@@ -298,14 +258,9 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
         milestone_id: `ms-${i}`,
       },
       created_at: nowMs - i * 100,
-      source: 'contract',
-      contractAddress: 'contract',
     }));
 
-    mockQueryEvents.mockImplementation((type: string) => {
-      if (type === 'milestone_approved') return manyEvents;
-      return [];
-    });
+    await seedEvents(manyEvents);
 
     const token = makeToken(VALIDATOR_WALLET, 'validator');
     const res = await request(app)
@@ -315,18 +270,16 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.recent).toHaveLength(20);
     // First item should be newest (smallest offset from now)
-    expect(res.body.data.recent[0].createdAt).toBeGreaterThan(res.body.data.recent[1].createdAt);
+    expect(res.body.data.recent.map((r: { milestoneId: string }) => r.milestoneId)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `ms-${i}`),
+    );
     // createdAt is documented as an ISO-8601 string
     expect(typeof res.body.data.recent[0].createdAt).toBe('string');
     expect(Number.isNaN(Date.parse(res.body.data.recent[0].createdAt))).toBe(false);
   });
 
   it('includes submitted and approved events in recent activity', async () => {
-    mockQueryEvents.mockImplementation((type: string) => {
-      if (type === 'milestone_approved') return [recentApprovedEvent];
-      if (type === 'milestone_submitted') return [submittedEvent];
-      return [];
-    });
+    await seedEvents([recentApprovedEvent, submittedEvent]);
 
     const token = makeToken(VALIDATOR_WALLET, 'validator');
     const res = await request(app)
@@ -345,21 +298,7 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
       payload: { validator_wallet: OTHER_VALIDATOR, player_id: 'player-X', milestone_id: 'ms-X' },
     };
 
-    // Wallet scoping happens in SQL via payloadAnyOf, so the mock applies it too.
-    mockQueryEvents.mockImplementation(
-      (type: string, filters?: { payloadAnyOf?: Array<Record<string, string>> }) => {
-        if (type !== 'milestone_approved') return [];
-        return [recentApprovedEvent, otherWalletEvent].filter(
-          (e) =>
-            !filters?.payloadAnyOf ||
-            filters.payloadAnyOf.some((cond) =>
-              Object.entries(cond).every(
-                ([k, v]) => (e.payload as Record<string, string>)[k] === v,
-              ),
-            ),
-        );
-      },
-    );
+    await seedEvents([recentApprovedEvent, otherWalletEvent]);
 
     const token = makeToken(VALIDATOR_WALLET, 'validator');
     const res = await request(app)
@@ -368,6 +307,7 @@ describe('GET /api/validators/:wallet/stats — response shape', () => {
 
     expect(res.status).toBe(200);
     // Only VALIDATOR_WALLET's events should appear
+    expect(res.body.data.recent).toHaveLength(1);
     for (const item of res.body.data.recent) {
       expect(item.playerId).not.toBe('player-X');
     }

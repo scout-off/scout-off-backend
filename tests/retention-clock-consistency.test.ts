@@ -3,8 +3,11 @@ import { insertWebhookDeadLetter } from '../src/db/repositories/webhookDeadLette
 import { insertWebhookDelivery } from '../src/db/repositories/webhookDeliveries';
 import { recordProfileView } from '../src/db/repositories/profileViews';
 import { nowSeconds } from '../src/utils/time';
-import { dbGet, dbRun } from './helpers/db';
+import config from '../src/config';
+import { runRetention } from '../src/services/retention';
+import { dbGet, dbRun, isPostgres } from './helpers/db';
 import {
+  defaultRetentionPolicies,
   detectClockUnit,
   getRetentionClock,
   retentionTargets,
@@ -47,15 +50,39 @@ const WRITERS: Partial<Record<RetentionTable, () => unknown>> = {
   audit_log: () => insertAuditLog({ action: 'clock_test', createdAt: new Date().toISOString() }),
 };
 
+/** These repositories still use the synchronous SQLite handle (#640). */
+const SQLITE_ONLY: RetentionTable[] = ['webhook_deliveries', 'webhook_dead_letters'];
+const TABLES = (Object.keys(WRITERS) as RetentionTable[]).filter(
+  (table) => !isPostgres() || !SQLITE_ONLY.includes(table),
+);
+const DAY_MS = 86_400_000;
+
 describe('retention clock consistency', () => {
-  it.each(Object.keys(WRITERS) as RetentionTable[])(
-    'stores %s timestamps in the declared unit',
+  const originalPolicies = config.retention.policies;
+  afterEach(() => {
+    config.retention.policies = originalPolicies;
+  });
+
+  it.each(TABLES)(
+    'keeps a fresh %s row and selects it once its retention period has passed',
     async (table) => {
+      const policy = defaultRetentionPolicies.find((p) => p.table === table)!;
+      config.retention.policies = [policy];
       await dbRun(`DELETE FROM ${table}`);
       await WRITERS[table]!();
-      const { column } = retentionTargets[table];
-      const row = await dbGet<{ ts: unknown }>(`SELECT ${column} AS ts FROM ${table}`);
-      expect(detectClockUnit(row!.ts)).toBe(getRetentionClock(table));
+
+      const now = Date.now();
+      expect(await runRetention(true, now)).toMatchObject([{ table, eligible: 0 }]);
+      const expired = now + (policy.days + 2) * DAY_MS;
+      expect(await runRetention(true, expired)).toMatchObject([{ table, eligible: 1 }]);
     },
   );
+
+  it.each(TABLES)('stores %s timestamps in the declared unit', async (table) => {
+    await dbRun(`DELETE FROM ${table}`);
+    await WRITERS[table]!();
+    const { column } = retentionTargets[table];
+    const row = await dbGet<{ ts: unknown }>(`SELECT ${column} AS ts FROM ${table}`);
+    expect(detectClockUnit(row!.ts)).toBe(getRetentionClock(table));
+  });
 });

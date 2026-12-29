@@ -52,7 +52,7 @@ function listCacheKey(overrides: Record<string, unknown> = {}): string {
     minTier: null,
     sortBy: 'relevance',
     sortOrder: 'desc',
-    page: null,
+    page: 1,
     cursor: null,
     pageSize: 20,
     ...overrides,

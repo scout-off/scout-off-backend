@@ -11,7 +11,7 @@ import {
 import { trace, SpanStatusCode } from '@opentelemetry/api';
 import config from '../config';
 import { extractContractErrorCode } from '../utils/contractErrors';
-import { correlationMemoFromContext, recordTxCorrelation } from './txCorrelation';
+import { recordTxCorrelation } from './txCorrelation';
 import { getRequestSignal } from '../utils/requestContext';
 
 import { RetryingCircuitBreaker } from '../utils/circuitBreaker';
@@ -58,19 +58,14 @@ export function networkPassphrase(): string {
 }
 
 /**
- * Build a TransactionBuilder with an optional short correlation memo (#1113).
- * Memo is omitted when no request correlation context is active (background jobs).
+ * Build a TransactionBuilder for a contract call. Soroban transactions must not
+ * carry a memo; correlation is recorded by tx hash instead (#1113).
  */
 export function createTxBuilder(sourceAccount: Account): TransactionBuilder {
-  const opts: ConstructorParameters<typeof TransactionBuilder>[1] = {
+  return new TransactionBuilder(sourceAccount, {
     fee: BASE_FEE,
     networkPassphrase: networkPassphrase(),
-  };
-  const memo = correlationMemoFromContext();
-  if (memo) {
-    opts.memo = memo;
-  }
-  return new TransactionBuilder(sourceAccount, opts);
+  });
 }
 
 /**

@@ -329,8 +329,8 @@ export async function deletePlayerNote(
     return;
   }
 
-  const deleted = await deleteScoutPlayerNote(id, req.params.wallet as string);
-  if (!deleted) {
+  const removed = await deleteScoutPlayerNote(id, req.params.wallet as string);
+  if (!removed) {
     res.status(404).json({ success: false, error: 'Note not found' });
     return;
   }
@@ -342,5 +342,5 @@ export async function deletePlayerNote(
     action: 'player_note_deleted',
   });
 
-  res.json({ success: true, data: { deleted: true } });
+  res.json({ success: true, data: { removed: true, id } });
 }

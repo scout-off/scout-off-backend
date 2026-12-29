@@ -22,6 +22,7 @@ RUN HUSKY=0 npm ci
 # Copy source and compile TypeScript → dist/
 COPY tsconfig.json ./
 COPY src ./src
+COPY scripts/copy-openapi-assets.cjs ./scripts/
 RUN npm run build
 
 # Prune dev dependencies so only production deps are copied to runtime stage.

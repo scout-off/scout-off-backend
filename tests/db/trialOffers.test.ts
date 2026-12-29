@@ -1,4 +1,4 @@
-import { getDb } from '../../src/db';
+import { dbRun } from '../helpers/db';
 import {
   cancelTrialOffer,
   countTrialOffersByPlayer,
@@ -16,8 +16,8 @@ const offer = {
 };
 
 describe('trialOffers repository', () => {
-  beforeEach(() => {
-    getDb().prepare('DELETE FROM trial_offers').run();
+  beforeEach(async () => {
+    await dbRun('DELETE FROM trial_offers');
   });
 
   it('creates and looks up an offer by id', async () => {
