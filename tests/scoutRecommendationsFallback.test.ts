@@ -1,18 +1,19 @@
-import { getDb } from '../src/db';
 import { queryTopPlayersByTier } from '../src/db/repositories/players';
+import { dbRun } from './helpers/db';
 
 /** New scouts have no history, so they are shown the highest-tier active players. */
 describe('scout recommendations fallback for new scouts', () => {
-  beforeEach(() => {
-    const db = getDb();
-    db.prepare('DELETE FROM players').run();
-    const insert = db.prepare(
-      `INSERT INTO players (player_id, wallet, progress_level, created_at, registered_at, is_active)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    );
+  beforeEach(async () => {
+    await dbRun('DELETE FROM players');
+    const insert = (id: string, tier: number, createdAt: number, isActive: number) =>
+      dbRun(
+        `INSERT INTO players (player_id, wallet, progress_level, created_at, registered_at, is_active)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [id, `G-${id}`, tier, createdAt, createdAt, isActive],
+      );
     // The oldest players come first and have the lowest tiers.
-    for (let i = 0; i < 30; i++) insert.run(`p${i}`, `G${i}`, i % 10, 1000 + i, 1000 + i, 1);
-    for (let i = 0; i < 3; i++) insert.run(`x${i}`, `GX${i}`, 99, 5000 + i, 5000 + i, 0);
+    for (let i = 0; i < 30; i++) await insert(`p${i}`, i % 10, 1000 + i, 1);
+    for (let i = 0; i < 3; i++) await insert(`x${i}`, 99, 5000 + i, 0);
   });
 
   it('orders by tier, then recency', async () => {

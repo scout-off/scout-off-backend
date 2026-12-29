@@ -71,6 +71,9 @@ rules:
           type: object
           if:
             required: [security]
+            properties:
+              security:
+                minItems: 1
           then:
             required: [responses]
             properties:

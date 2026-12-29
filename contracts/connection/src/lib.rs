@@ -903,7 +903,7 @@ mod tests {
         let (_, player_id) = register_player(&env, &reg);
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         let result =
             conn.try_create_connection(&scout, &player_id, &String::from_str(&env, "direct"));
         assert!(result.is_ok());
@@ -941,7 +941,7 @@ mod tests {
         let (_, player_id) = register_player(&env, &reg);
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         // Should not panic; event emission verified by successful call.
         conn.create_connection(&scout, &player_id, &String::from_str(&env, "direct"));
     }
@@ -955,7 +955,7 @@ mod tests {
         let (_, player_id) = register_player(&env, &reg);
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         conn.create_connection(&scout, &player_id, &String::from_str(&env, "direct"));
         let record = conn.get_connection(&scout, &player_id);
         assert_eq!(record.player_id, player_id);
@@ -981,7 +981,7 @@ mod tests {
         let (_, p2) = register_player(&env, &reg);
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         conn.create_connection(&scout, &p1, &String::from_str(&env, "direct"));
         conn.create_connection(&scout, &p2, &String::from_str(&env, "trial"));
         let list = conn.list_connections(&scout);
@@ -997,7 +997,7 @@ mod tests {
         let (_, player_id) = register_player(&env, &reg);
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         conn.create_connection(&scout, &player_id, &String::from_str(&env, "direct"));
         let result = conn.try_close_connection(&scout, &player_id);
         assert!(result.is_ok());
@@ -1010,7 +1010,7 @@ mod tests {
         let (_, player_id) = register_player(&env, &reg);
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         conn.create_connection(&scout, &player_id, &String::from_str(&env, "direct"));
         // Scout closes using their own address (the record owner).
         let result = conn.try_close_connection(&scout, &player_id);
@@ -1036,7 +1036,7 @@ mod tests {
         let (_, player_id) = register_player(&env, &reg);
         fund(&env, &token, &scout);
         assert_eq!(reg.get_player(&player_id).progress_level, 0);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         conn.log_trial_offer(&scout, &player_id, &String::from_str(&env, "ipfs://offer"));
         assert_eq!(reg.get_player(&player_id).progress_level, 3);
     }
@@ -1071,7 +1071,7 @@ mod tests {
         let scout = Address::generate(&env);
         let (_, player_id) = register_player(&env, &reg);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         conn.log_trial_offer(&scout, &player_id, &String::from_str(&env, "ipfs://offer"));
         conn.log_trial_offer(&scout, &player_id, &String::from_str(&env, "ipfs://offer2"));
         let connections = conn.get_connections(&player_id);
@@ -1100,7 +1100,7 @@ mod tests {
         let (_, player_id) = register_player(&env, &reg);
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         // Pause the connection contract.
         assert!(conn.try_pause(&admin).is_ok());
         let result =
@@ -1115,7 +1115,7 @@ mod tests {
         let (_, player_id) = register_player(&env, &reg);
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         conn.pause(&admin);
         conn.unpause(&admin);
         let result =

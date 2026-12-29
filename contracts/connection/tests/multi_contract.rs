@@ -129,7 +129,7 @@ mod multi_contract_progress_update {
         // Step 3 — connection contract: trial offer → level 3.
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         conn.log_trial_offer(&scout, &player_id, &String::from_str(&env, "ipfs://offer"));
         assert_eq!(
             reg.get_player(&player_id).progress_level,
@@ -238,7 +238,7 @@ mod multi_contract_progress_update {
 
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
 
         let fee = sub.get_contact_fee();
         let scout_before = token_balance(&env, &token, &scout);
@@ -267,7 +267,7 @@ mod multi_contract_progress_update {
 
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
 
         let scout_before = token_balance(&env, &token, &scout);
         let platform_before = token_balance(&env, &token, &sub.address);

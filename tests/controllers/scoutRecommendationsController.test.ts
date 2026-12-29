@@ -10,9 +10,8 @@
 
 jest.mock('../../src/db', () => ({
   getSavedSearchesByScout: jest.fn(),
-  getBookmarksByScout: jest.fn(),
+  getBookmarkedPlayerAttributes: jest.fn(),
   getContactUnlocksByScout: jest.fn(),
-  getPlayerById: jest.fn(),
   queryPlayers: jest.fn(),
   queryEvents: jest.fn(),
   getAuditLogs: jest.fn(),
@@ -23,6 +22,7 @@ jest.mock('../../src/services/cache', () => ({
   __setPlayerListLastModifiedForTests: jest.fn(),
   cacheGet: jest.fn(),
   cacheSet: jest.fn(),
+  getRecommendationsVersion: jest.fn().mockResolvedValue('0'),
 }));
 
 jest.mock('../../src/utils/stellarAddress', () => ({
@@ -44,9 +44,8 @@ import {
 } from '../../src/controllers/scoutRecommendationsController';
 import {
   getSavedSearchesByScout,
-  getBookmarksByScout,
+  getBookmarkedPlayerAttributes,
   getContactUnlocksByScout,
-  getPlayerById,
   queryPlayers,
   queryEvents,
 } from '../../src/db';
@@ -126,9 +125,8 @@ function makeSavedSearch(
 }
 
 const mockGetSavedSearches = getSavedSearchesByScout as jest.Mock;
-const mockGetBookmarks = getBookmarksByScout as jest.Mock;
+const mockGetBookmarks = getBookmarkedPlayerAttributes as jest.Mock;
 const mockGetContacts = getContactUnlocksByScout as jest.Mock;
-const mockGetPlayerById = getPlayerById as jest.Mock;
 const mockQueryPlayers = queryPlayers as jest.Mock;
 const mockQueryEvents = queryEvents as jest.Mock;
 const mockCacheGet = cacheGet as jest.Mock;
@@ -280,7 +278,6 @@ describe('getScoutRecommendations handler', () => {
     ]);
     mockGetBookmarks.mockReturnValue([]);
     mockGetContacts.mockReturnValue([]);
-    mockGetPlayerById.mockReturnValue(null);
   });
 
   // ── 400 / 403 guards ──────────────────────────────────────────────────────
@@ -498,7 +495,7 @@ describe('getScoutRecommendations handler', () => {
     await getScoutRecommendations(req, res, jest.fn());
 
     expect(mockCacheSet).toHaveBeenCalledWith(
-      `recommendations:${WALLET}`,
+      `recommendations:${WALLET}:v0`,
       expect.objectContaining({ ranked: expect.any(Array), prefs: expect.any(Object) }),
       10 * 60 * 1000,
     );
@@ -567,17 +564,8 @@ describe('getScoutRecommendations handler', () => {
     expect(cursor).not.toBeNull();
     const firstPageIds = firstPage.data.map((p) => p.player_id);
 
-    // Second page — use cached result to avoid rebuilding
-    const cachedResult = {
-      ranked: players.map((p, i) => ({ ...p, _score: 25 - i })),
-      prefs: {
-        region: 'West Africa',
-        position: 'forward',
-        minTier: 1,
-        contactedIds: new Set<string>(),
-        hasHistory: true,
-      },
-    };
+    // The second page is served from what the first request cached.
+    const cachedResult = mockCacheSet.mock.calls[0][1];
     mockCacheGet.mockResolvedValue(cachedResult);
 
     const req2 = makeReq({ query: { cursor } as unknown as Record<string, string> });
@@ -600,15 +588,9 @@ describe('getScoutRecommendations handler', () => {
     // Scout has no saved searches but has two West Africa forward bookmarks
     mockGetSavedSearches.mockReturnValue([]);
     mockGetBookmarks.mockReturnValue([
-      { id: 1, scout_wallet: WALLET, player_id: 'bm-1', created_at: 1_700_000_000 },
-      { id: 2, scout_wallet: WALLET, player_id: 'bm-2', created_at: 1_700_000_001 },
+      { player_id: 'bm-1', region: 'West Africa', position: 'forward', is_active: 1 },
+      { player_id: 'bm-2', region: 'West Africa', position: 'forward', is_active: 1 },
     ]);
-    mockGetPlayerById.mockImplementation((id: string) => {
-      if (id === 'bm-1' || id === 'bm-2') {
-        return makePlayer({ player_id: id, region: 'West Africa', position: 'forward' });
-      }
-      return null;
-    });
 
     const waForward = makePlayer({
       player_id: 'p-waf',
@@ -662,7 +644,7 @@ describe('getScoutRecommendations handler', () => {
       {
         type: 'milestone_approved',
         payload: { player_id: 'p-recent', milestone_id: 'ms-1' },
-        created_at: nowSec - 3600, // 1 hour ago
+        created_at: (nowSec - 3600) * 1000, // 1 hour ago, in ms like the indexer
       },
     ]);
 

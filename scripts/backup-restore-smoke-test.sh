@@ -45,6 +45,10 @@ APP_START_CMD="${APP_START_CMD:-npm start}"
 APP_PORT="${APP_PORT:-3000}"
 APP_STARTUP_TIMEOUT="${APP_STARTUP_TIMEOUT:-30}"
 
+# This script seeds and restores a SQLite file, so an inherited
+# DB_DRIVER=postgres must not redirect the backup to another database.
+export DB_DRIVER=sqlite
+
 # ─── Helpers ────────────────────────────────────────────────────────────────────
 
 log() {

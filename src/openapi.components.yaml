@@ -104,6 +104,8 @@ components:
           type: string
           description: Echo of the X-Correlation-ID request header, when present
 
+    ErrorResponse:
+      $ref: '#/components/schemas/ErrorEnvelope'
     VersionInfo:
       type: object
       required: [version, commit, node, environment, startedAt, uptimeSeconds]

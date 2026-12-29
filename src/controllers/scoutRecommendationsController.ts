@@ -297,37 +297,22 @@ function getRecentlyApprovedPlayerIds(): Set<string> {
 /**
  * Fetches the full candidate pool for scoring.  For scouts with history we
  * pull all active players and score them in-memory; for new scouts (no history)
- * we return the highest-tier active players ordered by progress_level DESC then
- * created_at DESC, honouring the requested pageSize and cursor so the fallback
- * can be paged through all players.
+ * we return them ordered by progress_level DESC then created_at DESC.  Both
+ * paths return the full pool; applyPagination() cuts the requested page.
  *
  * We intentionally fetch all active players once (no N+1 loops) and do
  * preference-matching in JS to avoid a complex multi-table SQL join.  The
  * players table is small in typical deployments; at scale, the 10-min cache
  * means this path runs at most once per scout every 10 minutes.
  */
-async function fetchCandidatePool(
-  prefs: ScoutPreferences,
-  pageSize: number,
-  cursor?: string,
-): Promise<PlayerRow[]> {
+async function fetchCandidatePool(prefs: ScoutPreferences): Promise<PlayerRow[]> {
   if (!prefs.hasHistory) {
-    // Fallback: highest-tier active players first, then by recency.
-    // Ordering is applied by the DB via an allow-listed orderBy so the limit
-    // selects the true top players rather than the oldest ones.
-    const rows = await queryPlayers({
-      limit: pageSize,
+    // Highest-tier active players first, then by recency.
+    return queryPlayers({
+      limit: 10_000,
       offset: 0,
       orderBy: 'progress_level_desc_created_at_desc',
     });
-    // Cursor semantics match the main path: resume after the cursor player.
-    if (cursor) {
-      const cursorIndex = rows.findIndex((p) => p.player_id === cursor);
-      if (cursorIndex !== -1) {
-        return rows.slice(cursorIndex + 1);
-      }
-    }
-    return rows;
   }
 
   // Fetch all active players (no deactivated ones)
@@ -359,11 +344,7 @@ function serializePlayer(row: PlayerRow): RecommendedPlayer {
  * Builds the full sorted recommendation list for a scout.  This function is
  * called once and its result cached for CACHE_TTL_MS milliseconds.
  */
-export async function buildRecommendations(
-  wallet: string,
-  pageSize: number = PAGE_SIZE,
-  cursor?: string,
-): Promise<{
+export async function buildRecommendations(wallet: string): Promise<{
   ranked: ScoredPlayer[];
   prefs: ScoutPreferences;
 }> {
@@ -385,7 +366,7 @@ export async function buildRecommendations(
   const recentlyApproved = getRecentlyApprovedPlayerIds();
 
   // ── 4. Fetch candidate pool ───────────────────────────────────────────────
-  const candidates = await fetchCandidatePool(prefs, pageSize, cursor);
+  const candidates = await fetchCandidatePool(prefs);
 
   // ── 5. Filter, score, and sort ────────────────────────────────────────────
   const ranked: ScoredPlayer[] = candidates
@@ -485,12 +466,8 @@ export async function getScoutRecommendations(
 
     if (!cachedResult) {
       logger.debug({ wallet, action: 'recommendations_cache_miss' });
-      cachedResult = await buildRecommendations(wallet, pageSize, cursor);
-      // Only cache the full ranked list; a cursor-scoped fallback result is
-      // partial and must not poison the cache for other pages.
-      if (!cursor) {
-        await cacheSet(cacheKey, cachedResult, CACHE_TTL_MS);
-      }
+      cachedResult = await buildRecommendations(wallet);
+      await cacheSet(cacheKey, cachedResult, CACHE_TTL_MS);
     } else {
       logger.debug({ wallet, action: 'recommendations_cache_hit' });
     }

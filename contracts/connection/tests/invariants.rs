@@ -115,7 +115,7 @@ mod connection_invariants {
             let player_id = new_player(&env, &reg);
 
             if use_subscription {
-                sub.subscribe(&scout, &1u32, &10_000u32);
+                sub.subscribe(&scout, &1u32, &365u32);
             } else {
                 sub.pay_to_contact(&scout, &player_id);
             }
@@ -161,7 +161,7 @@ mod connection_invariants {
             fund_scout(&env, &token, &scout);
 
             // Single subscription covers all players.
-            sub.subscribe(&scout, &1u32, &100_000u32);
+            sub.subscribe(&scout, &1u32, &365u32);
 
             let mut player_ids: Vec<u64> = Vec::new();
             for _ in 0..n {
@@ -200,7 +200,7 @@ mod connection_invariants {
             reg.update_progress_level(&player_id, &starting_level);
             prop_assert_eq!(reg.get_player(&player_id).progress_level, starting_level);
 
-            sub.subscribe(&scout, &1u32, &10_000u32);
+            sub.subscribe(&scout, &1u32, &365u32);
             conn.log_trial_offer(&scout, &player_id, &offer_uri(&env));
 
             let level = reg.get_player(&player_id).progress_level;
@@ -259,7 +259,7 @@ mod connection_invariants {
             fund_scout(&env, &token, &scout);
             let player_id = new_player(&env, &reg);
 
-            sub.subscribe(&scout, &1u32, &100_000u32);
+            sub.subscribe(&scout, &1u32, &365u32);
 
             let first_uri = String::from_str(&env, "ipfs://original");
             conn.log_trial_offer(&scout, &player_id, &first_uri);
@@ -307,7 +307,7 @@ mod connection_invariants {
             // duration_days * LEDGERS_PER_DAY must fit in a u32 — subscribe()
             // correctly rejects anything larger with Error::Overflow, so this
             // needs to stay well under u32::MAX / LEDGERS_PER_DAY (~248 000).
-            sub.subscribe(&scout, &1u32, &100_000u32);
+            sub.subscribe(&scout, &1u32, &365u32);
 
             let mut min_levels = [0u32; 3];
 

@@ -182,11 +182,11 @@
           "^.+\\.js$": "ts-jest"
         },
         "transformIgnorePatterns": [
-          "/node_modules/(?!(@stellar/stellar-sdk|uint8array-extras|@exodus/bytes|@noble/ed25519|@noble/hashes)/)"
+          "/node_modules/(?!(@stellar/stellar-sdk|uint8array-extras|@exodus/bytes|@noble/ed25519|@noble/hashes|multiformats)/)"
         ],
         "moduleNameMapper": {
           "^@paralleldrive/cuid2$": "<rootDir>/__mocks__/@paralleldrive/cuid2.js",
-          "^multiformats/cid$": "<rootDir>/__mocks__/multiformats/cid.js"
+          "^multiformats/(.*)$": "<rootDir>/node_modules/multiformats/dist/src/$1.js"
         },
         "collectCoverageFrom": [
           "src/**/*.ts",
@@ -218,7 +218,15 @@
               "diagnostics": false,
               "tsconfig": "<rootDir>/tsconfig.eslint.json"
             }
-          ]
+          ],
+          "^.+\\.js$": "ts-jest"
+        },
+        "transformIgnorePatterns": [
+          "/node_modules/(?!(@stellar/stellar-sdk|uint8array-extras|@exodus/bytes|@noble/ed25519|@noble/hashes|multiformats)/)"
+        ],
+        "moduleNameMapper": {
+          "^@paralleldrive/cuid2$": "<rootDir>/__mocks__/@paralleldrive/cuid2.js",
+          "^multiformats/(.*)$": "<rootDir>/node_modules/multiformats/dist/src/$1.js"
         }
       }
     ]

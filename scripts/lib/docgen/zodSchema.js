@@ -103,6 +103,20 @@ function literalValue(node) {
   return undefined;
 }
 
+/** Resolves the literal members of `[...]`, `NAME`, or `NAME as Type` within the file. */
+function enumValues(node, scope, seen = new Set()) {
+  if (!node) return [];
+  if (ts.isAsExpression(node) || ts.isParenthesizedExpression(node)) {
+    return enumValues(node.expression, scope, seen);
+  }
+  if (ts.isIdentifier(node)) {
+    if (seen.has(node.text)) return [];
+    return enumValues(scope.get(node.text), scope, new Set(seen).add(node.text));
+  }
+  if (!ts.isArrayLiteralExpression(node)) return [];
+  return node.elements.map(literalValue).filter((v) => v !== undefined);
+}
+
 function applyZodBase(name, args, scope, seen, state) {
   switch (name) {
     case 'string':
@@ -120,11 +134,9 @@ function applyZodBase(name, args, scope, seen, state) {
       return { schema: { type: t, enum: [v] } };
     }
     case 'enum': {
-      const arr = args[0];
-      const values = ts.isArrayLiteralExpression(arr)
-        ? arr.elements.map(literalValue).filter((v) => v !== undefined)
-        : [];
-      return { schema: { type: 'string', enum: values } };
+      const values = enumValues(args[0], scope);
+      // An empty `enum` is invalid OpenAPI, so omit it when the values cannot be resolved.
+      return { schema: { type: 'string', ...(values.length > 0 ? { enum: values } : {}) } };
     }
     case 'array': {
       const inner = convert(args[0], scope, seen, { required: true });
