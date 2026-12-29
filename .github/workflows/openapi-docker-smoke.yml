@@ -22,4 +22,4 @@ jobs:
       - name: Build production image
         run: docker build -t scout-off-docs-smoke .
       - name: Serve API docs from the built image
-        run: docker run --rm --entrypoint node -e API_DOCS_MODE=public -e NODE_ENV=test -v "$PWD/scripts/smoke-openapi-build.cjs:/app/scripts/smoke-openapi-build.cjs:ro" scout-off-docs-smoke scripts/smoke-openapi-build.cjs
+        run: docker run --rm --entrypoint node -e API_DOCS_MODE=public -e NODE_ENV=test -e JWT_SECRET=docs-smoke-only -e CONTRACT_ID=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 -v "$PWD/scripts/smoke-openapi-build.cjs:/app/scripts/smoke-openapi-build.cjs:ro" scout-off-docs-smoke scripts/smoke-openapi-build.cjs
