@@ -43,7 +43,7 @@ if (!process.env.CONTRACT_ID)
   process.env.CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
 if (!process.env.JWT_SECRET) process.env.JWT_SECRET = 'seed-script';
 
-import { initDb, getDb, getDriver, insertOrUpdatePlayer, updatePlayerProgress } from '../src/db';
+import { initDb, getDb, insertOrUpdatePlayer, updatePlayerProgress } from '../src/db';
 
 // ─── Sample data ──────────────────────────────────────────────────────────────
 
@@ -484,9 +484,7 @@ async function seed(): Promise<void> {
       }
     }
 
-    console.log(
-      `  Bookmarks inserted=${insertedBookmarks}  skipped=${skippedBookmarks}`,
-    );
+    console.log(`  Bookmarks inserted=${insertedBookmarks}  skipped=${skippedBookmarks}`);
   }
 
   // ── Saved searches ─────────────────────────────────────────────────────────
@@ -533,7 +531,8 @@ async function seed(): Promise<void> {
       }
     ).n,
     bookmarks: (db.prepare('SELECT COUNT(*) AS n FROM scout_bookmarks').get() as { n: number }).n,
-    savedSearches: (db.prepare('SELECT COUNT(*) AS n FROM saved_searches').get() as { n: number }).n,
+    savedSearches: (db.prepare('SELECT COUNT(*) AS n FROM saved_searches').get() as { n: number })
+      .n,
   };
 
   console.log('\n✅  Seed complete');

@@ -7,6 +7,7 @@
  * Driver status: fully on `getDriver()` (async) — works on both SQLite and PostgreSQL.
  */
 import { getDriver, timedQueryAsync } from '../query';
+import { nowSeconds } from '../../utils/time';
 
 // ─── Scout saved-search helpers (#486) ───────────────────────────────────────
 
@@ -170,7 +171,7 @@ export async function updateSavedSearch(
   }
 
   fields.push('updated_at = ?');
-  params.push(Math.floor(Date.now() / 1000));
+  params.push(nowSeconds());
 
   params.push(id, scoutWallet);
   // sql-injection-check-ignore: fields.join produces `col = ?` fragments only ("name = ?", "filters = ?", "notify_enabled = ?", "updated_at = ?"); values are bound via params.

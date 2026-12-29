@@ -870,6 +870,7 @@ mod tests {
 
         reg_client.initialize(&admin, &token_addr, &100u32);
         sub_client.initialize(&admin, &token_addr, &100u32);
+        sub_client.set_register_contract(&admin, &reg_id);
         conn_client.initialize(&admin, &reg_id, &sub_id);
 
         reg_client.set_authorized_updater(&conn_id);

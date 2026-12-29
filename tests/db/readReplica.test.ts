@@ -144,8 +144,7 @@ describe('read-replica routing', () => {
   });
 
   it('advances selection order across repeated reads (round-robin)', () => {
-    process.env.DATABASE_REPLICA_URLS =
-      'postgres://replica-1/db,postgres://replica-2/db';
+    process.env.DATABASE_REPLICA_URLS = 'postgres://replica-1/db,postgres://replica-2/db';
 
     const first = getReadPool();
     const second = getReadPool();

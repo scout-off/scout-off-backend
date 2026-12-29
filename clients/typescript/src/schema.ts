@@ -230,7 +230,7 @@ export interface paths {
          *     memory usage stays constant regardless of table size.
          *     Useful for data analysis, reporting, and external system integration.
          *
-         *     Query params (same semantics as GET /api/admin/events): startDate, endDate (ISO 8601), eventType, fromLedger, toLedger
+         *     Query params (same semantics as GET /api/admin/events): startDate, endDate (ISO 8601), eventType
          *
          *     Timeout: 120 s (overrides the 30 s default — large exports can take up to 60 s).
          */
@@ -1265,6 +1265,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/events/schemas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Returns an index of every published event JSON Schema (2020-12) document, including the delivery envelope, keyed by schema name and version.
+         * @description Returns an index of every published event JSON Schema (2020-12) document,
+         *     including the delivery envelope, keyed by schema name and version.
+         */
+        get: operations["getEventsSchemas"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/events/schemas/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serves a single published JSON Schema document.
+         * @description Serves a single published JSON Schema document. `:name` may be a bare event
+         *     type (`milestone_approved`), the envelope (`envelope`), or an explicitly
+         *     versioned name (`milestone_approved.v1`). Unknown names return 404.
+         */
+        get: operations["getEventsSchemasName"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/events/stream": {
         parameters: {
             query?: never;
@@ -1283,6 +1326,108 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/moderation/blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the wallets the caller has blocked.
+         * @description List the wallets the caller has blocked.
+         */
+        get: operations["getModerationBlocks"];
+        put?: never;
+        /** POST /moderation/blocks */
+        post: operations["postModerationBlocks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/moderation/blocks/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check whether the caller has blocked or is blocked by a given wallet.
+         * @description Check whether the caller has blocked or is blocked by a given wallet.
+         */
+        get: operations["getModerationBlocksStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/moderation/blocks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a block.
+         * @description Remove a block. Only the wallet that created it may do so.
+         */
+        delete: operations["deleteModerationBlocksId"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/moderation/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List filed reports, optionally filtered by status.
+         * @description List filed reports, optionally filtered by status.
+         */
+        get: operations["getModerationReports"];
+        put?: never;
+        /** POST /moderation/reports */
+        post: operations["postModerationReports"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/moderation/reports/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update the status of a report.
+         * @description Update the status of a report.
+         */
+        patch: operations["patchModerationReportsId"];
         trace?: never;
     };
     "/players": {
@@ -1728,8 +1873,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete a bookmark folder.
-         * @description Delete a bookmark folder. Bookmarks move to root (folder_id set to NULL), not deleted.
+         * Delete a bookmark folder and choose what happens to its bookmarks (#2080).
+         * @description Delete a bookmark folder and choose what happens to its bookmarks (#2080).
+         *     The folder deletion and the bookmark changes are applied in a single
+         *     transaction, so a failure leaves both the folder and its bookmarks intact.
          */
         delete: operations["deleteBookmarkFolderHandler"];
         options?: never;
@@ -1751,8 +1898,7 @@ export interface paths {
         /**
          * List all bookmarked players with full profile summaries.
          * @description List all bookmarked players with full profile summaries.
-         *     Supports ?folderId= query parameter to filter by folder, or
-         *     ?folderId=none / ?unfiled=true to list bookmarks not in any folder.
+         *     Supports ?folderId= query parameter to filter by folder.
          */
         get: operations["listBookmarks"];
         put?: never;
@@ -1785,12 +1931,11 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Move a bookmark between folders and/or edit its note.
-         * @description Move a bookmark between folders and/or edit its note. Pass `folderId: null`
-         *     to move the bookmark to root, or `note: null` to clear the note. Returns 404
-         *     when the bookmark does not exist.
+         * Move a bookmark between folders (or to root with `folderId: null`) and/or edit or clear its note (`note: null`).
+         * @description Move a bookmark between folders (or to root with `folderId: null`) and/or
+         *     edit or clear its note (`note: null`). `created_at` is preserved.
          */
-        patch: operations["updateBookmark"];
+        patch: operations["updateBookmarkHandler"];
         trace?: never;
     };
     "/scouts/{wallet}/contacts": {
@@ -1896,7 +2041,11 @@ export interface paths {
         };
         /**
          * List all private notes for the authenticated scout, ordered newest-first.
+         * @deprecated
          * @description List all private notes for the authenticated scout, ordered newest-first.
+         *
+         *     Use GET /api/scouts/:wallet/players/:playerId/notes per player instead.
+         *     Responses include the RFC 9745 Deprecation, Sunset and Link headers.
          */
         get: operations["listScoutNotesHandler"];
         put?: never;
@@ -1916,13 +2065,21 @@ export interface paths {
         };
         /**
          * Retrieve the authenticated scout's note for a specific player.
+         * @deprecated
          * @description Retrieve the authenticated scout's note for a specific player.
+         *
+         *     Use GET /api/scouts/:wallet/players/:playerId/notes instead.
+         *     Responses include the RFC 9745 Deprecation, Sunset and Link headers.
          */
         get: operations["getScoutNoteHandler"];
         /**
          * Create or update (upsert) a private note on a player profile.
+         * @deprecated
          * @description Create or update (upsert) a private note on a player profile.
          *     Only the authoring scout can read or write their notes.
+         *
+         *     Use POST /api/scouts/:wallet/players/:playerId/notes instead.
+         *     Responses include the RFC 9745 Deprecation, Sunset and Link headers.
          */
         put: operations["putScoutNote"];
         post?: never;
@@ -2060,9 +2217,8 @@ export interface paths {
         };
         get?: never;
         /**
-         * Update a saved search's name, filters and/or notification setting.
-         * @description Update a saved search's name, filters and/or notification setting.
-         *     Returns 404 when not found for this scout.
+         * Update a saved search's name and/or filters.
+         * @description Update a saved search's name and/or filters. Returns 404 when not found for this scout.
          */
         put: operations["updateSavedSearchHandler"];
         post?: never;
@@ -2355,6 +2511,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/threads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or retrieve the chat thread between a scout and player.
+         * @description Create or retrieve the chat thread between a scout and player.
+         *     Requires a contact_unlock to exist for the (scoutWallet, playerId) pair.
+         */
+        post: operations["postThreads"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/threads/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List messages in a thread (cursor-based, newest-first).
+         * @description List messages in a thread (cursor-based, newest-first).
+         */
+        get: operations["getThreadsIdMessages"];
+        put?: never;
+        /** POST /threads/{id}/messages */
+        post: operations["postThreadsIdMessages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/threads/{id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark all messages in a thread as read for the caller.
+         * @description Mark all messages in a thread as read for the caller.
+         */
+        post: operations["postThreadsIdRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/validators/milestone": {
         parameters: {
             query?: never;
@@ -2474,34 +2692,6 @@ export interface paths {
     };
 }
 export type webhooks = Record<string, never>;
-/**
- * Versioned JSON Schemas for externally delivered event payloads (#2023).
- *
- * These types are generated from `schemas/events/*.json` (JSON Schema 2020-12)
- * and describe the `payload` field of webhook deliveries and SSE events.
- * Do not edit by hand — run `npm run generate:event-types` in `clients/typescript`.
- */
-export interface EventPayloadSchemas {
-    /** Schema for the webhook/SSE delivery envelope. */
-    "delivery-envelope": {
-        /** Unique identifier for this delivery attempt. */
-        deliveryId: string;
-        /** The event type that produced this delivery. */
-        eventType: string;
-        /** Version of the payload schema the `payload` conforms to. */
-        schemaVersion: string;
-        /** Event-specific payload. */
-        payload: Record<string, unknown>;
-        /** Optional correlation identifier propagated from the originating request. */
-        correlationId?: string;
-    };
-    [eventType: string]: Record<string, unknown>;
-}
-/** Union of all known event payload types, keyed by event type. */
-export type EventPayload<T extends keyof EventPayloadSchemas = keyof EventPayloadSchemas> =
-    EventPayloadSchemas[T];
-/** Envelope delivered to webhook receivers and SSE subscribers. */
-export type EventDeliveryEnvelope = EventPayloadSchemas["delivery-envelope"];
 export interface components {
     schemas: {
         /**
@@ -3084,6 +3274,13 @@ export interface operations {
                 "application/json": {
                     name: string;
                     enabled: boolean;
+                    rules?: ({
+                        allowWallets: string[];
+                    } | {
+                        roles: string[];
+                    } | {
+                        percentage: number;
+                    })[];
                 };
             };
         };
@@ -3112,6 +3309,13 @@ export interface operations {
             content: {
                 "application/json": {
                     enabled: boolean;
+                    rules?: ({
+                        allowWallets: string[];
+                    } | {
+                        roles: string[];
+                    } | {
+                        percentage: number;
+                    })[];
                 };
             };
         };
@@ -4681,6 +4885,51 @@ export interface operations {
             };
         };
     };
+    getEventsSchemas: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description { success: true, schemas: Array<{ name, version, $id, url }> } */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getEventsSchemasName: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description application/schema+json — the JSON Schema document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string, code: 'NOT_FOUND' } */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     streamHandler: {
         parameters: {
             query?: never;
@@ -4734,6 +4983,164 @@ export interface operations {
             };
             /** @description { success: false, error: string, code: 'SSE_CAPACITY' } — global connection limit reached */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getModerationBlocks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description { success: true, data: ChatBlock[] } */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postModerationBlocks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    targetWallet: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful response (undocumented — see source). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getModerationBlocksStatus: {
+        parameters: {
+            query: {
+                /** @description Wallet to check */
+                target: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description { success: true, data: BlockStatus } */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteModerationBlocksId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Block removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getModerationReports: {
+        parameters: {
+            query?: {
+                /** @description pending, reviewed, resolved or dismissed */
+                status?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description { success: true, data: ChatReport[] } */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postModerationReports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reportedWallet: string;
+                    threadId: string;
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful response (undocumented — see source). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patchModerationReportsId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description { status: 'pending' | 'reviewed' | 'resolved' | 'dismissed' } */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    status: "pending" | "reviewed" | "resolved" | "dismissed";
+                };
+            };
+        };
+        responses: {
+            /** @description Report updated */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5690,7 +6097,20 @@ export interface operations {
     };
     deleteBookmarkFolderHandler: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description 'move-to-root' (default) | 'delete-bookmarks' | 'move-to'
+                 *       - move-to-root: bookmarks are kept and moved to the root (folder_id = NULL)
+                 *       - delete-bookmarks: bookmarks in the folder are deleted with the folder
+                 *       - move-to: bookmarks are moved into `targetFolderId` (required for this mode)
+                 */
+                mode?: string;
+                /**
+                 * @description Destination folder ID; required when mode=move-to,
+                 *       must belong to the authenticated scout and differ from `folderId`
+                 */
+                targetFolderId?: number;
+            };
             header?: never;
             path: {
                 /** @description Scout's Stellar public key */
@@ -5702,21 +6122,21 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description { success: true, data: { deleted: true, folder_id } } */
+            /** @description { success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } } */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description { success: false, error: string } - Invalid folderId */
+            /** @description { success: false, error: string } - Invalid folderId, unknown mode, missing/invalid targetFolderId, or targetFolderId equals folderId */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description { success: false, error: string } - Folder not found */
+            /** @description { success: false, error: string } - Folder not found (or target folder not found / not owned by this scout) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5779,8 +6199,14 @@ export interface operations {
     listBookmarks: {
         parameters: {
             query?: {
-                /** @description Optional — restrict to one folder */
+                /**
+                 * @description Optional — restrict to one folder. Pass
+                 *       `folderId=none` (or `unfiled=true`) to list only bookmarks not in any
+                 *       folder (`folder_id IS NULL`). Any other non-numeric value returns 400.
+                 */
                 folderId?: number;
+                /** @description Optional — `true` is equivalent to `folderId=none` */
+                unfiled?: boolean;
             };
             header?: never;
             path: {
@@ -5866,6 +6292,51 @@ export interface operations {
                 content?: never;
             };
             /** @description { success: false, error: string } - Bookmark not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateBookmarkHandler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scout's Stellar public key */
+                wallet: string;
+                /** @description Player's unique identifier (cuid2) */
+                playerId: string;
+            };
+            cookie?: never;
+        };
+        /** @description { folderId?: number | null, note?: string | null } - Omitted fields are left unchanged */
+        requestBody: {
+            content: {
+                "application/json": {
+                    folderId?: number | null;
+                    note?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Invalid body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Bookmark or folder not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6213,14 +6684,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description { content: string } - 1-2 000 characters */
-        requestBody: {
-            content: {
-                "application/json": {
-                    content: string;
-                };
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description { success: true, data: { id, scout_wallet, player_id, content, created_at, updated_at } } */
             201: {
@@ -6259,14 +6723,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description { content: string } - 1-2 000 characters */
-        requestBody: {
-            content: {
-                "application/json": {
-                    content: string;
-                };
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description { success: true, data: { id, scout_wallet, player_id, content, updated_at } } */
             200: {
@@ -6425,6 +6882,7 @@ export interface operations {
                         position?: string;
                         minTier?: number;
                     };
+                    notifyEnabled?: boolean;
                 };
             };
         };
@@ -6481,6 +6939,7 @@ export interface operations {
                         position?: string;
                         minTier?: number;
                     };
+                    notifyEnabled?: boolean;
                 };
             };
         };
@@ -7020,63 +7479,6 @@ export interface operations {
             };
         };
     };
-    updateBookmark: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description Optional. Replays the original response for retries */
-                "Idempotency-Key"?: string;
-            };
-            path: {
-                /** @description Scout's Stellar public key */
-                wallet: string;
-                /** @description Player ID of the bookmarked player */
-                playerId: string;
-            };
-            cookie?: never;
-        };
-        /** @description { folderId?: number | null, note?: string | null } */
-        requestBody: {
-            content: {
-                "application/json": {
-                    /** @description Target folder id, or null to move the bookmark to root */
-                    folderId?: number | null;
-                    /** @description Bookmark note, or null to clear it */
-                    note?: string | null;
-                };
-            };
-        };
-        responses: {
-            /** @description { success: true, data: { playerId, folderId, note, createdAt } } */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description { success: false, error: string } - Invalid body or invalid playerId */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description { success: false, error: string } - Wallet mismatch or folder belongs to another scout */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description { success: false, error: string } - Bookmark or folder not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     getWebhook: {
         parameters: {
             query?: never;
@@ -7376,6 +7778,117 @@ export interface operations {
             };
             /** @description { success: false, error: string, data: { id, url, statusCode? } } - Remote server returned non-2xx or was unreachable */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postThreads: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description { scoutWallet: string, playerId: string } */
+        requestBody: {
+            content: {
+                "application/json": {
+                    scoutWallet: string;
+                    playerId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description { success: true, data: ChatThread } */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - no contact unlock */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getThreadsIdMessages: {
+        parameters: {
+            query?: {
+                /** @description Return messages older than this Unix-millisecond timestamp */
+                before?: number;
+                /** @description Page size (default 30, max 100) */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description { success: true, data: ChatMessage[] } */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description { success: false, error: string } - Not a participant */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postThreadsIdMessages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    body: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful response (undocumented — see source). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postThreadsIdRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Messages marked as read */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -11,6 +11,7 @@ import {
 import { logger } from '../utils/logger';
 import { broadcaster } from '../services/eventBroadcaster';
 import config from '../config';
+import { nowSeconds } from '../utils/time';
 
 // ─── Schemas ──────────────────────────────────────────────────────────────────
 
@@ -91,7 +92,7 @@ async function resolveOwnedPendingOffer(
       return null;
     }
     // Insert the offer from on-chain data so we can record the response
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
     const expiresAt =
       config.trialOfferTtlMs > 0 ? now + Math.floor(config.trialOfferTtlMs / 1000) : null;
     await insertTrialOffer({
@@ -119,7 +120,7 @@ async function resolveOwnedPendingOffer(
 
   // Check expiry before status — an expired offer is distinct from one that
   // was already responded to and gives a clearer error message.
-  const nowSec = Math.floor(Date.now() / 1000);
+  const nowSec = nowSeconds();
   if (offer.expires_at !== null && offer.expires_at !== undefined && nowSec > offer.expires_at) {
     res.status(410).json({
       success: false,
@@ -170,7 +171,7 @@ export async function acceptTrialOffer(
   const offer = await resolveOwnedPendingOffer(playerId, offerId, req, res, 'accept');
   if (!offer) return;
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   await respondToTrialOffer({ offer_id: offerId, status: 'accepted', responded_at: now });
 
   logger.info(`[trialOffer] accepted offerId=${offerId} playerId=${playerId}`);
@@ -233,7 +234,7 @@ export async function rejectTrialOffer(
   const offer = await resolveOwnedPendingOffer(playerId, offerId, req, res, 'reject');
   if (!offer) return;
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   await respondToTrialOffer({
     offer_id: offerId,
     status: 'rejected',
@@ -340,7 +341,7 @@ export async function cancelTrialOfferHandler(
     return;
   }
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   logger.info(`[trialOffer] cancelled offerId=${offerId} scout=${scoutWallet}`);
 
   broadcaster.broadcast({

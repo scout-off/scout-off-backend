@@ -20,8 +20,12 @@ import { server } from './stellar';
 import config from '../config';
 import { getDb } from '../db';
 import { normalizeEventId, normalizeSorobanEvent, getIndexedContractIds } from './indexer';
-import { normalizeAndSortEvents, type RawIndexerEvent } from './eventOrdering';
-import type { RpcEvent } from './indexer/types';
+import {
+  normalizeAndSortEvents,
+  toRpcEvent,
+  type RawIndexerEvent,
+  type RpcEvent,
+} from './eventOrdering';
 import { logger } from '../utils/logger';
 
 export interface BatchProcessorOptions {
@@ -68,29 +72,10 @@ export interface BatchProcessorResult {
 }
 
 /**
- * Raw Soroban RPC event shape as returned by `server.getEvents`.
- * Used to avoid `as any` casts when mapping RPC events into the
- * normalized indexer event shape.
- */
-interface SorobanRpcEvent {
-  ledger: number;
-  txHash: string;
-  id: string;
-  contractId?: string;
-  topic: unknown;
-  value: unknown;
-  ledgerClosedAt?: string;
-  txIndex?: number;
-  eventIndex?: number;
-  ledgerHash?: string;
-  pagingToken?: string;
-}
-
-/**
  * Derive the ledger_hash value for an event using the same precedence
  * as the live indexer path: ledgerHash -> pagingToken -> txHash.
  */
-function deriveLedgerHash(raw: SorobanRpcEvent): string {
+function deriveLedgerHash(raw: RpcEvent): string {
   return raw.ledgerHash ?? raw.pagingToken ?? raw.txHash;
 }
 
@@ -167,9 +152,9 @@ export async function processEventBatches(
             },
           ],
         });
-        batchEvents = response.events.filter(
-          (e: RpcEvent) => e.ledger >= currentBatchStart && e.ledger <= batchEnd,
-        );
+        batchEvents = response.events
+          .map(toRpcEvent)
+          .filter((e: RpcEvent) => e.ledger >= currentBatchStart && e.ledger <= batchEnd);
       } catch (rpcErr: unknown) {
         if (isRateLimitError?.(rpcErr)) {
           // Rate-limit error: back off and retry the same batch

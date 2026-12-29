@@ -1,4 +1,3 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { createHash } from 'crypto';
@@ -87,9 +86,7 @@ class FakeGoldenRpc {
     let startIndex = 0;
 
     if (params.cursor) {
-      const cursorIndex = this.allEvents.findIndex(
-        (e) => e.pagingToken === params.cursor,
-      );
+      const cursorIndex = this.allEvents.findIndex((e) => e.pagingToken === params.cursor);
       if (cursorIndex === -1) {
         return { events: [], latestLedger: this.latestLedger(), cursor: params.cursor };
       }
@@ -289,17 +286,21 @@ function loadFixtures(): GoldenFixture[] {
 }
 
 function stableStringify(value: unknown): string {
-  return JSON.stringify(value, (_key, val) => {
-    if (val && typeof val === 'object' && !Array.isArray(val)) {
-      return Object.keys(val)
-        .sort()
-        .reduce<Record<string, unknown>>((acc, k) => {
-          acc[k] = (val as Record<string, unknown>)[k];
-          return acc;
-        }, {});
-    }
-    return val;
-  }, 2);
+  return JSON.stringify(
+    value,
+    (_key, val) => {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        return Object.keys(val)
+          .sort()
+          .reduce<Record<string, unknown>>((acc, k) => {
+            acc[k] = (val as Record<string, unknown>)[k];
+            return acc;
+          }, {});
+      }
+      return val;
+    },
+    2,
+  );
 }
 
 function hashPayload(payload: unknown): string {

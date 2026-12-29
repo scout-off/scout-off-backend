@@ -27,6 +27,7 @@ import {
 import { getTierMeta } from '../utils/tier';
 import { DEFAULT_PAGE_SIZE, clampPageSize } from '../utils/pagination';
 import { logger } from '../utils/logger';
+import { nowSeconds } from '../utils/time';
 import { invalidateRecommendations } from '../services/cache';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
@@ -136,7 +137,7 @@ export async function addBookmark(req: Request, res: Response, _next: NextFuncti
     }
   }
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const inserted = await insertBookmark({
     scout_wallet: req.params.wallet as string,
     player_id: playerId,
@@ -303,11 +304,10 @@ export async function listBookmarks(
   // Single JOIN query — replaces the previous per-bookmark getPlayerById() loop.
   // folder_id IS NULL is requested by passing null as the folder filter.
   const folderFilter = unfiled ? null : folderId;
-  const rows = await getBookmarkedPlayersWithDetails(
-    req.params.wallet as string,
-    folderFilter,
-    { limit: pageSize, offset },
-  );
+  const rows = await getBookmarkedPlayersWithDetails(req.params.wallet as string, folderFilter, {
+    limit: pageSize,
+    offset,
+  });
   const total = await countBookmarkedPlayers(req.params.wallet as string, folderFilter);
 
   const enriched = rows.map((row) => ({
@@ -340,7 +340,7 @@ export async function createBookmarkFolder(
     return;
   }
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const folderId = await insertBookmarkFolder({
     scout_wallet: req.params.wallet as string,
     name,

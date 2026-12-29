@@ -206,7 +206,9 @@ export async function deleteScoutPlayerNote(
     DELETE FROM scout_player_notes_v2
     WHERE id = ? AND scout_wallet = ?
   `;
-  const params = hasPrecondition ? [id, scoutWallet, expectedUpdatedAt as number] : [id, scoutWallet];
+  const params = hasPrecondition
+    ? [id, scoutWallet, expectedUpdatedAt as number]
+    : [id, scoutWallet];
   return timedQueryAsync(sql, async () => {
     const info = await getDriver().run(sql, params);
     return info.changes > 0;

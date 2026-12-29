@@ -130,10 +130,7 @@ async function readTextWithLimit(response: Response, maxBytes: number): Promise<
         } catch {
           // ignore cancellation errors
         }
-        throw new HttpClientError(
-          `Response size exceeds maxBytes ${maxBytes}`,
-          response.status,
-        );
+        throw new HttpClientError(`Response size exceeds maxBytes ${maxBytes}`, response.status);
       }
       chunks.push(value);
     }
@@ -162,10 +159,7 @@ async function readTextWithLimit(response: Response, maxBytes: number): Promise<
  * responses throw an HttpClientError; pass `throwOnHttpError: false` and/or
  * `throwOnRedirect: false` to receive the raw Response instead.
  */
-export async function httpRequest(
-  url: string,
-  options: HttpClientOptions = {},
-): Promise<Response> {
+export async function httpRequest(url: string, options: HttpClientOptions = {}): Promise<Response> {
   const {
     method = 'GET',
     headers = {},

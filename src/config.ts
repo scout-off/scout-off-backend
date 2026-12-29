@@ -993,10 +993,15 @@ const config = {
   },
   ipReputation: {
     // Per-hour decay rate applied to reputation scores (0–1).
-    decayRate: parseNumericEnv('IP_REPUTATION_DECAY_RATE', process.env.IP_REPUTATION_DECAY_RATE, 0.1, {
-      min: 0,
-      max: 1,
-    }),
+    decayRate: parseNumericEnv(
+      'IP_REPUTATION_DECAY_RATE',
+      process.env.IP_REPUTATION_DECAY_RATE,
+      0.1,
+      {
+        min: 0,
+        max: 1,
+      },
+    ),
     // Disabled by default in tests: supertest sends every request from the
     // same loopback IP, so the many negative-path (401/403) assertions a
     // single test file exercises would otherwise accumulate enough
@@ -1224,6 +1229,13 @@ const config = {
     process.env.IDEMPOTENCY_IN_PROGRESS_WAIT_MS,
     5000,
     { min: 0, integer: true },
+  ),
+  /** Maximum items returned per scout dashboard section. */
+  scoutDashboardSectionLimit: parseNumericEnv(
+    'SCOUT_DASHBOARD_SECTION_LIMIT',
+    process.env.SCOUT_DASHBOARD_SECTION_LIMIT,
+    10,
+    { min: 1, max: 50, integer: true },
   ),
   /** Maximum length of a scout note's content (characters). */
   SCOUT_NOTE_MAX_LENGTH: parseNumericEnv(

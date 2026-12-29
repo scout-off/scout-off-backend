@@ -24,6 +24,7 @@ import { insertAuditLog } from '../db';
 import { trackTokenSession, markSuperseded } from '../services/walletTokenSessions';
 import { recordAuthFailure, resetAuthFailures } from '../middleware/authFailureLockout';
 import { incAuthFailure } from '../middleware/metrics';
+import { nowSeconds } from '../utils/time';
 
 // ─── Schema ────────────────────────────────────────────────────────────────────
 
@@ -119,7 +120,7 @@ function issueAccessToken(
   clientDomain?: string,
 ): { token: string; expiresAt: number } {
   const ttl = config.jwtAccessTtlSeconds;
-  const expiresAt = Math.floor(Date.now() / 1000) + ttl;
+  const expiresAt = nowSeconds() + ttl;
   const token = signJwt(
     {
       sub: account,
@@ -245,7 +246,7 @@ export async function postToken(req: Request, res: Response, next: NextFunction)
     const effectiveRole = isAdmin ? 'admin' : (role ?? 'player');
 
     // Step 3: issue access token + refresh token pair.
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
     const { token: accessToken, expiresAt } = issueAccessToken(
       account,
       effectiveRole,
@@ -409,8 +410,7 @@ export async function postRefresh(req: Request, res: Response, next: NextFunctio
     }
 
     // Rotate: revoke old refresh token jti immediately and mark it superseded.
-    const expiresAtSeconds =
-      payload.exp ?? Math.floor(Date.now() / 1000) + config.jwtRefreshTtlSeconds;
+    const expiresAtSeconds = payload.exp ?? nowSeconds() + config.jwtRefreshTtlSeconds;
     await revokeToken(jti, expiresAtSeconds);
     await markSuperseded(jti);
 
@@ -442,7 +442,7 @@ export async function postRefresh(req: Request, res: Response, next: NextFunctio
     }
 
     // Issue new pair with the re-derived (potentially downgraded) role.
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
     const { token: newAccessToken, expiresAt } = issueAccessToken(
       account,
       effectiveRole,

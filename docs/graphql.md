@@ -171,12 +171,12 @@ mutations.
 `scout(wallet)` exposes the scout-owned read models that back the scout UI,
 with the same data as their REST counterparts:
 
-| Field                         | Arguments                        | REST counterpart                          |
-| ----------------------------- | -------------------------------- | ----------------------------------------- |
-| `Scout.bookmarks`            | `folderId`, `first`, `after`     | Bookmark list endpoints                   |
-| `Scout.bookmarkFolders`      | none                             | Bookmark folder list endpoint             |
-| `Scout.savedSearches`        | none                             | Saved search list endpoint                |
-| `Scout.recommendations`      | `first`, `after`                 | Recommendation list endpoint              |
+| Field                   | Arguments                    | REST counterpart              |
+| ----------------------- | ---------------------------- | ----------------------------- |
+| `Scout.bookmarks`       | `folderId`, `first`, `after` | Bookmark list endpoints       |
+| `Scout.bookmarkFolders` | none                         | Bookmark folder list endpoint |
+| `Scout.savedSearches`   | none                         | Saved search list endpoint    |
+| `Scout.recommendations` | `first`, `after`             | Recommendation list endpoint  |
 
 `bookmarks` and `recommendations` are cursor-paginated connections: `first`
 defaults to 20 and is clamped to 1 through 100, and `after` is the opaque

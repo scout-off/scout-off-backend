@@ -69,6 +69,7 @@ mod connection_invariants {
 
         reg.initialize(&admin, &token, &100u32);
         sub.initialize(&admin, &token, &100u32);
+        sub.set_register_contract(&admin, &reg_id);
         conn.initialize(&admin, &reg_id, &sub_id);
         reg.set_authorized_updater(&conn_id);
 

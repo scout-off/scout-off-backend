@@ -33,6 +33,7 @@ import config from '../config';
 import type { ContractEventType } from '../types';
 import { WebhookSubscriptionLimitError } from '../utils/scoutResourceLimits';
 import { httpRequest } from '../utils/httpClient';
+import { nowSeconds } from '../utils/time';
 
 // ─── Known event types ────────────────────────────────────────────────────────
 
@@ -489,7 +490,7 @@ export async function testWebhook(req: Request, res: Response, next: NextFunctio
     const payload = { event: 'test', timestamp: new Date().toISOString() };
     const rawBody = JSON.stringify(payload);
     const plainSecret = decryptWebhookSecret(row.secret);
-    const timestamp = String(Math.floor(Date.now() / 1000));
+    const timestamp = String(nowSeconds());
     const { versioned, legacy } = buildSignatureHeader(
       rawBody,
       plainSecret,

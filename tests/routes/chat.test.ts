@@ -43,7 +43,9 @@ function makeToken(wallet: string, role = 'scout'): string {
   return jwt.sign({ sub: wallet, role }, SECRET, { expiresIn: '1h' });
 }
 
-function makeThread(overrides: Partial<{ id: string; scout_wallet: string; player_id: string }> = {}) {
+function makeThread(
+  overrides: Partial<{ id: string; scout_wallet: string; player_id: string }> = {},
+) {
   return {
     id: overrides.id ?? THREAD_ID,
     scout_wallet: overrides.scout_wallet ?? SCOUT_WALLET,

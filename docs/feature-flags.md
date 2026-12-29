@@ -27,18 +27,13 @@ Unknown keys are rejected by the admin API with `VALIDATION_ERROR`.
 Allow a specific wallet and roll out to 25% of everyone else:
 
 ```json
-[
-  { "allowWallets": ["0x1234...abcd"] },
-  { "percentage": 25 }
-]
+[{ "allowWallets": ["0x1234...abcd"] }, { "percentage": 25 }]
 ```
 
 Enable for admins only:
 
 ```json
-[
-  { "roles": ["admin"] }
-]
+[{ "roles": ["admin"] }]
 ```
 
 ## Evaluation behavior

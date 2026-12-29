@@ -74,6 +74,8 @@ COPY --chown=appuser:appgroup package.json ./
 # Copy database migration files — migrate.ts resolves migrations relative to
 # /app/db at runtime, so they must be present in the image
 COPY --chown=appuser:appgroup db ./db
+# Served by GET /api/events/schemas
+COPY --chown=appuser:appgroup schemas ./schemas
 
 # Create a directory for the SQLite database file and give the app user ownership
 RUN mkdir -p /data && chown appuser:appgroup /data

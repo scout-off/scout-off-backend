@@ -4,13 +4,7 @@ import importPlugin from 'eslint-plugin-import';
 
 export default tseslint.config(
   {
-    ignores: [
-      'dist/**',
-      'build/**',
-      'coverage/**',
-      'node_modules/**',
-      '*.min.js',
-    ],
+    ignores: ['dist/**', 'build/**', 'coverage/**', 'node_modules/**', '*.min.js'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -33,7 +27,8 @@ export default tseslint.config(
       'no-unused-vars': 'off',
       'no-console': 'off',
       '@typescript-eslint/no-explicit-any': 'off',
-      '@typescript-eslint/no-var-requires': 'off',
+      // Used for lazy loading and for re-importing modules after jest.resetModules().
+      '@typescript-eslint/no-require-imports': 'off',
       'no-empty': 'off',
       // Prevent new inline Unix-seconds computations; use nowSeconds() from
       // src/utils/time.ts instead so unit intent is explicit.
@@ -101,6 +96,7 @@ export default tseslint.config(
     // Allow-list: modules that legitimately read process.env.
     files: [
       'src/config.ts',
+      'src/config.apiDocs.ts',
       'src/config/**/*.ts',
       'src/secrets/**/*.ts',
       'src/tracing.ts',
@@ -116,14 +112,18 @@ export default tseslint.config(
     },
   },
   {
-    files: ['tests/**/*.ts'],
+    files: ['tests/**/*.ts', '**/*.test.ts'],
     rules: {
+      // Tests compute expected timestamps independently of the helpers under test.
+      'no-restricted-syntax': 'off',
+      'no-restricted-properties': 'off',
       '@typescript-eslint/no-unused-vars': 'warn',
     },
   },
   {
     files: ['scripts/*.ts'],
     rules: {
+      'no-restricted-syntax': 'off',
       'no-console': 'off',
     },
   },

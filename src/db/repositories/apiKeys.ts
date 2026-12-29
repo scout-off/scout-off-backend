@@ -13,6 +13,7 @@ import {
   MAX_WEBHOOK_SUBSCRIPTIONS_PER_SCOUT,
   WebhookSubscriptionLimitError,
 } from '../../utils/scoutResourceLimits';
+import { nowSeconds } from '../../utils/time';
 
 // ─── API key helpers (#490) ───────────────────────────────────────────────────
 
@@ -125,7 +126,7 @@ export async function listApiKeysByWallet(scoutWallet: string): Promise<ApiKeyRo
  * Returns true when a row was updated, false when not found.
  */
 export async function revokeApiKeyById(id: number, scoutWallet: string): Promise<boolean> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const sql = `
     UPDATE api_keys SET revoked_at = ?
     WHERE id = ? AND scout_wallet = ? AND revoked_at IS NULL
@@ -193,7 +194,7 @@ const ACTIVE_KEY_SQL = `revoked_at IS NULL AND (revoke_after IS NULL OR revoke_a
  * grace-period deadline.
  */
 export async function getApiKeyByHash(keyHash: string): Promise<ApiKeyRow | null> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   // sql-injection-check-ignore: ACTIVE_KEY_SQL is a hardcoded fragment; values are bound via params.
   const sql = `SELECT * FROM api_keys WHERE key_hash = ? AND ${ACTIVE_KEY_SQL} LIMIT 1`;
   return timedQueryAsync(
@@ -224,7 +225,7 @@ export async function getApiKeyById(id: number, scoutWallet: string): Promise<Ap
  * Kept for diagnostics/regression coverage only.
  */
 export async function getAllActiveApiKeys(): Promise<ApiKeyRow[]> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   // sql-injection-check-ignore: ACTIVE_KEY_SQL is a hardcoded fragment; values are bound via params.
   const sql = `SELECT * FROM api_keys WHERE ${ACTIVE_KEY_SQL}`;
   return timedQueryAsync(sql, () => getDriver().all<ApiKeyRow>(sql, [now, now]));
@@ -243,7 +244,7 @@ export async function getAllActiveApiKeys(): Promise<ApiKeyRow[]> {
  * presented raw key against `key_hash`. See src/utils/apiKeyLookup.ts.
  */
 export async function getActiveApiKeyByLookupHash(lookupHash: string): Promise<ApiKeyRow | null> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   // sql-injection-check-ignore: ACTIVE_KEY_SQL is a hardcoded fragment; values are bound via params.
   const sql = `SELECT * FROM api_keys WHERE lookup_hash = ? AND ${ACTIVE_KEY_SQL} LIMIT 1`;
   return timedQueryAsync(
@@ -260,7 +261,7 @@ export async function getActiveApiKeyByLookupHash(lookupHash: string): Promise<A
  * excludes rows past their rotation grace-period deadline (#676).
  */
 export async function getActiveApiKeysAwaitingLookupHash(): Promise<ApiKeyRow[]> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   // sql-injection-check-ignore: ACTIVE_KEY_SQL is a hardcoded fragment; values are bound via params.
   const sql = `SELECT * FROM api_keys WHERE lookup_hash IS NULL AND ${ACTIVE_KEY_SQL}`;
   return timedQueryAsync(sql, () => getDriver().all<ApiKeyRow>(sql, [now, now]));
@@ -317,7 +318,7 @@ export const API_KEY_LAST_USED_DEBOUNCE_SECONDS = 300;
  * same key in a short window cost at most one write.
  */
 export async function touchApiKeyLastUsed(id: number): Promise<void> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const cutoff = now - API_KEY_LAST_USED_DEBOUNCE_SECONDS;
   const sql = `
     UPDATE api_keys SET last_used_at = ?
@@ -331,7 +332,7 @@ export async function touchApiKeyLastUsed(id: number): Promise<void> {
  * Used by the SSE authorization sweep to check if a session's API key is still valid.
  */
 export async function getActiveApiKeyIds(): Promise<number[]> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const sql = `
     SELECT id FROM api_keys
     WHERE revoked_at IS NULL

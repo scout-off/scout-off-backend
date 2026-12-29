@@ -108,7 +108,7 @@ let _currentWorkerId: string | null = null;
  * eligible so legacy rows keep their existing behaviour.
  */
 function isNotBeforeReached(row: WebhookDeadLetter, nowMs: number): boolean {
-  const notBefore = (row as WebhookDeadLetter & { not_before?: string | null }).not_before;
+  const notBefore = row.not_before;
   if (!notBefore) return true;
   const ts = Date.parse(notBefore);
   if (Number.isNaN(ts)) return true;
@@ -220,7 +220,8 @@ export async function runDeadLetterRetryJob(): Promise<number> {
     } catch (err) {
       const failureReason = err instanceof Error ? err.message : String(err);
       const newAttempts = claimed.attempts + 1;
-      const isPermanent = isPermanentWebhookFailure(err);
+      const isPermanent =
+        (err as { responseClass?: unknown } | null)?.responseClass === 'permanent';
       updateWebhookDeadLetterAttempt(claimed.id, newAttempts, failureReason, isPermanent);
       // Release the claim so a future sweep can retry (permanent rows are
       // filtered out of future sweeps, so releasing is harmless).
@@ -265,20 +266,37 @@ function scheduleNext(): void {
       scheduleNext();
     }
   }, DEAD_LETTER_JOB_INTERVAL_MS);
+
+  // Don't prevent graceful shutdown.
+  if (_nextTimeout.unref) _nextTimeout.unref();
 }
 
-/** Start the dead-letter retry scheduler (idempotent). */
+/**
+ * Start the background dead-letter retry job.
+ * Safe to call multiple times — subsequent calls are no-ops if the job is
+ * already running.
+ */
 export function startDeadLetterRetryJob(): void {
-  if (_running || _nextTimeout) return;
+  if (_nextTimeout !== null) return;
   _stopped = false;
+  logger.info('[webhooks] dead-letter retry job started');
   scheduleNext();
 }
 
-/** Stop the dead-letter retry scheduler. */
+/**
+ * Stop the background job.  Intended for graceful shutdown and test isolation.
+ */
 export function stopDeadLetterRetryJob(): void {
   _stopped = true;
-  if (_nextTimeout) {
+  if (_nextTimeout !== null) {
     clearTimeout(_nextTimeout);
     _nextTimeout = null;
   }
+}
+
+/**
+ * Expose internal state for testing.
+ */
+export function isDeadLetterJobRunning(): boolean {
+  return _nextTimeout !== null;
 }

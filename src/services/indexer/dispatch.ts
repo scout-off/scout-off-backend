@@ -13,15 +13,15 @@
  * Neither touches the database; failures are logged and never abort a batch.
  */
 
-import { scValToNative } from '@stellar/stellar-sdk';
+import { scValToNative, type xdr } from '@stellar/stellar-sdk';
+import config from '../../config';
 import type { Span } from '@opentelemetry/api';
-import { normalizePayload } from './decode';
+import { normalizePayload, normalizeSorobanEvent } from './decode';
 import { dispatchEventWebhook } from '../webhooks';
 import { broadcaster } from '../eventBroadcaster';
 import { withRestoredCorrelation } from '../txCorrelation';
 import { logger } from '../../utils/logger';
-import type { NormalizedIndexerEvent } from '../eventOrdering';
-import { getSubscriptionProjection } from '../subscriptionProjection';
+import { estimateLedgerCloseSeconds, type NormalizedIndexerEvent } from '../eventOrdering';
 
 /** An indexed event queued for webhook delivery. */
 export interface WebhookEvent {
@@ -61,12 +61,12 @@ export interface WebhookEvent {
  */
 export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
   const raw = event.raw;
-  const type = raw.topic?.[0] ? (scValToNative(raw.topic[0]) as string) : '';
+  const type = raw.topic?.[0] ? (scValToNative(raw.topic[0] as xdr.ScVal) as string) : '';
   const payload = normalizePayload(
-    (raw.value ? (scValToNative(raw.value) as Record<string, unknown>) : {}) ?? {},
+    (raw.value ? (scValToNative(raw.value as xdr.ScVal) as Record<string, unknown>) : {}) ?? {},
   );
   const txHash = event.txHash;
-  const contractId = event.contractId ?? (raw.contractId as string | undefined) ?? null;
+  const contractId = event.contractId || null;
 
   // Determine if this event was newly inserted (dedupe by tx_hash)
   // For now, we broadcast all events from the indexer after successful indexing.
@@ -115,19 +115,23 @@ export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
       });
       break;
     case 'scout_subscribed': {
-      // Canonical expiry comes from the subscription projection (ledger-based
-      // expiry converted to Unix seconds at apply time), never from the raw
-      // event payload.
-      const projection = getSubscriptionProjection(
-        String(payload.scout ?? ''),
-        contractId,
-      );
+      // Emitted as a tuple, so it needs the full decoder; the expiry is
+      // converted from a ledger sequence exactly as the apply path does.
+      const { payload: sub } = normalizeSorobanEvent(raw);
+      const expiryLedger = Number(sub.expiry_ledger);
+      const closedAtMs = raw.ledgerClosedAt ? new Date(raw.ledgerClosedAt).getTime() : Date.now();
       broadcaster.broadcast({
         type: 'scout_subscribed',
         payload: {
-          scout: payload.scout,
-          tier: payload.tier,
-          expires_at: projection?.subscription_expiry ?? null,
+          scout: sub.scout,
+          tier: sub.tier,
+          expires_at: Number.isFinite(expiryLedger)
+            ? estimateLedgerCloseSeconds(
+                expiryLedger,
+                { ledger: event.ledger, closedAtMs },
+                config.indexer.averageLedgerSeconds,
+              )
+            : (sub.subscription_expiry ?? null),
           tx_hash: txHash,
           timestamp: new Date().toISOString(),
         },
@@ -135,7 +139,7 @@ export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
       break;
     }
     case 'pause': {
-      const paused = Boolean(payload.paused);
+      const paused = Boolean(normalizeSorobanEvent(raw).payload.paused);
       broadcaster.broadcast({
         type: paused ? 'contract_paused' : 'contract_unpaused',
         payload: {
@@ -148,23 +152,21 @@ export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
       break;
     }
     case 'subscription_cancelled':
-    case 'sub_cancelled':
-      // Cancellation is private to the scout whose subscription was cancelled:
-      // deliver to that wallet's SSE channel only.
-      broadcaster.broadcast(
-        {
-          type: 'subscription_cancelled',
-          payload: {
-            scout: payload.scout,
-            tier: payload.tier,
-            cancelled_at: event.ledgerCloseTime ?? new Date().toISOString(),
-            tx_hash: txHash,
-            timestamp: new Date().toISOString(),
-          },
+    case 'sub_cancelled': {
+      // Routed to the scout's own stream by isEventRelevantToWallet().
+      const { payload: cancelled } = normalizeSorobanEvent(raw);
+      broadcaster.broadcast({
+        type: 'subscription_cancelled',
+        payload: {
+          scout: cancelled.scout,
+          tier: cancelled.tier,
+          cancelled_at: raw.ledgerClosedAt ?? new Date().toISOString(),
+          tx_hash: txHash,
+          timestamp: new Date().toISOString(),
         },
-        { wallet: payload.scout as string | undefined },
-      );
+      });
       break;
+    }
     case 'contact_unlocked':
       broadcaster.broadcast({
         type: 'contact_unlocked',
@@ -234,18 +236,11 @@ function pauseEventType(payload: unknown): 'contract_paused' | 'contract_unpause
   return paused ? 'contract_paused' : 'contract_unpaused';
 }
 
-/** Replace any raw expiry with the canonical projection value for webhooks. */
+/** Expose the apply-time `subscription_expiry` under its public name, `expires_at`. */
 function withCanonicalSubscriptionExpiry(payload: unknown): Record<string, unknown> {
-  const base = (payload as Record<string, unknown> | null) ?? {};
-  const scout = base.scout != null ? String(base.scout) : '';
-  const contractId =
-    base.contract_id != null ? String(base.contract_id) : null;
-  const projection = getSubscriptionProjection(scout, contractId);
-  const { subscription_expiry: _rawExpiry, ...rest } = base;
-  return {
-    ...rest,
-    expires_at: projection?.subscription_expiry ?? null,
-  };
+  const { subscription_expiry: expiry, ...rest } =
+    (payload as Record<string, unknown> | null) ?? {};
+  return { ...rest, expires_at: expiry ?? null };
 }
 
 /** Normalize the pause webhook payload to the public contract_paused/unpaused shape. */

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/milestone_submitted.v1.json",
+  "title": "milestone_submitted",
+  "description": "Milestone submitted by a validator.",
+  "type": "object",
+  "required": ["player_id", "milestone_id"],
+  "properties": {
+    "player_id": {
+      "type": "string"
+    },
+    "milestone_id": {
+      "type": "string"
+    },
+    "on_chain_player_id": {
+      "type": "string"
+    },
+    "validator": {
+      "type": "string"
+    },
+    "milestone_type": {
+      "type": "string"
+    },
+    "evidence_uri": {
+      "type": "string"
+    },
+    "evidence_hash": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

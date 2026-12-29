@@ -96,11 +96,11 @@ multi-burn-rate alerts for each SLO, gated by
 recording rules (`scout_off:slo_*`) that the same chart installs; the recording
 rules are required for the alerts to evaluate.
 
-| Burn rate | Long window | Short window | Severity | Meaning                                                       |
-| --------- | ----------- | ------------ | -------- | ------------------------------------------------------------- |
-| 14.4x     | 1h          | 5m           | critical | 2 % of the 30-day error budget consumed in one hour — page.   |
-| 6x        | 6h          | 30m          | warning  | 5 % of the error budget consumed in six hours — ticket.       |
-| 1x        | 3d          | 6h           | info     | Budget is being consumed at the sustainable rate — review.    |
+| Burn rate | Long window | Short window | Severity | Meaning                                                     |
+| --------- | ----------- | ------------ | -------- | ----------------------------------------------------------- |
+| 14.4x     | 1h          | 5m           | critical | 2 % of the 30-day error budget consumed in one hour — page. |
+| 6x        | 6h          | 30m          | warning  | 5 % of the error budget consumed in six hours — ticket.     |
+| 1x        | 3d          | 6h           | info     | Budget is being consumed at the sustainable rate — review.  |
 
 The short window is required so the alert clears quickly once the burn stops.
 Alert names follow `ScoutOffSlo<Objective>BurnRate<Severity>` (for example
@@ -110,10 +110,10 @@ Alert names follow `ScoutOffSlo<Objective>BurnRate<Severity>` (for example
 observed for a full budget window, the following threshold alerts are
 superseded and can be disabled under `metrics.prometheusRule.rules.<name>`:
 
-| Threshold alert          | Superseded by SLO alert(s)                                   |
-| ------------------------ | ------------------------------------------------------------ |
-| `ScoutOffHigh5xxRate`    | Availability burn-rate alerts for the API surfaces.          |
-| `ScoutOffIndexerLagHigh` | Indexer freshness burn-rate alerts (lag SLO).                |
+| Threshold alert          | Superseded by SLO alert(s)                          |
+| ------------------------ | --------------------------------------------------- |
+| `ScoutOffHigh5xxRate`    | Availability burn-rate alerts for the API surfaces. |
+| `ScoutOffIndexerLagHigh` | Indexer freshness burn-rate alerts (lag SLO).       |
 
 `ScoutOffWebhookDLQGrowing`, `ScoutOffTierDivergence`, `ScoutOffStuckPins` and
 `ScoutOffNotReady` are **not** superseded — they detect conditions that are not
@@ -124,7 +124,7 @@ captured by an SLO and must stay enabled.
 `metrics.grafanaDashboard.enabled=true`, a ConfigMap labelled
 `grafana_dashboard: "1"` so the Grafana sidecar imports it automatically. The
 dashboard shows error-budget remaining, burn rate per SLO and the recording
-rule series. Import it manually via *Dashboards → Import* if you do not run the
+rule series. Import it manually via _Dashboards → Import_ if you do not run the
 sidecar.
 
 **Validating rule changes:** `promtool check rules` and `promtool test rules`

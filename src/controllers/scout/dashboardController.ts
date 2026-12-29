@@ -63,11 +63,11 @@ export async function getScoutDashboard(
       savedSearchesRows,
       savedSearchesTotal,
     ] = await Promise.all([
-      getContactUnlocksByScout(wallet, { limit, offset: 0 }),
+      getContactUnlocksByScout(wallet, limit, 0),
       countContactUnlocksByScout(wallet),
-      getBookmarksByScout(wallet, { limit, offset: 0 }),
+      getBookmarksByScout(wallet, undefined, { limit, offset: 0 }),
       countBookmarksByScout(wallet),
-      getSavedSearchesByScout(wallet, { limit, offset: 0 }),
+      getSavedSearchesByScout(wallet, limit, 0),
       countSavedSearchesByScout(wallet),
     ]);
 

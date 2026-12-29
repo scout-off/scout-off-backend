@@ -48,12 +48,16 @@
       "description": "Server-Sent Events streams and event feeds"
     },
     {
-      "name": "schemas",
-      "description": "Versioned JSON Schemas for externally delivered event payloads"
-    },
-    {
       "name": "docs",
       "description": "This documentation surface (self-describing)"
+    },
+    {
+      "name": "threads",
+      "description": "threads"
+    },
+    {
+      "name": "moderation",
+      "description": "moderation"
     }
   ],
   "components": {
@@ -391,57 +395,6 @@
           }
         }
       },
-      "ScoutErasureCounts": {
-        "type": "object",
-        "description": "Per-table row counts affected by a scout erasure (#2027). Contains counts only — never the erased data.",
-        "additionalProperties": {
-          "type": "integer",
-          "minimum": 0
-        }
-      },
-      "ScoutErasureResult": {
-        "type": "object",
-        "required": [
-          "wallet",
-          "status",
-          "counts",
-          "tokensRevoked",
-          "sseSessionsClosed"
-        ],
-        "properties": {
-          "wallet": {
-            "type": "string",
-            "description": "Wallet the erasure was performed for"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "completed",
-              "in_progress",
-              "noop"
-            ],
-            "description": "`noop` when a repeated erasure found nothing left to change"
-          },
-          "counts": {
-            "$ref": "#/components/schemas/ScoutErasureCounts"
-          },
-          "tokensRevoked": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "Number of tokens/sessions revoked for the wallet"
-          },
-          "sseSessionsClosed": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "Number of open SSE streams terminated for the wallet"
-          },
-          "jobId": {
-            "type": "string",
-            "nullable": true,
-            "description": "Identifier of the resumable erasure job when long-running parts are processed asynchronously"
-          }
-        }
-      },
       "Milestone": {
         "type": "object",
         "properties": {
@@ -471,58 +424,6 @@
               "approved"
             ],
             "description": "Approval state added by the milestones endpoint (\"all\" status param)"
-          }
-        }
-      },
-      "EventDeliveryEnvelope": {
-        "type": "object",
-        "description": "Envelope delivered to webhook receivers and SSE subscribers. `payload` must validate against the schema for `eventType` at `schemaVersion` (see GET /api/schemas/events).",
-        "required": [
-          "deliveryId",
-          "eventType",
-          "schemaVersion",
-          "payload"
-        ],
-        "properties": {
-          "deliveryId": {
-            "type": "string",
-            "description": "Unique identifier for this delivery attempt"
-          },
-          "eventType": {
-            "type": "string",
-            "description": "Contract event type; one of the values in CONTRACT_EVENT_TYPES"
-          },
-          "schemaVersion": {
-            "type": "string",
-            "description": "Version of the payload schema the payload conforms to (e.g. \"v1\")"
-          },
-          "payload": {
-            "type": "object",
-            "description": "Event payload; shape is defined by the schema for eventType at schemaVersion"
-          },
-          "correlationId": {
-            "type": "string",
-            "description": "Optional correlation identifier propagated from the originating request"
-          }
-        }
-      },
-      "EventSchemaDescriptor": {
-        "type": "object",
-        "required": [
-          "eventType",
-          "schemaVersion",
-          "url"
-        ],
-        "properties": {
-          "eventType": {
-            "type": "string"
-          },
-          "schemaVersion": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string",
-            "description": "Path where the JSON Schema document can be fetched"
           }
         }
       }
@@ -1060,6 +961,62 @@
                   },
                   "enabled": {
                     "type": "boolean"
+                  },
+                  "rules": {
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "allowWallets": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "minItems": 1
+                            }
+                          },
+                          "required": [
+                            "allowWallets"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "roles": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "minItems": 1
+                            }
+                          },
+                          "required": [
+                            "roles"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "percentage": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100
+                            }
+                          },
+                          "required": [
+                            "percentage"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
                   }
                 },
                 "required": [
@@ -1115,6 +1072,62 @@
                 "properties": {
                   "enabled": {
                     "type": "boolean"
+                  },
+                  "rules": {
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "allowWallets": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "minItems": 1
+                            }
+                          },
+                          "required": [
+                            "allowWallets"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "roles": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "minItems": 1
+                            }
+                          },
+                          "required": [
+                            "roles"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "percentage": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100
+                            }
+                          },
+                          "required": [
+                            "percentage"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
                   }
                 },
                 "required": [
@@ -2335,70 +2348,6 @@
         ]
       }
     },
-    "/admin/wallets/{wallet}/erase": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Admin variant of scout account erasure (right to be forgotten) for a wallet.",
-        "operationId": "adminEraseScoutAccount",
-        "description": "Admin variant of scout account erasure (#2027). Performs the same\nper-table delete/pseudonymize/retain actions documented in\n`docs/data-privacy.md` as `POST /api/scouts/{wallet}/erase`, but does not\nrequire a fresh SEP-10 token from the wallet owner. The action is audited\nwith the acting admin, time and per-table counts (never the erased data).\nIdempotent: a second run succeeds and reports zero changes.",
-        "parameters": [
-          {
-            "name": "wallet",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Stellar public key of the wallet to erase"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "reason": {
-                    "type": "string",
-                    "maxLength": 500,
-                    "description": "Optional audit reason for the erasure"
-                  }
-                },
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "{ success: true, data: { wallet, status, counts, tokensRevoked, sseSessionsClosed, jobId? } }"
-          },
-          "400": {
-            "description": "{ success: false, error: string } - Invalid wallet address"
-          },
-          "401": {
-            "description": "{ success: false, error: string } - Missing token"
-          },
-          "403": {
-            "description": "{ success: false, error: string } - Non-admin role"
-          },
-          "409": {
-            "description": "{ success: false, error: string } - Erasure already in progress"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "x-required-role": [
-          "admin"
-        ]
-      }
-    },
     "/admin/wallets/{wallet}/sessions/revoke-all": {
       "post": {
         "tags": [
@@ -3081,81 +3030,46 @@
         "security": []
       }
     },
-    "/schemas/events": {
+    "/events/schemas": {
       "get": {
         "tags": [
-          "schemas"
+          "events"
         ],
-        "summary": "Lists the published JSON Schemas (2020-12) for every externally delivered event payload and the delivery envelope.",
-        "operationId": "listEventSchemas",
-        "description": "Lists the published JSON Schemas (2020-12) for every externally delivered\nevent payload and the delivery envelope. Each entry reports the event type,\nthe current schema version and the URL of the schema document.",
+        "summary": "Returns an index of every published event JSON Schema (2020-12) document, including the delivery envelope, keyed by schema name and version.",
+        "operationId": "getEventsSchemas",
+        "description": "Returns an index of every published event JSON Schema (2020-12) document,\nincluding the delivery envelope, keyed by schema name and version.",
         "responses": {
           "200": {
-            "description": "{ success: true, data: EventSchemaDescriptor[] }",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "data"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        true
-                      ]
-                    },
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/EventSchemaDescriptor"
-                      }
-                    }
-                  }
-                }
-              }
-            }
+            "description": "{ success: true, schemas: Array<{ name, version, $id, url }> }"
           }
         },
         "security": []
       }
     },
-    "/schemas/events/{eventType}/{version}": {
+    "/events/schemas/{name}": {
       "get": {
         "tags": [
-          "schemas"
+          "events"
         ],
-        "summary": "Returns the JSON Schema document for a specific event type and schema version.",
-        "operationId": "getEventSchema",
-        "description": "Returns the JSON Schema (2020-12) document for a specific event type and\nschema version. Use `envelope` as the event type to fetch the delivery\nenvelope schema.",
+        "summary": "Serves a single published JSON Schema document.",
+        "operationId": "getEventsSchemasName",
+        "description": "Serves a single published JSON Schema document. `:name` may be a bare event\ntype (`milestone_approved`), the envelope (`envelope`), or an explicitly\nversioned name (`milestone_approved.v1`). Unknown names return 404.",
         "parameters": [
           {
-            "name": "eventType",
+            "name": "name",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string"
-            },
-            "description": "Event type (or `envelope`)"
-          },
-          {
-            "name": "version",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Schema version (e.g. `v1`)"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "JSON Schema document (application/schema+json)"
+            "description": "application/schema+json — the JSON Schema document"
           },
           "404": {
-            "description": "{ success: false, error: string } - Unknown event type or schema version"
+            "description": "{ success: false, error: string, code: 'NOT_FOUND' }"
           }
         },
         "security": []
@@ -3196,6 +3110,263 @@
           {
             "bearerAuth": []
           }
+        ]
+      }
+    },
+    "/moderation/blocks": {
+      "get": {
+        "tags": [
+          "moderation"
+        ],
+        "summary": "List the wallets the caller has blocked.",
+        "operationId": "getModerationBlocks",
+        "description": "List the wallets the caller has blocked.",
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: ChatBlock[] }"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "moderation"
+        ],
+        "summary": "POST /moderation/blocks",
+        "operationId": "postModerationBlocks",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "targetWallet": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "targetWallet"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response (undocumented — see source)."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/moderation/blocks/status": {
+      "get": {
+        "tags": [
+          "moderation"
+        ],
+        "summary": "Check whether the caller has blocked or is blocked by a given wallet.",
+        "operationId": "getModerationBlocksStatus",
+        "description": "Check whether the caller has blocked or is blocked by a given wallet.",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Wallet to check"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: BlockStatus }"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/moderation/blocks/{id}": {
+      "delete": {
+        "tags": [
+          "moderation"
+        ],
+        "summary": "Remove a block.",
+        "operationId": "deleteModerationBlocksId",
+        "description": "Remove a block. Only the wallet that created it may do so.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Block removed"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/moderation/reports": {
+      "get": {
+        "tags": [
+          "moderation"
+        ],
+        "summary": "List filed reports, optionally filtered by status.",
+        "operationId": "getModerationReports",
+        "description": "List filed reports, optionally filtered by status.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "pending, reviewed, resolved or dismissed"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: ChatReport[] }"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-role": [
+          "admin"
+        ]
+      },
+      "post": {
+        "tags": [
+          "moderation"
+        ],
+        "summary": "POST /moderation/reports",
+        "operationId": "postModerationReports",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reportedWallet": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "threadId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "reportedWallet",
+                  "threadId",
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response (undocumented — see source)."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/moderation/reports/{id}": {
+      "patch": {
+        "tags": [
+          "moderation"
+        ],
+        "summary": "Update the status of a report.",
+        "operationId": "patchModerationReportsId",
+        "description": "Update the status of a report.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "{ status: 'pending' | 'reviewed' | 'resolved' | 'dismissed' }",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "pending",
+                      "reviewed",
+                      "resolved",
+                      "dismissed"
+                    ]
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Report updated"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-role": [
+          "admin"
         ]
       }
     },
@@ -3801,7 +3972,7 @@
         ],
         "summary": "Returns a field-level diff between version N and N-1.",
         "operationId": "getPlayerHistoryDiff",
-        "description": "Returns a field-level diff between version N and N-1.\nAdmin or profile owner only.\n\nBoth versions' `metadata_uri` values are resolved through the IPFS gateway\nlogic (strict size limit, timeout, and a cache keyed by CID since IPFS\ncontent is immutable) and the parsed metadata JSON documents are compared\nwith the object diff helper. Nested paths are reported with dot notation\n(e.g. `stats.goals`). Fields that the player-facing API normally redacts\nare never included in the diff.\n\nIf either metadata document cannot be fetched, the endpoint degrades\ngracefully: it falls back to a URI-only diff and sets `resolved: false`\nwith a `reason` instead of failing the request.",
+        "description": "Returns a field-level diff between version N and N-1.\nAdmin or profile owner only.",
         "parameters": [
           {
             "name": "playerId",
@@ -3824,123 +3995,7 @@
         ],
         "responses": {
           "200": {
-            "description": "{ success: true, data: { version, previousVersion, resolved, reason?, diff: { [path]: { from, to } } } } - Field-level diff of the resolved metadata documents. `resolved` is false (with `reason`) when metadata could not be fetched and the diff falls back to `metadataUri` only.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "data"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        true
-                      ]
-                    },
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "version",
-                        "previousVersion",
-                        "resolved",
-                        "diff"
-                      ],
-                      "properties": {
-                        "version": {
-                          "type": "integer",
-                          "description": "The requested 1-based version number"
-                        },
-                        "previousVersion": {
-                          "type": "integer",
-                          "description": "The predecessor version number (version - 1)"
-                        },
-                        "resolved": {
-                          "type": "boolean",
-                          "description": "True when both metadata documents were fetched and compared field-by-field; false when the diff fell back to the metadata URI only"
-                        },
-                        "reason": {
-                          "type": "string",
-                          "description": "Present when resolved is false; explains why metadata could not be resolved"
-                        },
-                        "diff": {
-                          "type": "object",
-                          "description": "Map of changed field paths (dot notation for nested fields, e.g. stats.goals) to their previous and new values. When resolved is false, only metadataUri is present.",
-                          "additionalProperties": {
-                            "type": "object",
-                            "required": [
-                              "from",
-                              "to"
-                            ],
-                            "properties": {
-                              "from": {
-                                "nullable": true,
-                                "description": "Value in the previous version (null when the field was added)"
-                              },
-                              "to": {
-                                "nullable": true,
-                                "description": "Value in the requested version (null when the field was removed)"
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                },
-                "examples": {
-                  "resolved": {
-                    "summary": "Field-level diff of resolved metadata",
-                    "value": {
-                      "success": true,
-                      "data": {
-                        "version": 3,
-                        "previousVersion": 2,
-                        "resolved": true,
-                        "diff": {
-                          "name": {
-                            "from": "Ada Obi",
-                            "to": "Ada Obi-Nwosu"
-                          },
-                          "position": {
-                            "from": "Midfielder",
-                            "to": "Attacking Midfielder"
-                          },
-                          "stats.goals": {
-                            "from": 4,
-                            "to": 7
-                          },
-                          "region": {
-                            "from": null,
-                            "to": "Lagos"
-                          }
-                        }
-                      }
-                    }
-                  },
-                  "unresolved": {
-                    "summary": "Gateway failure — URI-only fallback",
-                    "value": {
-                      "success": true,
-                      "data": {
-                        "version": 3,
-                        "previousVersion": 2,
-                        "resolved": false,
-                        "reason": "metadata fetch failed: gateway timeout",
-                        "diff": {
-                          "metadataUri": {
-                            "from": "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
-                            "to": "ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
+            "description": "{ success: true, data: { version, previousVersion, diff: { field: { from, to } } } }"
           },
           "400": {
             "description": "{ success: false, error: string } - Invalid playerId or version"
@@ -4812,9 +4867,9 @@
         "tags": [
           "scouts"
         ],
-        "summary": "Delete a bookmark folder.",
+        "summary": "Delete a bookmark folder and choose what happens to its bookmarks (#2080).",
         "operationId": "deleteBookmarkFolderHandler",
-        "description": "Delete a bookmark folder. The `mode` query parameter controls what happens to the folder's bookmarks: `move-to-root` (default) sets their folder_id to NULL, `delete-bookmarks` deletes them, and `move-to` moves them into `targetFolderId` (which must belong to the same scout and differ from the folder being deleted). Folder deletion and bookmark changes happen in a single transaction.",
+        "description": "Delete a bookmark folder and choose what happens to its bookmarks (#2080).\nThe folder deletion and the bookmark changes are applied in a single\ntransaction, so a failure leaves both the folder and its bookmarks intact.",
         "parameters": [
           {
             "name": "wallet",
@@ -4839,15 +4894,9 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string",
-              "enum": [
-                "move-to-root",
-                "delete-bookmarks",
-                "move-to"
-              ],
-              "default": "move-to-root"
+              "type": "string"
             },
-            "description": "What happens to the folder's bookmarks: move-to-root (default), delete-bookmarks, or move-to (requires targetFolderId)"
+            "description": "'move-to-root' (default) | 'delete-bookmarks' | 'move-to'\n  - move-to-root: bookmarks are kept and moved to the root (folder_id = NULL)\n  - delete-bookmarks: bookmarks in the folder are deleted with the folder\n  - move-to: bookmarks are moved into `targetFolderId` (required for this mode)"
           },
           {
             "name": "targetFolderId",
@@ -4856,7 +4905,7 @@
             "schema": {
               "type": "integer"
             },
-            "description": "Destination folder ID; required when mode=move-to, must be owned by the scout and differ from folderId"
+            "description": "Destination folder ID; required when mode=move-to,\n  must belong to the authenticated scout and differ from `folderId`"
           }
         ],
         "responses": {
@@ -4864,10 +4913,10 @@
             "description": "{ success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } }"
           },
           "400": {
-            "description": "{ success: false, error: string } - Invalid folderId, mode, or targetFolderId (missing, not owned, or equal to folderId)"
+            "description": "{ success: false, error: string } - Invalid folderId, unknown mode, missing/invalid targetFolderId, or targetFolderId equals folderId"
           },
           "404": {
-            "description": "{ success: false, error: string } - Folder not found"
+            "description": "{ success: false, error: string } - Folder not found (or target folder not found / not owned by this scout)"
           }
         },
         "security": [
@@ -4894,7 +4943,7 @@
         ],
         "summary": "List all bookmarked players with full profile summaries.",
         "operationId": "listBookmarks",
-        "description": "List all bookmarked players with full profile summaries.\nSupports ?folderId= query parameter to filter by folder, or ?folderId=none\n(or ?unfiled=true) to list bookmarks not in any folder.",
+        "description": "List all bookmarked players with full profile summaries.\nSupports ?folderId= query parameter to filter by folder.",
         "parameters": [
           {
             "name": "wallet",
@@ -4910,9 +4959,9 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "integer"
             },
-            "description": "Optional — restrict to one folder, or 'none' for unfiled bookmarks"
+            "description": "Optional — restrict to one folder. Pass\n  `folderId=none` (or `unfiled=true`) to list only bookmarks not in any\n  folder (`folder_id IS NULL`). Any other non-numeric value returns 400."
           },
           {
             "name": "unfiled",
@@ -4921,15 +4970,12 @@
             "schema": {
               "type": "boolean"
             },
-            "description": "Optional — when true, list only bookmarks not in any folder"
+            "description": "Optional — `true` is equivalent to `folderId=none`"
           }
         ],
         "responses": {
           "200": {
             "description": "{ success: true, data: Array<PlayerSummary & { bookmarked_at, folder_id, note }> }"
-          },
-          "400": {
-            "description": "{ success: false, error: string } - Invalid folderId filter"
           }
         },
         "security": [
@@ -5029,9 +5075,9 @@
         "tags": [
           "scouts"
         ],
-        "summary": "Move a bookmark between folders and/or edit its note.",
-        "operationId": "updateBookmark",
-        "description": "Move a bookmark between folders (or to root with folderId: null) and/or\nedit its note (null clears the note). created_at is preserved.",
+        "summary": "Move a bookmark between folders (or to root with `folderId: null`) and/or edit or clear its note (`note: null`).",
+        "operationId": "updateBookmarkHandler",
+        "description": "Move a bookmark between folders (or to root with `folderId: null`) and/or\nedit or clear its note (`note: null`). `created_at` is preserved.",
         "parameters": [
           {
             "name": "wallet",
@@ -5054,7 +5100,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "{ folderId?: number | null, note?: string | null }",
+          "description": "{ folderId?: number | null, note?: string | null } - Omitted fields are left unchanged",
           "content": {
             "application/json": {
               "schema": {
@@ -5385,7 +5431,8 @@
         ],
         "summary": "List all private notes for the authenticated scout, ordered newest-first.",
         "operationId": "listScoutNotesHandler",
-        "description": "List all private notes for the authenticated scout, ordered newest-first.",
+        "description": "List all private notes for the authenticated scout, ordered newest-first.\n\nUse GET /api/scouts/:wallet/players/:playerId/notes per player instead.\nResponses include the RFC 9745 Deprecation, Sunset and Link headers.",
+        "deprecated": true,
         "parameters": [
           {
             "name": "wallet",
@@ -5426,7 +5473,8 @@
         ],
         "summary": "Retrieve the authenticated scout's note for a specific player.",
         "operationId": "getScoutNoteHandler",
-        "description": "Retrieve the authenticated scout's note for a specific player.",
+        "description": "Retrieve the authenticated scout's note for a specific player.\n\nUse GET /api/scouts/:wallet/players/:playerId/notes instead.\nResponses include the RFC 9745 Deprecation, Sunset and Link headers.",
+        "deprecated": true,
         "parameters": [
           {
             "name": "wallet",
@@ -5477,7 +5525,8 @@
         ],
         "summary": "Create or update (upsert) a private note on a player profile.",
         "operationId": "putScoutNote",
-        "description": "Create or update (upsert) a private note on a player profile.\nOnly the authoring scout can read or write their notes.",
+        "description": "Create or update (upsert) a private note on a player profile.\nOnly the authoring scout can read or write their notes.\n\nUse POST /api/scouts/:wallet/players/:playerId/notes instead.\nResponses include the RFC 9745 Deprecation, Sunset and Link headers.",
+        "deprecated": true,
         "parameters": [
           {
             "name": "wallet",
@@ -5722,27 +5771,6 @@
             "description": "Player's unique identifier (cuid2)"
           }
         ],
-        "requestBody": {
-          "required": true,
-          "description": "{ content: string } - 1-2 000 characters",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "content": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "required": [
-                  "content"
-                ],
-                "additionalProperties": false
-              }
-            }
-          }
-        },
         "responses": {
           "201": {
             "description": "{ success: true, data: { id, scout_wallet, player_id, content, created_at, updated_at } }"
@@ -5808,27 +5836,6 @@
             "description": "Note row ID"
           }
         ],
-        "requestBody": {
-          "required": true,
-          "description": "{ content: string } - 1-2 000 characters",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "content": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "required": [
-                  "content"
-                ],
-                "additionalProperties": false
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "{ success: true, data: { id, scout_wallet, player_id, content, updated_at } }"
@@ -6077,6 +6084,9 @@
                         "maximum": 3
                       }
                     }
+                  },
+                  "notifyEnabled": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -6175,6 +6185,9 @@
                         "maximum": 3
                       }
                     }
+                  },
+                  "notifyEnabled": {
+                    "type": "boolean"
                   }
                 },
                 "additionalProperties": false
@@ -7236,76 +7249,6 @@
         "x-owner-only": true
       }
     },
-    "/scouts/{wallet}/erase": {
-      "post": {
-        "tags": [
-          "scouts"
-        ],
-        "summary": "Erase (right to be forgotten) all personal data for the authenticated scout wallet.",
-        "operationId": "eraseScoutAccount",
-        "description": "Erase (right to be forgotten) all personal data for the authenticated scout\nwallet (#2027). Requires re-confirmation via a fresh SEP-10 token issued\nwithin the configured window (see `freshTokenMaxAgeSeconds`).\n\nPer-table behaviour is documented in `docs/data-privacy.md`:\n  - delete: scout_bookmarks, bookmark_folders, scout_player_notes,\n    scout_saved_searches, saved_search_notifications, api_keys,\n    webhook_subscriptions, webhook_deliveries, webhook_dead_letters,\n    wallet_token_sessions, idempotency_keys\n  - pseudonymize: profile_views (hashed viewer id), contact_unlocks and\n    subscriptions (amounts and on-chain tx refs retained, wallet replaced\n    with a salted hash)\n  - retain: audit_log entries (PII redacted)\n\nAll tokens for the wallet are revoked and open SSE sessions are terminated.\nOn-chain data cannot be erased. The operation is idempotent: running it a\nsecond time succeeds and reports zero changes.",
-        "parameters": [
-          {
-            "name": "wallet",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Scout's Stellar public key"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "confirm": {
-                    "type": "boolean",
-                    "enum": [
-                      true
-                    ],
-                    "description": "Must be true to acknowledge the irreversible nature of erasure"
-                  }
-                },
-                "required": [
-                  "confirm"
-                ],
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "{ success: true, data: { wallet, status, counts, tokensRevoked, sseSessionsClosed, jobId? } }"
-          },
-          "400": {
-            "description": "{ success: false, error: string } - Invalid wallet address or missing confirmation"
-          },
-          "401": {
-            "description": "{ success: false, error: string } - Missing or invalid token"
-          },
-          "403": {
-            "description": "{ success: false, error: string } - Wallet mismatch or token not fresh enough for re-confirmation"
-          },
-          "409": {
-            "description": "{ success: false, error: string } - Erasure already in progress"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "x-required-role": [
-          "scout"
-        ],
-        "x-owner-only": true
-      }
-    },
     "/scouts/{wallet}/webhooks/{id}/test": {
       "post": {
         "tags": [
@@ -7381,6 +7324,187 @@
         ],
         "x-api-key-scope": "write:webhooks",
         "x-owner-only": true
+      }
+    },
+    "/threads": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Create or retrieve the chat thread between a scout and player.",
+        "operationId": "postThreads",
+        "description": "Create or retrieve the chat thread between a scout and player.\nRequires a contact_unlock to exist for the (scoutWallet, playerId) pair.",
+        "requestBody": {
+          "required": true,
+          "description": "{ scoutWallet: string, playerId: string }",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "scoutWallet": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "playerId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "scoutWallet",
+                  "playerId"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: ChatThread }"
+          },
+          "403": {
+            "description": "{ success: false, error: string } - no contact unlock"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/threads/{id}/messages": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "List messages in a thread (cursor-based, newest-first).",
+        "operationId": "getThreadsIdMessages",
+        "description": "List messages in a thread (cursor-based, newest-first).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "exclusiveMinimum": true
+            },
+            "description": "Return messages older than this Unix-millisecond timestamp"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30
+            },
+            "description": "Page size (default 30, max 100)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ success: true, data: ChatMessage[] }"
+          },
+          "403": {
+            "description": "{ success: false, error: string } - Not a participant"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "POST /threads/{id}/messages",
+        "operationId": "postThreadsIdMessages",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "body": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  }
+                },
+                "required": [
+                  "body"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response (undocumented — see source)."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/threads/{id}/read": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Mark all messages in a thread as read for the caller.",
+        "operationId": "postThreadsIdRead",
+        "description": "Mark all messages in a thread as read for the caller.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Messages marked as read"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/validators/milestone": {

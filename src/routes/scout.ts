@@ -26,7 +26,7 @@ import {
   updatePlayerNote,
   deletePlayerNote,
   upsertNoteSchema,
-  noteContentSchema,
+  getNoteContentSchema,
 } from '../controllers/scoutNotesController';
 import {
   issueApiKey,
@@ -570,7 +570,7 @@ router
     requireRole('scout'),
     requireWalletOwner(),
     requireApiKeyScope('write:notes'),
-    validateBody(noteContentSchema),
+    validateBody(getNoteContentSchema()),
     createPlayerNote,
   )
   .get(
@@ -617,7 +617,7 @@ router
     requireRole('scout'),
     requireWalletOwner(),
     requireApiKeyScope('write:notes'),
-    validateBody(noteContentSchema),
+    validateBody(getNoteContentSchema()),
     updatePlayerNote,
   )
   .delete(

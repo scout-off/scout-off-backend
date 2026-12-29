@@ -58,9 +58,7 @@ describe('retention clock guards', () => {
 
       const result = await runRetention(true);
 
-      const profileViewsResult = result.targets.find(
-        (t) => t.table === 'profile_views'
-      );
+      const profileViewsResult = result.targets.find((t) => t.table === 'profile_views');
       expect(profileViewsResult).toBeDefined();
 
       // The fresh row must not be selected for deletion.
@@ -88,7 +86,7 @@ describe('retention clock guards', () => {
       expect(res.status).toBe(200);
 
       const profileViews = res.body.targets.find(
-        (t: { table: string }) => t.table === 'profile_views'
+        (t: { table: string }) => t.table === 'profile_views',
       );
       expect(profileViews).toBeDefined();
       expect(profileViews.eligibleCount).toBe(1);
@@ -96,9 +94,7 @@ describe('retention clock guards', () => {
   });
 
   describe('other retention targets', () => {
-    const targets = retentionTargets.filter(
-      (t) => t.table !== 'profile_views'
-    );
+    const targets = retentionTargets.filter((t) => t.table !== 'profile_views');
 
     it.each(targets.map((t) => [t.table, t] as const))(
       '%s: fresh row is not selected, expired row is selected',
@@ -129,7 +125,7 @@ describe('retention clock guards', () => {
 
         // The expired row must be selected.
         expect(selectedIds).toContain(expiredTs);
-      }
+      },
     );
   });
 });

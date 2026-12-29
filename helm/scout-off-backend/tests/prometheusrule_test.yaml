@@ -28,16 +28,16 @@ tests:
     input_series:
       # 1000 requests/min for the players API, all successful.
       - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="200"}'
-        values: '1000+0x120'
+        values: "1000+0x120"
       # Auth token exchange: 100/min, all successful.
       - series: 'http_requests_total{job="scout-off-backend",route="/api/auth/token",method="POST",status="200"}'
-        values: '100+0x120'
+        values: "100+0x120"
       # Indexer lag stays well under the SLO threshold (5 ledgers).
       - series: 'indexer_ledger_lag{job="scout-off-indexer"}'
-        values: '1+0x120'
+        values: "1+0x120"
       # Webhook deliveries: 50/min, all successful.
       - series: 'webhook_deliveries_total{job="scout-off-backend",status="success"}'
-        values: '50+0x120'
+        values: "50+0x120"
 
     alert_rule_test:
       - eval_time: 60m
@@ -68,9 +68,9 @@ tests:
   - interval: 1m
     input_series:
       - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="200"}'
-        values: '980+0x120'
+        values: "980+0x120"
       - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="500"}'
-        values: '20+0x120'
+        values: "20+0x120"
 
     alert_rule_test:
       # After both the 5m and 1h windows have burned, the fast-burn alert fires.
@@ -95,9 +95,9 @@ tests:
   - interval: 1m
     input_series:
       - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="200"}'
-        values: '994+0x400'
+        values: "994+0x400"
       - series: 'http_requests_total{job="scout-off-backend",route="/api/players",method="GET",status="500"}'
-        values: '6+0x400'
+        values: "6+0x400"
 
     alert_rule_test:
       - eval_time: 370m
@@ -122,13 +122,13 @@ tests:
     input_series:
       # 1000 req/min total; 950 under 300ms, 50 over 300ms.
       - series: 'http_request_duration_seconds_bucket{job="scout-off-backend",route="/api/players",method="GET",le="0.1"}'
-        values: '800+0x120'
+        values: "800+0x120"
       - series: 'http_request_duration_seconds_bucket{job="scout-off-backend",route="/api/players",method="GET",le="0.3"}'
-        values: '950+0x120'
+        values: "950+0x120"
       - series: 'http_request_duration_seconds_bucket{job="scout-off-backend",route="/api/players",method="GET",le="1"}'
-        values: '1000+0x120'
+        values: "1000+0x120"
       - series: 'http_request_duration_seconds_bucket{job="scout-off-backend",route="/api/players",method="GET",le="+Inf"}'
-        values: '1000+0x120'
+        values: "1000+0x120"
 
     alert_rule_test:
       - eval_time: 70m
@@ -150,9 +150,9 @@ tests:
   - interval: 1m
     input_series:
       - series: 'http_requests_total{job="scout-off-backend",route="/api/auth/token",method="POST",status="200"}'
-        values: '98+0x120'
+        values: "98+0x120"
       - series: 'http_requests_total{job="scout-off-backend",route="/api/auth/token",method="POST",status="503"}'
-        values: '2+0x120'
+        values: "2+0x120"
 
     alert_rule_test:
       - eval_time: 70m
@@ -175,7 +175,7 @@ tests:
   - interval: 1m
     input_series:
       - series: 'indexer_ledger_lag{job="scout-off-indexer"}'
-        values: '20+0x120'
+        values: "20+0x120"
 
     alert_rule_test:
       - eval_time: 70m
@@ -196,9 +196,9 @@ tests:
   - interval: 1m
     input_series:
       - series: 'webhook_deliveries_total{job="scout-off-backend",status="success"}'
-        values: '97+0x120'
+        values: "97+0x120"
       - series: 'webhook_deliveries_total{job="scout-off-backend",status="failure"}'
-        values: '3+0x120'
+        values: "3+0x120"
 
     alert_rule_test:
       - eval_time: 70m

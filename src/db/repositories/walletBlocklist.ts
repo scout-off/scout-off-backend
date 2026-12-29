@@ -7,6 +7,7 @@
  * Driver status: fully on `getDriver()` (async) — works on both SQLite and PostgreSQL.
  */
 import { getDriver, timedQueryAsync } from '../query';
+import { nowSeconds } from '../../utils/time';
 
 // ─── Wallet blocklist helpers (#1019) ────────────────────────────────────────
 
@@ -15,7 +16,7 @@ import { getDriver, timedQueryAsync } from '../query';
  * blocked wallet is a no-op.
  */
 export async function blockWalletDb(wallet: string, reason: string | null): Promise<void> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const sql = `
     INSERT INTO wallet_blocklist (wallet, reason, blocked_at)
     VALUES (?, ?, ?)

@@ -105,6 +105,7 @@ export function publishSseEvent(event: {
   type: string;
   payload: Record<string, unknown>;
   origin: string;
+  schemaVersion?: string;
 }): boolean {
   const client = getRedisClient();
   if (!client) {

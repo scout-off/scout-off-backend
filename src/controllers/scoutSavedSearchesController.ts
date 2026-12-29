@@ -26,9 +26,9 @@ import {
 import { logger } from '../utils/logger';
 import { clampPageSize } from '../utils/pagination';
 import { MAX_SAVED_SEARCHES_PER_SCOUT } from '../utils/scoutResourceLimits';
-import { expensiveScoutRateLimit } from '../middleware/rateLimit';
 import { invalidateRecommendations } from '../services/cache';
 import { DbConstraintError } from '../db/driver';
+import { nowSeconds } from '../utils/time';
 
 const SAVED_SEARCH_NAME_CONFLICT_MESSAGE = 'A saved search with this name already exists';
 
@@ -128,7 +128,7 @@ export async function createSavedSearch(
     return;
   }
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const filtersJson = JSON.stringify(filters);
   const notifyFlag = notifyEnabled === undefined ? 1 : notifyEnabled ? 1 : 0;
 
@@ -354,22 +354,6 @@ export async function runSavedSearch(
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  // Per-wallet rate limit for this expensive endpoint (two player queries).
-  // Applied before any DB work so a throttled wallet cannot drive load.
-  await new Promise<void>((resolve, reject) => {
-    expensiveScoutRateLimit(req, res, (err?: unknown) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve();
-    });
-  }).catch(next);
-
-  if (res.headersSent) {
-    return;
-  }
-
   const id = parseInt(req.params.id as string, 10);
   if (isNaN(id)) {
     res.status(400).json({ success: false, error: 'Invalid saved search id' });

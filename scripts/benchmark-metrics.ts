@@ -6,7 +6,7 @@
 
 import express from 'express';
 import http from 'http';
-import { metricsMiddleware, createMetricsHandler, resetMetrics } from '../src/middleware/metrics';
+import { metricsMiddleware, createMetricsHandler } from '../src/middleware/metrics';
 
 const PORT = 3000;
 
@@ -37,7 +37,7 @@ async function main() {
       for (let i = 0; i < routeCount; i++) {
         try {
           await makeRequest(`GET /api/route${i}`);
-        } catch (err) {
+        } catch {
           // Ignore errors
         }
       }
@@ -47,7 +47,7 @@ async function main() {
       for (let i = 0; i < 10; i++) {
         try {
           await makeRequest('GET /metrics');
-        } catch (err) {
+        } catch {
           // Ignore errors
         }
       }
@@ -115,10 +115,7 @@ function makeRequest(path: string): Promise<void> {
         method: 'GET',
       },
       (res) => {
-        let data = '';
-        res.on('data', (chunk) => {
-          data += chunk;
-        });
+        res.resume();
         res.on('end', () => {
           resolve();
         });

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/token_issued.v1.json",
+  "title": "token_issued",
+  "description": "Player tokens issued.",
+  "type": "object",
+  "required": ["player_id", "total_supply"],
+  "properties": {
+    "player_id": {
+      "type": "string"
+    },
+    "total_supply": {
+      "type": "string",
+      "description": "Decimal string."
+    },
+    "on_chain_player_id": {
+      "type": "string"
+    },
+    "issued_ledger": {
+      "type": ["integer", "string"],
+      "description": "Integer; may be a decimal string when it does not fit a JSON number."
+    }
+  },
+  "additionalProperties": true
+}

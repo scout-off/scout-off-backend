@@ -128,23 +128,23 @@ so erasure and export always agree on which tables hold scout data.
 
 ### Per-table decision
 
-| Table                     | Decision      | Detail                                                                                                                       |
-| ------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `scout_bookmarks`         | Delete        | All rows for the wallet                                                                                                      |
-| `bookmark_folders`        | Delete        | All rows for the wallet                                                                                                      |
-| `scout_player_notes`      | Delete        | Ciphertext rows deleted; per-scout key material rotated (crypto-shred) so any residual copy is unrecoverable                 |
-| `scout_saved_searches`    | Delete        | All rows for the wallet                                                                                                      |
-| `saved_search_notifications` | Delete     | All rows for the wallet                                                                                                      |
-| `api_keys`                | Delete        | All keys for the wallet (immediate revocation)                                                                               |
-| `webhook_subscriptions`   | Delete        | All subscriptions for the wallet                                                                                             |
-| `webhook_deliveries`      | Delete        | All deliveries for the wallet's subscriptions                                                                                |
-| `webhook_dead_letters`    | Delete        | All dead letters for the wallet's subscriptions                                                                              |
-| `wallet_token_sessions`   | Delete        | All sessions for the wallet                                                                                                  |
-| `idempotency_keys`        | Delete        | All keys scoped to the wallet                                                                                                |
-| `profile_views`           | Pseudonymize  | Viewer wallet replaced with a salted hash of the wallet id; player reference and timestamp retained for aggregate counts    |
-| `contact_unlocks`         | Pseudonymize  | Amounts and on-chain tx refs retained; wallet replaced with a salted hash                                                    |
-| `subscriptions`           | Pseudonymize  | Amounts and on-chain tx refs retained; wallet replaced with a salted hash                                                    |
-| `audit_log`               | Retain        | Hash-chained rows are never mutated; PII is redacted via the `audit_log_pii` side table (migration `030_audit_log_pii`)     |
+| Table                        | Decision     | Detail                                                                                                                   |
+| ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `scout_bookmarks`            | Delete       | All rows for the wallet                                                                                                  |
+| `bookmark_folders`           | Delete       | All rows for the wallet                                                                                                  |
+| `scout_player_notes`         | Delete       | Ciphertext rows deleted; per-scout key material rotated (crypto-shred) so any residual copy is unrecoverable             |
+| `scout_saved_searches`       | Delete       | All rows for the wallet                                                                                                  |
+| `saved_search_notifications` | Delete       | All rows for the wallet                                                                                                  |
+| `api_keys`                   | Delete       | All keys for the wallet (immediate revocation)                                                                           |
+| `webhook_subscriptions`      | Delete       | All subscriptions for the wallet                                                                                         |
+| `webhook_deliveries`         | Delete       | All deliveries for the wallet's subscriptions                                                                            |
+| `webhook_dead_letters`       | Delete       | All dead letters for the wallet's subscriptions                                                                          |
+| `wallet_token_sessions`      | Delete       | All sessions for the wallet                                                                                              |
+| `idempotency_keys`           | Delete       | All keys scoped to the wallet                                                                                            |
+| `profile_views`              | Pseudonymize | Viewer wallet replaced with a salted hash of the wallet id; player reference and timestamp retained for aggregate counts |
+| `contact_unlocks`            | Pseudonymize | Amounts and on-chain tx refs retained; wallet replaced with a salted hash                                                |
+| `subscriptions`              | Pseudonymize | Amounts and on-chain tx refs retained; wallet replaced with a salted hash                                                |
+| `audit_log`                  | Retain       | Hash-chained rows are never mutated; PII is redacted via the `audit_log_pii` side table (migration `030_audit_log_pii`)  |
 
 The salt used for pseudonymization is a server-side secret; hashes are not
 reversible and are not comparable across environments.

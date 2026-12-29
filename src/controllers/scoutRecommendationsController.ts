@@ -49,7 +49,6 @@ import { checkWalletOwnership } from '../middleware/requireOwner';
 import { getTierMeta, tierName } from '../utils/tier';
 import { logger } from '../utils/logger';
 import { queryEvents } from '../db';
-import { enforceScoutExpensiveLimit } from '../middleware/scoutExpensiveRateLimit';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -140,10 +139,7 @@ function pickTopWeighted(weights: Map<string, number>): string | null {
   let bestKey: string | null = null;
   let bestWeight = -Infinity;
   for (const [key, weight] of weights.entries()) {
-    if (
-      weight > bestWeight ||
-      (weight === bestWeight && bestKey !== null && key < bestKey)
-    ) {
+    if (weight > bestWeight || (weight === bestWeight && bestKey !== null && key < bestKey)) {
       bestKey = key;
       bestWeight = weight;
     }
@@ -363,7 +359,7 @@ function serializePlayer(row: PlayerRow): RecommendedPlayer {
  * Builds the full sorted recommendation list for a scout.  This function is
  * called once and its result cached for CACHE_TTL_MS milliseconds.
  */
-async function buildRecommendations(
+export async function buildRecommendations(
   wallet: string,
   pageSize: number = PAGE_SIZE,
   cursor?: string,
@@ -458,12 +454,6 @@ export async function getScoutRecommendations(
   // direct callers (unit tests) get the same protection from the shared
   // implementation instead of an inline copy.
   if (!checkWalletOwnership(req, res)) return;
-
-  // ── Per-wallet expensive-endpoint rate limit ─────────────────────────────
-  // Keyed by the authenticated account (wallet:<account>), never by IP, and
-  // applied before any cache lookup or DB work so that cycling pageSize /
-  // cursor values cannot be used to bypass the budget or defeat the cache.
-  if (!enforceScoutExpensiveLimit(req, res, 'recommendations')) return;
 
   // ── Query param validation ───────────────────────────────────────────────
   const parsed = recQuerySchema.safeParse(req.query);
