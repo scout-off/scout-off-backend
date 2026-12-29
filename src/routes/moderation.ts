@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { requireAuth, requireRole } from '../middleware/auth';
+import { walletRateLimit } from '../middleware/rateLimit';
 import { validateBody, validateQuery } from '../middleware/validate';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
 import {
@@ -47,10 +48,18 @@ const listReportsQuerySchema = z.object({
  *
  * @response 200 { success: true, data: ChatBlock[] }
  * @auth Bearer (any authenticated wallet)
+ *
+ * POST /api/moderation/blocks
+ *
+ * Block a wallet.
+ *
+ * @body { targetWallet: string }
+ * @response 201 { success: true, data: ChatBlock }
+ * @auth Bearer (any authenticated wallet)
  */
 router
   .route('/blocks')
-  .get(requireAuth, async (req: Request, res: Response): Promise<void> => {
+  .get(requireAuth, walletRateLimit(), async (req: Request, res: Response): Promise<void> => {
     try {
       const blocks = await listBlocks(req.account!);
       res.json(ok(blocks));
@@ -59,15 +68,9 @@ router
       res.status(e.status ?? 500).json(fail(e.message));
     }
   })
-  /**
-   * Block a wallet.
-   *
-   * @body { targetWallet: string }
-   * @response 201 { success: true, data: ChatBlock }
-   * @auth Bearer (any authenticated wallet)
-   */
   .post(
     requireAuth,
+    walletRateLimit(),
     validateBody(blockUserSchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -95,6 +98,7 @@ router
   .route('/blocks/status')
   .get(
     requireAuth,
+    walletRateLimit(),
     validateQuery(blockStatusQuerySchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -119,7 +123,7 @@ router
  */
 router
   .route('/blocks/:id')
-  .delete(requireAuth, async (req: Request, res: Response): Promise<void> => {
+  .delete(requireAuth, walletRateLimit(), async (req: Request, res: Response): Promise<void> => {
     try {
       await unblockUser(req.params.id as string, req.account!);
       res.status(204).send();
@@ -138,11 +142,20 @@ router
  * @query status {string} - pending, reviewed, resolved or dismissed
  * @response 200 { success: true, data: ChatReport[] }
  * @auth Bearer (admin role required)
+ *
+ * POST /api/moderation/reports
+ *
+ * Report a wallet for its behaviour in a thread.
+ *
+ * @body { reportedWallet: string, threadId: string, reason: string }
+ * @response 201 { success: true, data: ChatReport }
+ * @auth Bearer (any authenticated wallet)
  */
 router
   .route('/reports')
   .get(
     requireRole('admin'),
+    walletRateLimit(),
     validateQuery(listReportsQuerySchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -155,15 +168,9 @@ router
       }
     },
   )
-  /**
-   * Report a wallet for its behaviour in a thread.
-   *
-   * @body { reportedWallet: string, threadId: string, reason: string }
-   * @response 201 { success: true, data: ChatReport }
-   * @auth Bearer (any authenticated wallet)
-   */
   .post(
     requireAuth,
+    walletRateLimit(),
     validateBody(fileReportSchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -191,6 +198,7 @@ router
   .route('/reports/:id')
   .patch(
     requireRole('admin'),
+    walletRateLimit(),
     validateBody(updateReportSchema),
     async (req: Request, res: Response): Promise<void> => {
       try {

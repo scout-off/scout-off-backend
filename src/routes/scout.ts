@@ -15,9 +15,7 @@ import {
   subscribeSchema,
   getScoutDashboard,
 } from '../controllers/scoutController';
-import { z } from 'zod';
 import { validateBody } from '../middleware/validate';
-import { SUBSCRIPTION_TIERS, MIN_DURATION_DAYS, MAX_DURATION_DAYS } from '../utils/contractErrors';
 import { cancelTrialOfferHandler } from '../controllers/trialOfferController';
 import { getScoutRecommendations } from '../controllers/scoutRecommendationsController';
 import {
@@ -88,28 +86,6 @@ import { incLegacyScoutNotesCall } from '../middleware/metrics';
 import { emptyBodySchema } from '../validators/emptyBody';
 import config from '../config';
 
-const router = Router();
-
-/**
- * Request schema for POST/PUT /api/scouts/:wallet/subscribe (#2049).
- *
- * Mirrors the on-chain bounds enforced by `subscribe()` in
- * `contracts/subscription/src/lib.rs` so invalid tiers or durations are
- * rejected with 400 VALIDATION_ERROR before any transaction is signed:
- *   - tier: only the supported tiers (basic = 1, premium = 2)
- *   - duration: 1..=365 days
- */
-const subscribeRequestSchema = z
-  .object({
-    tier: z.union([
-      z.enum(SUBSCRIPTION_TIERS),
-      z.literal(1),
-      z.literal(2),
-    ]),
-    duration: z.number().int().min(MIN_DURATION_DAYS).max(MAX_DURATION_DAYS),
-  })
-  .strict();
-=======
 const router = Router();
 
 /**
@@ -208,7 +184,7 @@ router
     requireApiKeyScope('write:subscriptions'),
     walletRateLimit(),
     idempotency,
-    validateBody(subscribeRequestSchema),
+    validateBody(subscribeSchema),
     subscribe,
   )
   .put(
@@ -216,7 +192,7 @@ router
     requireWalletOwner({ validateAddress: false }),
     requireApiKeyScope('write:subscriptions'),
     walletRateLimit(),
-    validateBody(subscribeRequestSchema),
+    validateBody(subscribeSchema),
     renewSubscription,
   )
   .delete(
@@ -762,13 +738,16 @@ router
 
 /**
  * POST /api/scouts/:wallet/bookmarks
- * Bookmark a player with optional folder and note. Idempotent — no error if already bookmarked.
+ * Bookmark a player with optional folder and note. Idempotent: re-adding an identical
+ * bookmark returns 200 with the stored row.
  *
  * @param wallet {string} - Scout's Stellar public key
  * @body { playerId: string, folderId?: number, note?: string }
- * @response 200 { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } }
- * @response 400 { success: false, error: string } - Missing playerId
- * @response 404 { success: false, error: string } - Player or folder not found
+ * @response 201 { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } - Bookmark created
+ * @response 200 { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } - Already bookmarked
+ * @response 400 { success: false, error: string } - Invalid body
+ * @response 404 { success: false, error: string } - Player or folder not found, or player deactivated
+ * @response 409 { success: false, error: string } - Already bookmarked with a different folderId or note
  * @auth Bearer (scout role required; wallet must match authenticated account)
  *
  * GET /api/scouts/:wallet/bookmarks
@@ -1021,7 +1000,12 @@ router
  * @param id {integer} - Row id of the saved search to run
  * @query page {integer} - Default 1
  * @query pageSize {integer} - Default 20, max 100
+ * @query sortBy {string} - Same values as GET /players
+ * @query sortOrder {string} - asc or desc
+ * @query cursor {string} - Opaque cursor, same semantics as GET /players
  * @response 200 { success: true, data: { players: PlayerRow[], total, page, pageSize } }
+ * @response 400 { success: false, error: string } - Invalid query parameters
+ * @response 422 { success: false, error: string } - Stored filters are corrupt
  * @response 403 { success: false, error: string } - Wallet mismatch or not the scout role
  * @response 404 { success: false, error: string } - Saved search not found
  * @auth Bearer (scout role required; wallet must match authenticated account)

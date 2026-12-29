@@ -1429,8 +1429,12 @@ mod tests {
         let scout = Address::generate(&env);
         fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
 
-        assert!(client.try_subscribe(&scout, &TIER_BASIC, &MIN_DURATION_DAYS).is_ok());
-        assert!(client.try_subscribe(&scout, &TIER_BASIC, &MAX_DURATION_DAYS).is_ok());
+        assert!(client
+            .try_subscribe(&scout, &TIER_BASIC, &MIN_DURATION_DAYS)
+            .is_ok());
+        assert!(client
+            .try_subscribe(&scout, &TIER_BASIC, &MAX_DURATION_DAYS)
+            .is_ok());
     }
 
     #[test]

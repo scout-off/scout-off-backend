@@ -66,7 +66,7 @@ export async function insertBookmark(p: {
   note?: string | null;
   /** Unix timestamp in **seconds** (use `nowSeconds()`). */
   created_at: UnixSeconds;
-}): Promise<boolean> {
+}): Promise<InsertBookmarkResult> {
   const sql = `
     INSERT INTO scout_bookmarks (scout_wallet, player_id, folder_id, note, created_at)
     VALUES (?, ?, ?, ?, ?)
