@@ -56,12 +56,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       # `cache: npm` caches ~/.npm keyed on Node.js version + package-lock.json
       # hash, so `npm ci` below is fast on a cache hit and self-invalidates
       # whenever dependencies change.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: '.nvmrc'
           cache: npm
@@ -115,7 +115,7 @@ jobs:
             .
           mv "$RUNNER_TEMP/release.tar.gz" release.tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: staging-release
           path: release.tar.gz
@@ -138,7 +138,7 @@ jobs:
       id-token: write # cosign keyless signing via GitHub OIDC
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -226,12 +226,12 @@ jobs:
         id: set-url
         run: echo "url=${{ secrets.STAGING_URL }}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: staging-release
 
       - name: Upload release to staging server
-        uses: appleboy/scp-action@v0.1.7
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v0.1.7
         with:
           host: ${{ secrets.STAGING_HOST }}
           username: ${{ secrets.STAGING_SSH_USER }}
@@ -240,7 +240,7 @@ jobs:
           target: ${{ secrets.STAGING_DEPLOY_PATH }}
 
       - name: Extract and restart service
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f49efa37d7 # v1.2.0
         env:
           DEPLOY_PATH: ${{ secrets.STAGING_DEPLOY_PATH }}
         with:
@@ -283,7 +283,7 @@ jobs:
 
       - name: Rollback on failure
         if: failure()
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f49efa37d7 # v1.2.0
         env:
           DEPLOY_PATH: ${{ secrets.STAGING_DEPLOY_PATH }}
         with:

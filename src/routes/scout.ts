@@ -15,6 +15,9 @@ import {
   subscribeSchema,
   getScoutDashboard,
 } from '../controllers/scoutController';
+import { z } from 'zod';
+import { validateBody } from '../middleware/validate';
+import { SUBSCRIPTION_TIERS, MIN_DURATION_DAYS, MAX_DURATION_DAYS } from '../utils/contractErrors';
 import { cancelTrialOfferHandler } from '../controllers/trialOfferController';
 import { getScoutRecommendations } from '../controllers/scoutRecommendationsController';
 import {
@@ -79,13 +82,34 @@ import { requireRole, requireApiKeyScope } from '../middleware/auth';
 import { requireWalletOwner } from '../middleware/requireOwner';
 import { auditRead } from '../middleware/auditRead';
 import { idempotency } from '../middleware/idempotency';
-import { validateBody } from '../middleware/validate';
 import { walletRateLimit } from '../middleware/rateLimit';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
 import { incLegacyScoutNotesCall } from '../middleware/metrics';
 import { emptyBodySchema } from '../validators/emptyBody';
 import config from '../config';
 
+const router = Router();
+
+/**
+ * Request schema for POST/PUT /api/scouts/:wallet/subscribe (#2049).
+ *
+ * Mirrors the on-chain bounds enforced by `subscribe()` in
+ * `contracts/subscription/src/lib.rs` so invalid tiers or durations are
+ * rejected with 400 VALIDATION_ERROR before any transaction is signed:
+ *   - tier: only the supported tiers (basic = 1, premium = 2)
+ *   - duration: 1..=365 days
+ */
+const subscribeRequestSchema = z
+  .object({
+    tier: z.union([
+      z.enum(SUBSCRIPTION_TIERS),
+      z.literal(1),
+      z.literal(2),
+    ]),
+    duration: z.number().int().min(MIN_DURATION_DAYS).max(MAX_DURATION_DAYS),
+  })
+  .strict();
+=======
 const router = Router();
 
 /**
@@ -184,7 +208,7 @@ router
     requireApiKeyScope('write:subscriptions'),
     walletRateLimit(),
     idempotency,
-    validateBody(subscribeSchema),
+    validateBody(subscribeRequestSchema),
     subscribe,
   )
   .put(
@@ -192,7 +216,7 @@ router
     requireWalletOwner({ validateAddress: false }),
     requireApiKeyScope('write:subscriptions'),
     walletRateLimit(),
-    validateBody(subscribeSchema),
+    validateBody(subscribeRequestSchema),
     renewSubscription,
   )
   .delete(
