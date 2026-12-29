@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/subscription_cancelled.v1.json",
+  "title": "subscription_cancelled",
+  "description": "Scout cancelled a subscription.",
+  "type": "object",
+  "required": ["scout"],
+  "properties": {
+    "scout": {
+      "type": "string"
+    },
+    "tier": {
+      "type": "string"
+    },
+    "cancelled_at": {
+      "type": "string"
+    },
+    "tx_hash": {
+      "type": "string"
+    },
+    "timestamp": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

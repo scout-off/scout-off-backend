@@ -20,6 +20,7 @@ export interface WebhookDeliveryRow {
   status_code: number | null;
   error_message: string | null;
   latency_ms: number | null;
+  response_class: 'transient' | 'permanent' | null;
   created_at: number;
 }
 
@@ -32,6 +33,8 @@ export interface InsertWebhookDeliveryParams {
   statusCode?: number | null;
   errorMessage?: string | null;
   latencyMs?: number | null;
+  /** Failure classification; null for successes. */
+  responseClass?: 'transient' | 'permanent' | null;
 }
 
 /**
@@ -41,8 +44,8 @@ export interface InsertWebhookDeliveryParams {
 export function insertWebhookDelivery(p: InsertWebhookDeliveryParams): void {
   const sql = `
     INSERT INTO webhook_deliveries
-      (subscription_id, event_type, delivery_id, attempt_count, status, status_code, error_message, latency_ms, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (subscription_id, event_type, delivery_id, attempt_count, status, status_code, error_message, latency_ms, response_class, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   timedQuery(sql, () =>
     getDb()
@@ -56,6 +59,7 @@ export function insertWebhookDelivery(p: InsertWebhookDeliveryParams): void {
         p.statusCode ?? null,
         p.errorMessage ?? null,
         p.latencyMs ?? null,
+        p.responseClass ?? null,
         Date.now(),
       ),
   );

@@ -12,11 +12,11 @@ handled, and how clients can guarantee read-your-writes consistency using the
 
 ## Configuration
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `DATABASE_READ_URLS` | _(empty)_ | Comma-separated list of PostgreSQL connection URLs for read replicas. When empty, all reads go to the primary (`DATABASE_URL`). |
-| `DATABASE_REPLICA_MAX_LAG_SECONDS` | `5` | Maximum acceptable replication lag (in seconds) for a replica to be considered healthy. Replicas lagging more than this are skipped. |
-| `DATABASE_READ_AFTER_SECONDS` | `10` | How long (in seconds) the `X-Read-After` marker pins a client's reads to the primary after a write. |
+| Variable                           | Default   | Description                                                                                                                          |
+| ---------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_READ_URLS`               | _(empty)_ | Comma-separated list of PostgreSQL connection URLs for read replicas. When empty, all reads go to the primary (`DATABASE_URL`).      |
+| `DATABASE_REPLICA_MAX_LAG_SECONDS` | `5`       | Maximum acceptable replication lag (in seconds) for a replica to be considered healthy. Replicas lagging more than this are skipped. |
+| `DATABASE_READ_AFTER_SECONDS`      | `10`      | How long (in seconds) the `X-Read-After` marker pins a client's reads to the primary after a write.                                  |
 
 Example:
 

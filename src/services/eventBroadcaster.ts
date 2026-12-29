@@ -325,11 +325,14 @@ export class EventBroadcaster extends EventEmitter {
 
       // Local broadcast to subscribers
       metrics.localBroadcasts++;
-      this.emit(EventBroadcaster.CHANNEL, withSchemaVersion({
-        type: msg.type as ContractEventType,
-        payload: msg.payload,
-        schemaVersion: msg.schemaVersion,
-      }));
+      this.emit(
+        EventBroadcaster.CHANNEL,
+        withSchemaVersion({
+          type: msg.type as ContractEventType,
+          payload: msg.payload,
+          schemaVersion: msg.schemaVersion,
+        }),
+      );
     });
 
     logger.info('[eventBroadcaster] Redis pub/sub enabled; subscribed to sse:events channel');

@@ -19,6 +19,7 @@ import { insertTrialOffer, getTrialOffers } from '../../services/indexer';
 import { isValidIpfsOrHttpsUri } from '../../utils/uriValidator';
 import { getSubscriptionExpiry } from '../../utils/subscription';
 import { paymentErrorStatus, gracePeriodSeconds } from './helpers';
+import { nowSeconds } from '../../utils/time';
 
 // ─── Validation schemas ────────────────────────────────────────────────────────
 
@@ -43,7 +44,7 @@ async function scoutHasPlayerAccess(scoutWallet: string, playerId: string): Prom
   const onChain = await isSubscribed(scoutWallet);
   if (onChain.active) return true;
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const graceThreshold = now - gracePeriodSeconds();
 
   // 2. Local subscriptions table (authoritative for renewal/cancellation state)
@@ -126,7 +127,7 @@ export async function createTrialOffer(
 
     // Submit on-chain via Soroban
     const result = await stellarLogTrialOffer(wallet, playerId, detailsUri);
-    const createdAt = Math.floor(Date.now() / 1000);
+    const createdAt = nowSeconds();
     const offerId = `offer-${createdAt}-${playerId}`;
 
     // Persist to trial_offer_events (indexer event log, deduped by tx_hash)

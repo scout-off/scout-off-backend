@@ -1,5 +1,4 @@
 import fc from 'fast-check';
-import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
 
 // ---------------------------------------------------------------------------
 // Module under test
@@ -102,10 +101,7 @@ describe('scorePlayer invariants', () => {
         fc.integer({ min: 0, max: 100 }),
         (player, prefs, delta) => {
           const lower = scorePlayer({ ...player, goals: player.goals }, prefs);
-          const higher = scorePlayer(
-            { ...player, goals: player.goals + delta },
-            prefs,
-          );
+          const higher = scorePlayer({ ...player, goals: player.goals + delta }, prefs);
           expect(higher).toBeGreaterThanOrEqual(lower);
         },
       ),
@@ -121,10 +117,7 @@ describe('scorePlayer invariants', () => {
         fc.integer({ min: 0, max: 100 }),
         (player, prefs, delta) => {
           const lower = scorePlayer({ ...player, assists: player.assists }, prefs);
-          const higher = scorePlayer(
-            { ...player, assists: player.assists + delta },
-            prefs,
-          );
+          const higher = scorePlayer({ ...player, assists: player.assists + delta }, prefs);
           expect(higher).toBeGreaterThanOrEqual(lower);
         },
       ),
@@ -140,10 +133,7 @@ describe('scorePlayer invariants', () => {
         fc.integer({ min: 0, max: 5000 }),
         (player, prefs, delta) => {
           const lower = scorePlayer({ ...player, minutes: player.minutes }, prefs);
-          const higher = scorePlayer(
-            { ...player, minutes: player.minutes + delta },
-            prefs,
-          );
+          const higher = scorePlayer({ ...player, minutes: player.minutes + delta }, prefs);
           expect(higher).toBeGreaterThanOrEqual(lower);
         },
       ),
@@ -193,14 +183,8 @@ describe('derivePreferences invariants', () => {
           const positionWeights = new Map<Position, number>();
 
           for (const e of entries) {
-            regionWeights.set(
-              e.region,
-              (regionWeights.get(e.region) ?? 0) + e.weight,
-            );
-            positionWeights.set(
-              e.position,
-              (positionWeights.get(e.position) ?? 0) + e.weight,
-            );
+            regionWeights.set(e.region, (regionWeights.get(e.region) ?? 0) + e.weight);
+            positionWeights.set(e.position, (positionWeights.get(e.position) ?? 0) + e.weight);
           }
 
           const maxRegionWeight = Math.max(...regionWeights.values());
@@ -260,8 +244,7 @@ describe('rankPlayers total-order invariants', () => {
           const curr = ranked[i];
           // Higher score first; ties broken by id ascending.
           const ordered =
-            prev.score > curr.score ||
-            (prev.score === curr.score && prev.id <= curr.id);
+            prev.score > curr.score || (prev.score === curr.score && prev.id <= curr.id);
           expect(ordered).toBe(true);
         }
       }),

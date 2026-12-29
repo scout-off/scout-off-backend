@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/role_admin_changed.v1.json",
+  "title": "role_admin_changed",
+  "description": "Admin role of a role changed.",
+  "type": "object",
+  "required": ["role", "previous_admin_role", "admin_role", "sender"],
+  "properties": {
+    "role": {
+      "type": "string"
+    },
+    "previous_admin_role": {
+      "type": "string"
+    },
+    "admin_role": {
+      "type": "string"
+    },
+    "sender": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

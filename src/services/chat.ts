@@ -41,7 +41,10 @@ function isParticipant(thread: ChatThreadRow, wallet: string): boolean {
 
 // ─── Rate limiter ─────────────────────────────────────────────────────────────
 
-interface RateLimitEntry { count: number; resetAt: number }
+interface RateLimitEntry {
+  count: number;
+  resetAt: number;
+}
 const msgRateLimitHits = new Map<string, RateLimitEntry>();
 const MSG_WINDOW_MS = 60_000;
 const MSG_MAX = 20;
@@ -68,7 +71,9 @@ export async function createOrGetThread(
   playerId: string,
 ): Promise<{ thread: ChatThreadRow; created: boolean }> {
   if (!(await hasContactUnlock(scoutWallet, playerId))) {
-    const err = new Error('Contact must be unlocked before messaging') as Error & { status: number };
+    const err = new Error('Contact must be unlocked before messaging') as Error & {
+      status: number;
+    };
     err.status = 403;
     throw err;
   }
@@ -102,7 +107,9 @@ export async function sendMessage(
   }
 
   if (!checkMessageRateLimit(senderWallet)) {
-    const err = new Error('Too many messages, please try again later') as Error & { status: number };
+    const err = new Error('Too many messages, please try again later') as Error & {
+      status: number;
+    };
     err.status = 429;
     throw err;
   }
@@ -114,7 +121,9 @@ export async function sendMessage(
   }
 
   if (body.length > MAX_BODY_LENGTH) {
-    const err = new Error(`Message body must not exceed ${MAX_BODY_LENGTH} characters`) as Error & { status: number };
+    const err = new Error(`Message body must not exceed ${MAX_BODY_LENGTH} characters`) as Error & {
+      status: number;
+    };
     err.status = 400;
     throw err;
   }
@@ -164,7 +173,10 @@ export async function markRead(threadId: string, readerWallet: string): Promise<
 
 // ─── Block operations ─────────────────────────────────────────────────────────
 
-export async function blockUser(blockerWallet: string, blockedWallet: string): Promise<ChatBlockRow> {
+export async function blockUser(
+  blockerWallet: string,
+  blockedWallet: string,
+): Promise<ChatBlockRow> {
   if (blockerWallet === blockedWallet) {
     const err = new Error('Cannot block yourself') as Error & { status: number };
     err.status = 400;

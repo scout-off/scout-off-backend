@@ -5,6 +5,7 @@
  */
 
 import { getDriver } from './query';
+import { nowSeconds } from '../utils/time';
 
 export interface ApiKeyRateLimitConfig {
   rate_limit_per_minute: number | null;
@@ -71,7 +72,7 @@ export async function recordApiKeyUsage(
   count: number,
 ): Promise<void> {
   const driver = getDriver();
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   await driver.run(
     `INSERT INTO api_key_usage (key_id, period, request_count, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?)

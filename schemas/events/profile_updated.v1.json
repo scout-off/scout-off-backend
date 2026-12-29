@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/profile_updated.v1.json",
+  "title": "profile_updated",
+  "description": "Player profile metadata updated.",
+  "type": "object",
+  "required": ["player_id"],
+  "properties": {
+    "player_id": {
+      "type": "string"
+    },
+    "on_chain_player_id": {
+      "type": "string"
+    },
+    "metadata_uri": {
+      "type": ["string", "null"]
+    },
+    "wallet": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

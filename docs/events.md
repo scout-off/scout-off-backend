@@ -146,10 +146,10 @@ Filterable `eventType` values (validated against this exact list):
 When a contract emits its on-chain `pause` event (`emit_paused(env, paused)`),
 the indexer decodes the boolean and broadcasts a platform event:
 
-| Event type          | When                                              | Payload                                                                                     |
-| ------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `contract_paused`   | `pause(true)` observed on-chain (or via admin)    | `{ "contract_id": "<contract id>", "paused": true, "ledger": <n>, "source": "chain" \| "admin" }` |
-| `contract_unpaused` | `pause(false)` observed on-chain (or via admin)   | `{ "contract_id": "<contract id>", "paused": false, "ledger": <n>, "source": "chain" \| "admin" }` |
+| Event type          | When                                            | Payload                                                                                            |
+| ------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `contract_paused`   | `pause(true)` observed on-chain (or via admin)  | `{ "contract_id": "<contract id>", "paused": true, "ledger": <n>, "source": "chain" \| "admin" }`  |
+| `contract_unpaused` | `pause(false)` observed on-chain (or via admin) | `{ "contract_id": "<contract id>", "paused": false, "ledger": <n>, "source": "chain" \| "admin" }` |
 
 These events are **broadcast to every authenticated stream** (they are not
 wallet-scoped, since a paused contract affects all clients) and are also
@@ -192,11 +192,11 @@ instead of waiting for the original expiry.
 The `player_token` contract emits three event types, which the indexer decodes
 and stores as canonical events:
 
-| Event type             | Contract event | Payload fields                                                              |
-| ---------------------- | -------------- | --------------------------------------------------------------------------- |
-| `token_issued`         | `tok_iss`      | `player_id`, `total_supply`, `issued_ledger` (optional)                     |
-| `token_bought`         | `tok_buy`      | `player_id`, `buyer`, `amount`, `total_supply` (optional)                   |
-| `token_fee_distributed`| `fee_dist`     | `player_id`, `recipient`, `amount`, `kind` (optional fee bucket)            |
+| Event type              | Contract event | Payload fields                                                   |
+| ----------------------- | -------------- | ---------------------------------------------------------------- |
+| `token_issued`          | `tok_iss`      | `player_id`, `total_supply`, `issued_ledger` (optional)          |
+| `token_bought`          | `tok_buy`      | `player_id`, `buyer`, `amount`, `total_supply` (optional)        |
+| `token_fee_distributed` | `fee_dist`     | `player_id`, `recipient`, `amount`, `kind` (optional fee bucket) |
 
 All three are delivered to the wallet when `payload.player_id`, `payload.buyer`,
 `payload.recipient`, or `payload.wallet` matches the authenticated wallet.
@@ -267,12 +267,12 @@ data: {"type":"tier_price_updated","payload":{"tier":2,"price_per_day":"1500000"
 
 ```
 
-| Field           | Type    | Description                                                              |
-| --------------- | ------- | ------------------------------------------------------------------------ |
-| `tier`          | number  | Tier identifier (u32) whose price/active flag changed                    |
-| `price_per_day` | string  | New price in stroops per day (i128 serialized as a decimal string)       |
-| `active`        | boolean | Whether the tier is currently purchasable                                |
-| `caller`        | string  | Address of the `FEE_MANAGER` that submitted the update                   |
+| Field           | Type    | Description                                                        |
+| --------------- | ------- | ------------------------------------------------------------------ |
+| `tier`          | number  | Tier identifier (u32) whose price/active flag changed              |
+| `price_per_day` | string  | New price in stroops per day (i128 serialized as a decimal string) |
+| `active`        | boolean | Whether the tier is currently purchasable                          |
+| `caller`        | string  | Address of the `FEE_MANAGER` that submitted the update             |
 
 Other frames you may see:
 
@@ -311,7 +311,7 @@ Every event type that can be delivered over the stream has a published
 `payload` object. The schemas are served by the API at:
 
 ```
-GET /api/schemas/events
+GET /api/events/schemas
 ```
 
 The response maps each `eventType` to its schema document, and the same
@@ -319,19 +319,19 @@ documents are referenced from the OpenAPI specification. Each schema file lives
 at `schemas/events/<eventType>.v1.json` in the repository, and generated
 TypeScript types for receivers are published in `clients/typescript`.
 
-| Event type             | Schema                                                                 |
-| ---------------------- | ---------------------------------------------------------------------- |
-| `player_registered`    | `schemas/events/player_registered.v1.json`                             |
-| `milestone_submitted`  | `schemas/events/milestone_submitted.v1.json`                           |
-| `milestone_approved`   | `schemas/events/milestone_approved.v1.json`                            |
-| `scout_subscribed`     | `schemas/events/scout_subscribed.v1.json`                              |
-| `contact_unlocked`     | `schemas/events/contact_unlocked.v1.json`                              |
-| `trial_offer_logged`   | `schemas/events/trial_offer_logged.v1.json`                            |
-| `trial_offer_accepted` | `schemas/events/trial_offer_accepted.v1.json`                          |
-| `trial_offer_rejected` | `schemas/events/trial_offer_rejected.v1.json`                          |
-| `fees_withdrawn`       | `schemas/events/fees_withdrawn.v1.json`                                |
-| `player_deactivated`   | `schemas/events/player_deactivated.v1.json`                            |
-| `player_reactivated`   | `schemas/events/player_reactivated.v1.json`                            |
+| Event type             | Schema                                        |
+| ---------------------- | --------------------------------------------- |
+| `player_registered`    | `schemas/events/player_registered.v1.json`    |
+| `milestone_submitted`  | `schemas/events/milestone_submitted.v1.json`  |
+| `milestone_approved`   | `schemas/events/milestone_approved.v1.json`   |
+| `scout_subscribed`     | `schemas/events/scout_subscribed.v1.json`     |
+| `contact_unlocked`     | `schemas/events/contact_unlocked.v1.json`     |
+| `trial_offer_logged`   | `schemas/events/trial_offer_logged.v1.json`   |
+| `trial_offer_accepted` | `schemas/events/trial_offer_accepted.v1.json` |
+| `trial_offer_rejected` | `schemas/events/trial_offer_rejected.v1.json` |
+| `fees_withdrawn`       | `schemas/events/fees_withdrawn.v1.json`       |
+| `player_deactivated`   | `schemas/events/player_deactivated.v1.json`   |
+| `player_reactivated`   | `schemas/events/player_reactivated.v1.json`   |
 
 ### Versioning policy
 
@@ -358,25 +358,25 @@ is the tenant-isolation boundary and **cannot be disabled or overridden with
 query parameters**. The rules (from `isEventRelevantToWallet` in
 `src/services/eventBroadcaster.ts`) are:
 
-| Event type             | Delivered to the wallet when…                                                       |
-| ---------------------- | ----------------------------------------------------------------------------------- |
-| `milestone_approved`   | `payload.player_id`, `payload.wallet`, or `payload.scout` matches                   |
-| `scout_subscribed`     | `payload.scout` or `payload.wallet` matches                                         |
-| `subscription_cancelled` | `payload.scout` or `payload.wallet` matches (delivered to the scout's wallet only) |
-| `contact_unlocked`     | `payload.scout` or `payload.wallet` matches                                         |
-| `trial_offer_logged`   | `payload.scout` matches (scout) or `payload.player_id` matches (player)             |
-| `trial_offer_accepted` | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
-| `trial_offer_rejected` | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
-| `player_registered`    | `payload.wallet` or `payload.player_id` matches                                     |
-| `milestone_submitted`  | `payload.player_id` matches (player) or `payload.validator` matches (validator)     |
-| `fees_withdrawn`       | `payload.admin` or `payload.wallet` matches (admin)                                 |
-| `player_deactivated`   | `payload.player_id`, `payload.wallet`, or `payload.scout_wallet` matches            |
-| `player_reactivated`   | `payload.player_id` or `payload.wallet` matches                                     |
-| `contract_paused`      | Always delivered (contract-wide state change, not wallet-scoped)                    |
-| `contract_unpaused`    | Always delivered (contract-wide state change, not wallet-scoped)                    |
-| `token_issued`         | `payload.player_id` or `payload.wallet` matches                                     |
-| `token_bought`         | `payload.player_id`, `payload.buyer`, or `payload.wallet` matches                   |
-| `token_fee_distributed`| `payload.player_id`, `payload.recipient`, or `payload.wallet` matches               |
+| Event type               | Delivered to the wallet when…                                                       |
+| ------------------------ | ----------------------------------------------------------------------------------- |
+| `milestone_approved`     | `payload.player_id`, `payload.wallet`, or `payload.scout` matches                   |
+| `scout_subscribed`       | `payload.scout` or `payload.wallet` matches                                         |
+| `subscription_cancelled` | `payload.scout` or `payload.wallet` matches (delivered to the scout's wallet only)  |
+| `contact_unlocked`       | `payload.scout` or `payload.wallet` matches                                         |
+| `trial_offer_logged`     | `payload.scout` matches (scout) or `payload.player_id` matches (player)             |
+| `trial_offer_accepted`   | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
+| `trial_offer_rejected`   | `payload.scout` matches (scout who offered) or `payload.player_id` matches (player) |
+| `player_registered`      | `payload.wallet` or `payload.player_id` matches                                     |
+| `milestone_submitted`    | `payload.player_id` matches (player) or `payload.validator` matches (validator)     |
+| `fees_withdrawn`         | `payload.admin` or `payload.wallet` matches (admin)                                 |
+| `player_deactivated`     | `payload.player_id`, `payload.wallet`, or `payload.scout_wallet` matches            |
+| `player_reactivated`     | `payload.player_id` or `payload.wallet` matches                                     |
+| `contract_paused`        | Always delivered (contract-wide state change, not wallet-scoped)                    |
+| `contract_unpaused`      | Always delivered (contract-wide state change, not wallet-scoped)                    |
+| `token_issued`           | `payload.player_id` or `payload.wallet` matches                                     |
+| `token_bought`           | `payload.player_id`, `payload.buyer`, or `payload.wallet` matches                   |
+| `token_fee_distributed`  | `payload.player_id`, `payload.recipient`, or `payload.wallet` matches               |
 
 In practice most clients only need `milestone_approved`, `scout_subscribed`,
 `subscription_cancelled`, and `contact_unlocked`, but all event types are
@@ -531,13 +531,13 @@ for the full model.
 
 ## Troubleshooting
 
-| Symptom                              | Likely cause / check                                                              |
-| ------------------------------------ | --------------------------------------------------------------------------------- |
-| `401` on connect                     | Missing/expired `Authorization: Bearer` header                                    |
-| `403` on connect                     | Wallet is blocklisted                                                             |
-| `503` on connect                     | `SSE_MAX_CONNECTIONS` reached — raise it or check for leaked connections          |
-| Stream opens but no events arrive    | Filter too narrow, or the events simply aren't relevant to your wallet            |
-| Events missed after a reconnect      | Expected — there is no `Last-Event-ID` replay; re-fetch state from REST           |
-| Keep-alives stop and connection dies | Proxy buffering — ensure `X-Accel-Buffering: no` is honoured (set by the backend) |
-| Payload fails validation against schema | Check the frame's `schemaVersion` and fetch the matching schema from `GET /api/schemas/events` |
-| Token balances look stale            | Token events may still be parked in `indexer_unprocessed_events`; replay them (see [docs/player-tokens.md](player-tokens.md)) |
+| Symptom                                 | Likely cause / check                                                                                                          |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `401` on connect                        | Missing/expired `Authorization: Bearer` header                                                                                |
+| `403` on connect                        | Wallet is blocklisted                                                                                                         |
+| `503` on connect                        | `SSE_MAX_CONNECTIONS` reached — raise it or check for leaked connections                                                      |
+| Stream opens but no events arrive       | Filter too narrow, or the events simply aren't relevant to your wallet                                                        |
+| Events missed after a reconnect         | Expected — there is no `Last-Event-ID` replay; re-fetch state from REST                                                       |
+| Keep-alives stop and connection dies    | Proxy buffering — ensure `X-Accel-Buffering: no` is honoured (set by the backend)                                             |
+| Payload fails validation against schema | Check the frame's `schemaVersion` and fetch the matching schema from `GET /api/events/schemas`                                |
+| Token balances look stale               | Token events may still be parked in `indexer_unprocessed_events`; replay them (see [docs/player-tokens.md](player-tokens.md)) |

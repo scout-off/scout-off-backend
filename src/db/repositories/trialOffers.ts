@@ -7,6 +7,7 @@
  * Driver status: fully on `getDriver()` (async) — works on both SQLite and PostgreSQL.
  */
 import { getDriver, timedQueryAsync } from '../query';
+import { nowSeconds } from '../../utils/time';
 
 // ─── Trial offer helpers ──────────────────────────────────────────────────────
 
@@ -74,7 +75,7 @@ export async function respondToTrialOffer(p: {
  * false when no matching pending offer was found.
  */
 export async function cancelTrialOffer(offerId: string, scoutWallet: string): Promise<boolean> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const sql = `
     UPDATE trial_offers
     SET status = 'cancelled', cancelled_at = ?

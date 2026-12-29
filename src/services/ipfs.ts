@@ -63,8 +63,8 @@ import {
   countStuckPendingPins,
 } from '../db';
 import { observeIpfsLatency, setStuckPendingPinsCount } from '../middleware/metrics';
-import { safeFetch } from '../utils/ssrfSafeFetch';
-import { cacheGet, cacheSet } from '../utils/cache';
+import { safeFetch } from '../utils/safeFetch';
+import { cacheGet, cacheSet } from './cache';
 import { parseCid, verifyCidContent } from '../utils/cidValidator';
 
 const tracer = trace.getTracer('scout-off-backend');
@@ -98,6 +98,7 @@ function assertPinataConfigured(): void {
 }
 
 function allowLocalPinStubs(): boolean {
+  // eslint-disable-next-line no-restricted-properties -- read at call time so tests can switch environments
   const nodeEnv = process.env.NODE_ENV ?? config.nodeEnv;
   return nodeEnv === 'development' || nodeEnv === 'test';
 }
@@ -744,11 +745,10 @@ export async function resolveMetadataUri(uri: string): Promise<MetadataResolveRe
   }
 
   try {
-    const redisCached = await cacheGet(cacheKey);
+    const redisCached = await cacheGet<Record<string, unknown>>(cacheKey);
     if (redisCached) {
-      const parsed = JSON.parse(redisCached) as Record<string, unknown>;
-      metadataMemoryCache.set(cacheKey, parsed);
-      return { ok: true, cid: cid ?? '', data: parsed, fromCache: true };
+      metadataMemoryCache.set(cacheKey, redisCached);
+      return { ok: true, cid: cid ?? '', data: redisCached, fromCache: true };
     }
   } catch {
     // Cache read failures are non-fatal — fall through to the network.
@@ -762,20 +762,10 @@ export async function resolveMetadataUri(uri: string): Promise<MetadataResolveRe
       const res = await safeFetch(url, {
         timeoutMs: METADATA_FETCH_TIMEOUT_MS,
         maxBytes: MAX_METADATA_BYTES,
-        headers: { accept: 'application/json' },
       });
-      if (!res.ok) {
-        lastReason = `http_${res.status}`;
-        continue;
-      }
-      const text = res.body;
-      if (Buffer.byteLength(text, 'utf8') > MAX_METADATA_BYTES) {
-        lastReason = 'response_too_large';
-        continue;
-      }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(text);
+        parsed = JSON.parse(res.buffer.toString('utf8'));
       } catch {
         lastReason = 'invalid_json';
         continue;
@@ -787,7 +777,7 @@ export async function resolveMetadataUri(uri: string): Promise<MetadataResolveRe
       const data = parsed as Record<string, unknown>;
       metadataMemoryCache.set(cacheKey, data);
       try {
-        await cacheSet(cacheKey, JSON.stringify(data), METADATA_CACHE_TTL_SECONDS);
+        await cacheSet(cacheKey, data, METADATA_CACHE_TTL_SECONDS * 1000);
       } catch {
         // Cache write failures are non-fatal.
       }

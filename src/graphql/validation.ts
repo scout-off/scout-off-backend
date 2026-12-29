@@ -227,7 +227,9 @@ export function createQueryCostRule(maxCost: number = config.graphqlMaxQueryCost
               total += fieldCost;
 
               const fieldType = resolveFieldType(schema, parentType, selection);
-              const isList = fieldType ? isListType(isNonNullType(fieldType) ? fieldType.ofType : fieldType) : false;
+              const isList = fieldType
+                ? isListType(isNonNullType(fieldType) ? fieldType.ofType : fieldType)
+                : false;
               const childType = fieldType ? getNamedType(fieldType) : undefined;
               const childParent = childType && isObjectType(childType) ? childType : undefined;
               const childCost = calculateCost(selection.selectionSet, visited, childParent);

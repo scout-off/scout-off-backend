@@ -18,6 +18,7 @@ import { Request, Response, NextFunction } from 'express';
 import { getRedisClient } from '../services/redis';
 import { getApiKeyRateLimits } from '../db/apiKeyHelpers';
 import { logger } from '../utils/logger';
+import { nowSeconds } from '../utils/time';
 
 interface ApiKeyRateLimitConfig {
   rate_limit_per_minute: number | null;
@@ -90,7 +91,7 @@ export async function apiKeyRateLimit(
         }
 
         if (currentCount > config.rate_limit_per_minute) {
-          const resetAt = Math.floor(Date.now() / 1000) + 60;
+          const resetAt = nowSeconds() + 60;
           res.set('RateLimit-Limit', String(config.rate_limit_per_minute));
           res.set('RateLimit-Remaining', '0');
           res.set('RateLimit-Reset', String(resetAt));
@@ -104,7 +105,7 @@ export async function apiKeyRateLimit(
 
         res.set('RateLimit-Limit', String(config.rate_limit_per_minute));
         res.set('RateLimit-Remaining', String(config.rate_limit_per_minute - currentCount));
-        res.set('RateLimit-Reset', String(Math.floor(Date.now() / 1000) + 60));
+        res.set('RateLimit-Reset', String(nowSeconds() + 60));
       } catch (err) {
         logger.warn(`[apiKeyRateLimit] rate limit check failed for key ${req.apiKeyId}:`, err);
         // Fail open

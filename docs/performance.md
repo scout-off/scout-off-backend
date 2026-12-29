@@ -82,17 +82,17 @@ scripts/k6/
 
 ### SLO thresholds
 
-| Scenario                 | VUs    | Duration | p95 target   | p99 target | Error rate             |
-| ------------------------ | ------ | -------- | ------------ | ---------- | ---------------------- |
-| Auth flow (SEP-10)       | 10     | 30 s     | < 500 ms     | —          | < 1 %                  |
-| Player list with filters | 50     | 30 s     | < 200 ms     | —          | < 1 %                  |
-| Single player profile    | 20     | 30 s     | —            | < 100 ms   | < 1 %                  |
-| Subscription status      | 20     | 30 s     | < 150 ms     | —          | < 1 %                  |
-| SSE stream + keepalive   | 5      | 60 s     | —            | —          | < 1 %, ≥1 keepalive/VU |
-| Admin stats              | 5      | 30 s     | < 300 ms     | —          | < 1 %                  |
-| **Scout write paths**    | **20** | **60 s** | **< 300 ms** | —          | **< 1 %, 0 5xx**       |
-| **Scout recommendations**| **10** | **60 s** | **< 400 ms** | **< 800 ms** | **< 1 %**            |
-| **Scout dashboard**      | **10** | **60 s** | **< 500 ms** | **< 1000 ms** | **< 1 %**           |
+| Scenario                  | VUs    | Duration | p95 target   | p99 target    | Error rate             |
+| ------------------------- | ------ | -------- | ------------ | ------------- | ---------------------- |
+| Auth flow (SEP-10)        | 10     | 30 s     | < 500 ms     | —             | < 1 %                  |
+| Player list with filters  | 50     | 30 s     | < 200 ms     | —             | < 1 %                  |
+| Single player profile     | 20     | 30 s     | —            | < 100 ms      | < 1 %                  |
+| Subscription status       | 20     | 30 s     | < 150 ms     | —             | < 1 %                  |
+| SSE stream + keepalive    | 5      | 60 s     | —            | —             | < 1 %, ≥1 keepalive/VU |
+| Admin stats               | 5      | 30 s     | < 300 ms     | —             | < 1 %                  |
+| **Scout write paths**     | **20** | **60 s** | **< 300 ms** | —             | **< 1 %, 0 5xx**       |
+| **Scout recommendations** | **10** | **60 s** | **< 400 ms** | **< 800 ms**  | **< 1 %**              |
+| **Scout dashboard**       | **10** | **60 s** | **< 500 ms** | **< 1000 ms** | **< 1 %**              |
 
 k6 exits with a **non-zero code** when any threshold is breached, making the CI step fail automatically.
 
@@ -191,16 +191,16 @@ k6 run scripts/k6/suite.js
 
 ### Environment variables
 
-| Variable              | Default                              | Description                                                |
-| --------------------- | ------------------------------------ | ---------------------------------------------------------- |
-| `K6_BASE_URL`         | `http://localhost:4000`              | Base URL of the target server                              |
-| `K6_SCENARIO`         | _(all)_                              | Name of a single scenario to run                           |
-| `TEST_ADMIN_JWT`      | —                                    | Pre-generated admin JWT (see note below)                   |
-| `TEST_SCOUT_JWT`      | —                                    | Pre-generated scout JWT                                    |
-| `K6_PLAYER_ID`        | `seed-player-001`                    | Player ID for profile scenario                             |
-| `K6_SCOUT_WALLET`     | _(see config.js)_                    | Scout wallet for subscription scenario                     |
-| `K6_AUTH_XDR`         | —                                    | Pre-signed SEP-10 XDR for auth-flow scenario               |
-| `K6_WEBHOOK_SINK_URL` | `http://localhost:9999/webhook-sink` | Local no-op sink URL for scout-writes webhook sub-scenario |
+| Variable              | Default                              | Description                                                                      |
+| --------------------- | ------------------------------------ | -------------------------------------------------------------------------------- |
+| `K6_BASE_URL`         | `http://localhost:4000`              | Base URL of the target server                                                    |
+| `K6_SCENARIO`         | _(all)_                              | Name of a single scenario to run                                                 |
+| `TEST_ADMIN_JWT`      | —                                    | Pre-generated admin JWT (see note below)                                         |
+| `TEST_SCOUT_JWT`      | —                                    | Pre-generated scout JWT                                                          |
+| `K6_PLAYER_ID`        | `seed-player-001`                    | Player ID for profile scenario                                                   |
+| `K6_SCOUT_WALLET`     | _(see config.js)_                    | Scout wallet for subscription scenario                                           |
+| `K6_AUTH_XDR`         | —                                    | Pre-signed SEP-10 XDR for auth-flow scenario                                     |
+| `K6_WEBHOOK_SINK_URL` | `http://localhost:9999/webhook-sink` | Local no-op sink URL for scout-writes webhook sub-scenario                       |
 | `K6_SCOUT_WALLETS`    | _(see config.js)_                    | Comma-separated seeded scout wallets rotated for cold-cache scout read scenarios |
 
 > **Test JWTs** — Auth tokens for k6 must be pre-generated (not live SEP-10 signed) so the suite can run offline in CI. Generate them with:
@@ -365,15 +365,15 @@ A baseline run has not yet been conducted. To record one:
 5. Open a PR updating this file — include the `loadtest-baseline.txt` output as a PR comment
    for reproducibility.
 
-| Endpoint                     | p50 | p95 | p99 | Throughput | Recorded on          | Commit               |
-| ---------------------------- | --- | --- | --- | ---------- | -------------------- | -------------------- |
-| `GET /api/players`           | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
-| `GET /api/players/:playerId` | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
-| `POST /auth/token`           | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
-| `GET /api/scouts/:wallet/recommendations` (warm) | — | — | — | — | _(not yet recorded)_ | _(not yet recorded)_ |
-| `GET /api/scouts/:wallet/recommendations` (cold) | — | — | — | — | _(not yet recorded)_ | _(not yet recorded)_ |
-| `GET /api/scouts/:wallet/dashboard` (warm)       | — | — | — | — | _(not yet recorded)_ | _(not yet recorded)_ |
-| `GET /api/scouts/:wallet/dashboard` (cold)       | — | — | — | — | _(not yet recorded)_ | _(not yet recorded)_ |
+| Endpoint                                         | p50 | p95 | p99 | Throughput | Recorded on          | Commit               |
+| ------------------------------------------------ | --- | --- | --- | ---------- | -------------------- | -------------------- |
+| `GET /api/players`                               | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
+| `GET /api/players/:playerId`                     | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
+| `POST /auth/token`                               | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
+| `GET /api/scouts/:wallet/recommendations` (warm) | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
+| `GET /api/scouts/:wallet/recommendations` (cold) | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
+| `GET /api/scouts/:wallet/dashboard` (warm)       | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
+| `GET /api/scouts/:wallet/dashboard` (cold)       | —   | —   | —   | —          | _(not yet recorded)_ | _(not yet recorded)_ |
 
 **Command used to produce these results** _(fill in when recording)_:
 

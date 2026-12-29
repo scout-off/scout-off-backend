@@ -16,6 +16,7 @@ import config from '../config';
 import {
   getPlayerById,
   queryPlayers,
+  searchPlayers,
   countPlayers,
   getLatestSubscription,
   type PlayerRow,
@@ -31,6 +32,7 @@ import { canAccessPlayer } from '../utils/playerAccess';
 import { hasApiKeyScope } from '../utils/apiKeyScopes';
 import { clampPageSize } from '../utils/pagination';
 import { type GraphQLContext } from './context';
+import { nowSeconds } from '../utils/time';
 
 // ─── Auth helpers ──────────────────────────────────────────────────────────────
 
@@ -140,9 +142,7 @@ function serializePlayer(row: PlayerRow) {
  * Legacy milestones submitted before #2028 have no hash, so the field is
  * nullable in the schema and resolves to null here.
  */
-function serializeEvidenceHash(
-  value: string | Uint8Array | null | undefined,
-): string | null {
+function serializeEvidenceHash(value: string | Uint8Array | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === 'string') {
     const trimmed = value.trim();
@@ -191,7 +191,7 @@ const Query = {
   },
 
   /**
-   * players(region, position, minTier, page, pageSize): PlayerConnection
+   * players(region, position, minTier, sortBy, sortOrder, first, after, page, pageSize)
    *
    * Mirrors GET /api/players filter endpoint.  Public — no auth required.
    */
@@ -201,14 +201,21 @@ const Query = {
       region?: string | null;
       position?: string | null;
       minTier?: number | null;
+      sortBy?: 'relevance' | 'tier' | 'region' | 'created_at' | null;
+      sortOrder?: 'asc' | 'desc' | null;
+      first?: number | null;
+      after?: string | null;
       page?: number | null;
       pageSize?: number | null;
     },
     _ctx: GraphQLContext,
   ) {
-    const page = Math.max(1, args.page ?? 1);
-    const pageSize = clampPageSize(args.pageSize ?? undefined);
-    const offset = (page - 1) * pageSize;
+    // first/after take precedence over the deprecated page/pageSize.
+    const pageSize = clampPageSize(args.first ?? args.pageSize ?? undefined);
+    const offset = args.after
+      ? decodeCursor(args.after)
+      : (Math.max(1, args.page ?? 1) - 1) * pageSize;
+    const page = Math.floor(offset / pageSize) + 1;
 
     const opts = {
       region: args.region ?? undefined,
@@ -216,13 +223,33 @@ const Query = {
       minTier: args.minTier ?? undefined,
     };
 
-    const rows = await queryPlayers({ ...opts, limit: pageSize, offset });
+    const rows =
+      args.sortBy || args.sortOrder
+        ? (
+            await searchPlayers({
+              ...opts,
+              sortBy: args.sortBy ?? undefined,
+              sortOrder: args.sortOrder ?? undefined,
+              limit: pageSize,
+              offset,
+            })
+          ).data
+        : await queryPlayers({ ...opts, limit: pageSize, offset });
     const total = await countPlayers(opts);
     const pages = Math.ceil(total / pageSize);
 
     return {
       nodes: rows.map(serializePlayer),
-      pageInfo: { total, page, pageSize, pages },
+      pageInfo: {
+        total,
+        page,
+        pageSize,
+        pages,
+        hasNextPage: offset + rows.length < total,
+        hasPreviousPage: offset > 0,
+        startCursor: rows.length > 0 ? encodeCursor(offset) : null,
+        endCursor: rows.length > 0 ? encodeCursor(offset + rows.length) : null,
+      },
     };
   },
 
@@ -267,7 +294,7 @@ const Query = {
     }
 
     const sub = await getLatestSubscription(args.wallet);
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
 
     if (!sub) {
       return {

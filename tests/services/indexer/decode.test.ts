@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import { Address, Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import { normalizeSorobanEvent } from '../../../src/services/indexer/decode';
 
@@ -25,14 +24,20 @@ const cases: Case[] = [
   {
     description: 'platform_fee_updated with i128 amount and address',
     topics: [sym('platform_fee_updated')],
-    data: map([[sym('amount'), i128(1000n)], [sym('recipient'), addr(PK)]]),
+    data: map([
+      [sym('amount'), i128(1000n)],
+      [sym('recipient'), addr(PK)],
+    ]),
     expectedType: 'platform_fee_updated',
     expectedPayload: { amount: '1000', recipient: PK },
   },
   {
     description: 'alias fee_upd maps to platform_fee_updated',
     topics: [sym('fee_upd')],
-    data: map([[sym('amount'), i128(250n)], [sym('recipient'), addr(PK)]]),
+    data: map([
+      [sym('amount'), i128(250n)],
+      [sym('recipient'), addr(PK)],
+    ]),
     expectedType: 'platform_fee_updated',
     expectedPayload: { amount: '250', recipient: PK },
   },

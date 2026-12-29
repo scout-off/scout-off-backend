@@ -360,7 +360,7 @@ This starts three additional services:
 | Service            | Purpose                                                                                                   |
 | ------------------ | --------------------------------------------------------------------------------------------------------- |
 | `postgres-primary` | Primary PostgreSQL node configured with `wal_level=replica`, a replication user and a `pg_hba.conf` entry |
-| `postgres-replica` | Standby initialised with `pg_basebackup` and `primary_conninfo`, streaming WAL from the primary          |
+| `postgres-replica` | Standby initialised with `pg_basebackup` and `primary_conninfo`, streaming WAL from the primary           |
 | `backend-replica`  | Backend wired to both nodes for replica testing                                                           |
 
 `backend-replica` sets:
@@ -428,7 +428,6 @@ docker compose --profile replica down -v
 ```
 
 ## Rollback Procedure
-=======
 
 If issues arise, rollback to SQLite:
 

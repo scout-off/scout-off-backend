@@ -18,11 +18,11 @@ The script checks each unmapped wallet and persists only confirmed contract resu
 
 The `player_token` contract emits three event types that the indexer treats as first-class:
 
-| Contract topic | Indexed event type | Meaning |
-| --- | --- | --- |
-| `tok_iss` | `token_issued` | A player token was issued; carries `player_id`, `total_supply`, and `issued_ledger`. |
-| `tok_buy` | `token_bought` | A wallet bought tokens; carries `player_id`, `buyer`, and `amount`. |
-| `fee_dist` | `token_fee_distributed` | Trading fees were distributed; carries `player_id`, `holder`, and `amount`. |
+| Contract topic | Indexed event type      | Meaning                                                                              |
+| -------------- | ----------------------- | ------------------------------------------------------------------------------------ |
+| `tok_iss`      | `token_issued`          | A player token was issued; carries `player_id`, `total_supply`, and `issued_ledger`. |
+| `tok_buy`      | `token_bought`          | A wallet bought tokens; carries `player_id`, `buyer`, and `amount`.                  |
+| `fee_dist`     | `token_fee_distributed` | Trading fees were distributed; carries `player_id`, `holder`, and `amount`.          |
 
 All three are listed in `CONTRACT_EVENT_TYPES` (`src/types/index.ts`), so `isKnownEventType` accepts them and they are no longer parked in `indexer_unprocessed_events` as `unknown_type`. They are also present in the SSE and webhook event catalogues. The decoder in `src/services/indexer/decode.ts` extracts the tuple fields from the event topics and data positions emitted by `contracts/player_token/src/lib.rs`; fixture tests cover each event shape.
 

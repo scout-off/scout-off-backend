@@ -11,6 +11,7 @@ import {
 import { trace, SpanStatusCode } from '@opentelemetry/api';
 import config, { SEP10_CLIENT_DOMAIN_PATTERN } from '../config';
 import { safeFetch, SafeFetchError, SafeFetchOptions } from '../utils/safeFetch';
+import { nowSeconds } from '../utils/time';
 
 const tracer = trace.getTracer('scout-off-backend');
 
@@ -376,7 +377,7 @@ export function verifyChallenge(xdr: string): { account: string; clientDomain?: 
     if (maxTime === 0) {
       throw new Sep10Error(Sep10ErrorCode.MISSING_TIMEBOUNDS, 'Challenge must have time bounds');
     }
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
 
     // minTime must not be in the future (with a small grace window for clock skew)
     if (minTime > now + TIME_GRACE_WINDOW_SECONDS) {
@@ -510,7 +511,7 @@ export function verifyChallenge(xdr: string): { account: string; clientDomain?: 
     }
 
     // 12. Reject replay of an already-redeemed challenge
-    const nowSeconds = Math.floor(Date.now() / 1000);
+    const nowSeconds = nowSeconds();
     pruneConsumedChallengeNonces(nowSeconds);
     // value is Uint8Array in @stellar/stellar-sdk v16+; wrap in Buffer for base64
     const nonceKey = Buffer.from(manageDataOp.value).toString('base64');

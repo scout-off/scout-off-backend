@@ -25,7 +25,7 @@ import {
   cancelPendingMilestonesForPlayer,
   getContactUnlocksByPlayer,
 } from '../db';
-import { invalidatePlayerCache, bumpRecommendationsVersion } from '../services/cache';
+import { invalidatePlayerCache, invalidateAllRecommendations } from '../services/cache';
 import { broadcaster } from '../services/eventBroadcaster';
 import { logAuditEvent } from '../services/audit';
 import { logger } from '../utils/logger';
@@ -108,7 +108,7 @@ export async function adminDeactivatePlayer(
   await invalidatePlayerCache(playerId);
 
   // ── Bump global recommendations version (all scouts) ─────────────────────
-  await bumpRecommendationsVersion();
+  await invalidateAllRecommendations();
 
   // ── SSE: notify connected scouts who unlocked this player ─────────────────
   // Each unlock row carries the scout_wallet; we broadcast individually so
@@ -216,7 +216,7 @@ export async function adminReactivatePlayer(
   await invalidatePlayerCache(playerId);
 
   // ── Bump global recommendations version (all scouts) ─────────────────────
-  await bumpRecommendationsVersion();
+  await invalidateAllRecommendations();
 
   // ── SSE: notify the player ────────────────────────────────────────────────
   broadcaster.broadcast({

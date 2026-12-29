@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/scout_subscribed.v1.json",
+  "title": "scout_subscribed",
+  "description": "Scout purchased or renewed a subscription.",
+  "type": "object",
+  "required": ["scout", "tier"],
+  "properties": {
+    "scout": {
+      "type": "string"
+    },
+    "tier": {
+      "type": "string"
+    },
+    "duration_ledgers": {
+      "type": ["integer", "string"],
+      "description": "Integer; may be a decimal string when it does not fit a JSON number."
+    },
+    "expiry_ledger": {
+      "type": ["integer", "string"],
+      "description": "Integer; may be a decimal string when it does not fit a JSON number."
+    },
+    "expires_at": {
+      "type": ["integer", "null"],
+      "description": "Unix seconds."
+    },
+    "tx_hash": {
+      "type": "string"
+    },
+    "timestamp": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

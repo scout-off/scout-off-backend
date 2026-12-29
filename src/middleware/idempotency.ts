@@ -101,6 +101,16 @@ export function idempotency(
   };
 }
 
+/** Refuse the request rather than run its handler without idempotency protection. */
+function respondStoreUnavailable(res: Response): void {
+  res.setHeader('Retry-After', '1');
+  res.status(503).json({
+    success: false,
+    error: 'Idempotency store is temporarily unavailable, please retry',
+    code: ErrorCode.IDEMPOTENCY_STORE_UNAVAILABLE,
+  });
+}
+
 async function handleIdempotency(
   req: Request,
   res: Response,

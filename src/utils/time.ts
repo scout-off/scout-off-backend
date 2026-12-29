@@ -46,7 +46,7 @@ export function asUnixMillis(value: number): UnixMillis {
 
 /** Current time in whole seconds since the Unix epoch. */
 export function nowSeconds(): UnixSeconds {
-  return Math.floor(Date.now() / 1000) as UnixSeconds;
+  return millisToSeconds(nowMillis());
 }
 
 /** Current time in milliseconds since the Unix epoch. */

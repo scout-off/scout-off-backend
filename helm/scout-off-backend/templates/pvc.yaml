@@ -1,4 +1,4 @@
-{{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+{{- if include "scout-off-backend.createPvc" . }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

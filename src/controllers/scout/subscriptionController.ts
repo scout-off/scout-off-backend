@@ -15,6 +15,7 @@ import {
   cancelSubscriptionOnChain,
 } from '../../services/stellar';
 import { logger } from '../../utils/logger';
+import { nowSeconds } from '../../utils/time';
 import { checkWalletOwnership } from '../../middleware/requireOwner';
 import { broadcaster } from '../../services/eventBroadcaster';
 import { getSubscriptionProjection } from '../../utils/subscription';
@@ -39,7 +40,7 @@ export async function getSubscription(
 ): Promise<void> {
   const { wallet } = req.params as { wallet: string };
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const graceSeconds = gracePeriodSeconds();
 
   // On-chain verification stub — falls back to local DB / indexed events when stub returns inactive
@@ -79,7 +80,8 @@ export async function getSubscription(
 
   // Fall back to the canonical subscription projection (event-derived state)
   const projection = await getSubscriptionProjection(wallet);
-  if (!projection) {
+  const { expiresAt } = projection;
+  if (expiresAt === null) {
     res.json({
       success: true,
       data: {
@@ -92,7 +94,6 @@ export async function getSubscription(
     });
     return;
   }
-  const expiresAt = projection.expiresAt;
   const active = expiresAt > now;
   const gracePeriodActive = !active && expiresAt > now - graceSeconds;
   const remainingDays = active ? Math.ceil((expiresAt - now) / 86400) : 0;
@@ -137,7 +138,7 @@ export async function subscribe(req: Request, res: Response, next: NextFunction)
       scout_wallet: wallet,
       tier,
       expires_at: result.expiresAt,
-      created_at: Math.floor(Date.now() / 1000),
+      created_at: nowSeconds(),
     });
 
     logger.info(
@@ -224,7 +225,7 @@ export async function renewSubscription(
         scout_wallet: wallet,
         tier,
         expires_at: result.expiresAt,
-        created_at: Math.floor(Date.now() / 1000),
+        created_at: nowSeconds(),
       });
 
       logger.info(
@@ -270,7 +271,7 @@ export async function cancelSubscription(
     // PaymentError maps to 402. Unexpected errors bubble to the 500 handler.
     const onChainResult = await cancelSubscriptionOnChain(wallet);
 
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
     await dbCancelSubscription({ id: existingSub.id, cancelled_at: now });
 
     logger.info(

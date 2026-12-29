@@ -55,8 +55,7 @@ function parseWallets(raw) {
 export const SCOUT_WALLETS = parseWallets(__ENV.K6_SCOUT_WALLETS);
 
 // Soroban RPC endpoint. CI points this at the local stub so no testnet traffic occurs.
-export const SOROBAN_RPC_URL =
-  __ENV.K6_SOROBAN_RPC_URL || 'http://localhost:8000/soroban/rpc';
+export const SOROBAN_RPC_URL = __ENV.K6_SOROBAN_RPC_URL || 'http://localhost:8000/soroban/rpc';
 
 /** Abort the entire test run if the server is unreachable. */
 export function requireServer() {

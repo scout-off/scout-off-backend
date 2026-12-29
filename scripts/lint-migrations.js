@@ -169,9 +169,7 @@ function printHelp() {
 
 function loadConfig(opts) {
   let config = {};
-  const configPath = opts.config
-    ? path.resolve(process.cwd(), opts.config)
-    : DEFAULT_CONFIG_PATH;
+  const configPath = opts.config ? path.resolve(process.cwd(), opts.config) : DEFAULT_CONFIG_PATH;
   if (fs.existsSync(configPath)) {
     try {
       config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -243,8 +241,7 @@ function listChangedMigrations(baseRef) {
 // Opt-out parsing
 // ---------------------------------------------------------------------------
 
-const OPT_OUT_RE =
-  /--\s*migration-lint:\s*allow\s+([a-z_]+)(?:\s+reason\s*=\s*"([^"]*)")?/i;
+const OPT_OUT_RE = /--\s*migration-lint:\s*allow\s+([a-z_]+)(?:\s+reason\s*=\s*"([^"]*)")?/i;
 
 function parseOptOuts(source) {
   const optOuts = new Map();
@@ -367,26 +364,22 @@ function checkStatement(stmt, ctx) {
           report(
             RULES.MISSING_IF_EXISTS,
             change._location || stmt._location,
-            `DROP COLUMN ${col || ''} on ${tbl || ''} without IF EXISTS`
+            `DROP COLUMN ${col || ''} on ${tbl || ''} without IF EXISTS`,
           );
         }
         report(
           RULES.DROP_COLUMN,
           change._location || stmt._location,
-          `DROP COLUMN ${col || ''} on ${tbl || ''}`
+          `DROP COLUMN ${col || ''} on ${tbl || ''}`,
         );
       } else if (actionLower === 'rename column' || actionLower === 'renamecolumn') {
         report(
           RULES.RENAME_COLUMN,
           change._location || stmt._location,
-          `RENAME COLUMN on ${tbl || ''}`
+          `RENAME COLUMN on ${tbl || ''}`,
         );
       } else if (actionLower === 'rename' || actionLower === 'rename table') {
-        report(
-          RULES.RENAME_TABLE,
-          change._location || stmt._location,
-          `RENAME TABLE ${tbl || ''}`
-        );
+        report(RULES.RENAME_TABLE, change._location || stmt._location, `RENAME TABLE ${tbl || ''}`);
       } else if (actionLower === 'add column' || actionLower === 'addcolumn') {
         const col = change.column || change;
         const colName = columnName(col);
@@ -396,13 +389,13 @@ function checkStatement(stmt, ctx) {
           report(
             RULES.NOT_NULL_WITHOUT_DEFAULT,
             change._location || stmt._location,
-            `ADD COLUMN ${colName || ''} NOT NULL without DEFAULT on ${tbl || ''}`
+            `ADD COLUMN ${colName || ''} NOT NULL without DEFAULT on ${tbl || ''}`,
           );
           if (!ctx.hasBackfill) {
             report(
               RULES.NOT_NULL_WITHOUT_BACKFILL,
               change._location || stmt._location,
-              `ADD COLUMN ${colName || ''} NOT NULL on ${tbl || ''} has no preceding backfill migration`
+              `ADD COLUMN ${colName || ''} NOT NULL on ${tbl || ''} has no preceding backfill migration`,
             );
           }
         }
@@ -416,7 +409,7 @@ function checkStatement(stmt, ctx) {
         report(
           RULES.TYPE_CHANGE,
           change._location || stmt._location,
-          `ALTER COLUMN ${col || ''} TYPE on ${tbl || ''}`
+          `ALTER COLUMN ${col || ''} TYPE on ${tbl || ''}`,
         );
       } else if (actionLower === 'set not null' || actionLower === 'setnotnull') {
         const col = columnName(change.column);
@@ -424,7 +417,7 @@ function checkStatement(stmt, ctx) {
           report(
             RULES.NOT_NULL_WITHOUT_BACKFILL,
             change._location || stmt._location,
-            `SET NOT NULL on ${tbl || ''}.${col || ''} has no preceding backfill migration`
+            `SET NOT NULL on ${tbl || ''}.${col || ''} has no preceding backfill migration`,
           );
         }
       }
@@ -440,14 +433,14 @@ function checkStatement(stmt, ctx) {
       report(
         RULES.MISSING_IF_NOT_EXISTS,
         stmt._location,
-        `CREATE INDEX on ${tbl || ''} without IF NOT EXISTS`
+        `CREATE INDEX on ${tbl || ''} without IF NOT EXISTS`,
       );
     }
     if (largeTables.has(tblLower) && !isConcurrent(stmt)) {
       report(
         RULES.CREATE_INDEX_NOT_CONCURRENT,
         stmt._location,
-        `CREATE INDEX on large table ${tbl || ''} without CONCURRENTLY`
+        `CREATE INDEX on large table ${tbl || ''} without CONCURRENTLY`,
       );
     }
     return;
@@ -460,7 +453,7 @@ function checkStatement(stmt, ctx) {
       report(
         RULES.MISSING_IF_NOT_EXISTS,
         stmt._location,
-        `CREATE TABLE ${name || ''} without IF NOT EXISTS`
+        `CREATE TABLE ${name || ''} without IF NOT EXISTS`,
       );
     }
     return;
@@ -516,8 +509,7 @@ function lintFile(file, config) {
       file: rel,
       line: null,
       rule: 'parser_unavailable',
-      message:
-        'No SQL parser available. Install pgsql-ast-parser or libpg-query (npm install).',
+      message: 'No SQL parser available. Install pgsql-ast-parser or libpg-query (npm install).',
       description: '',
     });
     return violations;
@@ -580,7 +572,7 @@ function main() {
     const baseRef = resolveBaseRef(opts.base);
     if (!baseRef) {
       process.stderr.write(
-        'Could not resolve a base ref for --changed. Pass --base <ref> or use --all.\n'
+        'Could not resolve a base ref for --changed. Pass --base <ref> or use --all.\n',
       );
       process.exit(2);
     }
@@ -596,7 +588,7 @@ function main() {
     process.stdout.write(
       `Linting ${files.length} migration file(s)${
         opts.all ? ' (full repo)' : opts.files.length ? '' : ' (changed)'
-      }...\n`
+      }...\n`,
     );
   }
 
@@ -621,7 +613,7 @@ function main() {
   process.stdout.write(
     `\nMigration lint failed: ${allViolations.length} violation(s) found.\n` +
       'To opt out of a rule, add a reviewed comment:\n' +
-      '  -- migration-lint: allow <rule> reason="..."\n'
+      '  -- migration-lint: allow <rule> reason="..."\n',
   );
   process.exit(1);
 }

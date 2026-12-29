@@ -24,6 +24,6 @@ describe('csvEscapeField', () => {
   ];
 
   it.each(cases)('handles %s', (_label, input, expected) => {
-    expect(csvEscapeField(input)).toBe(expected);
+    expect(csvEscapeField(input as string)).toBe(expected);
   });
 });

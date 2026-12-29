@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { revokeToken, isTokenRevoked } from '../services/tokenBlocklist';
 import { ErrorCode } from '../utils/errorCodes';
 import { listContractRoleMembers } from '../db';
+import { nowSeconds } from '../utils/time';
 
 export const revokeTokenSchema = z
   .object({
@@ -29,7 +30,7 @@ export async function revokeTokenController(
     return;
   }
 
-  const defaultExpiresAt = Math.floor(Date.now() / 1000) + 86400;
+  const defaultExpiresAt = nowSeconds() + 86400;
   let jti = parsed.data.jti;
   let expiresAt = defaultExpiresAt;
 
@@ -89,7 +90,7 @@ export async function introspectToken(
   const revoked = payload.jti ? await isTokenRevoked(payload.jti) : false;
 
   // A token is valid when it has not expired AND has not been revoked.
-  const nowSec = Math.floor(Date.now() / 1000);
+  const nowSec = nowSeconds();
   const expired = payload.exp !== undefined ? payload.exp <= nowSec : false;
   const valid = !expired && !revoked;
 

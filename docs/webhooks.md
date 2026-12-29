@@ -107,13 +107,13 @@ attempt treated as a failure, rather than hanging indefinitely (#691).
 
 Responses are classified before deciding whether to retry:
 
-| Outcome                                                             | Class     | Behaviour                                                                 |
-| ------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------- |
-| Network error, timeout (`WEBHOOK_TIMEOUT_MS`)                       | transient | Retried with backoff                                                      |
-| `408` Request Timeout, `425` Too Early, `429` Too Many Requests     | transient | Retried with backoff (`Retry-After` honored)                              |
-| Any `5xx`                                                           | transient | Retried with backoff                                                      |
-| Any other `4xx` (`400`, `401`, `403`, `404`, `422`, …)              | permanent | **Not retried** — one attempt only                                        |
-| `410` Gone                                                          | permanent | **Not retried** — one attempt only, and the subscription is auto-suspended |
+| Outcome                                                         | Class     | Behaviour                                                                  |
+| --------------------------------------------------------------- | --------- | -------------------------------------------------------------------------- |
+| Network error, timeout (`WEBHOOK_TIMEOUT_MS`)                   | transient | Retried with backoff                                                       |
+| `408` Request Timeout, `425` Too Early, `429` Too Many Requests | transient | Retried with backoff (`Retry-After` honored)                               |
+| Any `5xx`                                                       | transient | Retried with backoff                                                       |
+| Any other `4xx` (`400`, `401`, `403`, `404`, `422`, …)          | permanent | **Not retried** — one attempt only                                         |
+| `410` Gone                                                      | permanent | **Not retried** — one attempt only, and the subscription is auto-suspended |
 
 Permanent failures are recorded in `webhook_deliveries` with the response
 status code and response class, and dead-lettered with a `permanent` flag so
@@ -154,7 +154,6 @@ Every clamped `Retry-After` value increments the
 `scout_off_webhook_retry_after_clamped_total` counter (exposed on
 `GET /metrics`), so operators can spot receivers that repeatedly ask for
 excessive delays.
-=======
 
 ## Events
 
@@ -184,14 +183,14 @@ Every event type that can reach webhooks or the SSE stream has a JSON Schema
 (2020-12) checked into the repository:
 
 - `schemas/events/<eventType>.v1.json` — the payload schema for each event type
-- `schemas/events/delivery-envelope.v1.json` — the delivery envelope schema
+- `schemas/events/envelope.v1.json` — the delivery envelope schema
 
 The schemas are also served by the API:
 
-- `GET /api/schemas/events` — returns an index of all published event schemas
+- `GET /api/events/schemas` — returns an index of all published event schemas
   (event type, version, and the schema document)
-- `GET /api/schemas/events/:eventType` — returns the schema for a single event
-  type (the latest version by default; pass `?version=1` to pin a version)
+- `GET /api/events/schemas/:name` — returns the schema for a single event
+  type (the latest version by default; append `.v1` to the name to pin a version)
 
 They are referenced from the OpenAPI document (`components.schemas` and the
 OpenAPI 3.1 `webhooks` section), so generated clients and validators can pick

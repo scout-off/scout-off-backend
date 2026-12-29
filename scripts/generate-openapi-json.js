@@ -76,6 +76,8 @@ const ROUTE_FILES = [
   { file: 'src/routes/admin.ts', mount: '/admin', tag: 'admin' },
   { file: 'src/routes/events.ts', mount: '/events', tag: 'events' },
   { file: 'src/routes/docs.ts', mount: '/docs', tag: 'docs' },
+  { file: 'src/routes/chat.ts', mount: '/threads', tag: 'threads' },
+  { file: 'src/routes/moderation.ts', mount: '/moderation', tag: 'moderation' },
   // v2 mounts player/scout/validator/admin/events routers unchanged (see
   // src/routes/v2/index.ts) — those are already covered by the entries
   // above via the shared `servers` list. Only genuinely v2-only routers

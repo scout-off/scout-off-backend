@@ -21,6 +21,7 @@ import { logger } from '../utils/logger';
 import { getDriver } from '../db';
 import { getRedisClient } from './redis';
 import { encodeTracedMessage } from '../utils/traceContext';
+import { nowSeconds } from '../utils/time';
 
 // ─── In-process revocation events ────────────────────────────────────────────
 //
@@ -66,7 +67,7 @@ let pruneInterval: ReturnType<typeof setInterval> | null = null;
 
 /** Delete all DB rows that have already expired. */
 async function pruneExpiredTokens(): Promise<void> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   try {
     const driver = getDriver();
     await driver.run('DELETE FROM revoked_tokens WHERE expires_at <= ?', [now]);
@@ -86,7 +87,7 @@ async function pruneExpiredTokens(): Promise<void> {
  */
 async function writeToRedis(jti: string, expiresAt: number): Promise<boolean> {
   if (!redisClient) return false;
-  const ttl = expiresAt - Math.floor(Date.now() / 1000);
+  const ttl = expiresAt - nowSeconds();
   if (ttl <= 0) return false; // already expired — no point storing
   try {
     await redisClient.setex(redisKey(jti), ttl, '1');
@@ -115,7 +116,7 @@ async function checkRedis(jti: string): Promise<boolean | null> {
 // ─── DB helpers ───────────────────────────────────────────────────────────────
 
 async function writeToDb(jti: string, expiresAt: number): Promise<void> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   try {
     const driver = getDriver();
     await driver.run(
@@ -129,7 +130,7 @@ async function writeToDb(jti: string, expiresAt: number): Promise<void> {
 }
 
 async function checkDb(jti: string): Promise<boolean> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   try {
     const driver = getDriver();
     // Only match rows that haven't expired yet (belt-and-suspenders beyond pruning)
@@ -157,7 +158,7 @@ async function checkDb(jti: string): Promise<boolean> {
 async function syncDbToRedis(): Promise<void> {
   if (!redisClient) return;
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   let rows: Array<{ jti: string; expires_at: number }> = [];
 
   try {
@@ -310,7 +311,7 @@ export async function revokeTokens(
   entries: Array<{ jti: string; expiresAt: number }>,
 ): Promise<void> {
   if (entries.length === 0) return;
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
 
   // DB first — the durable store — all rows in one transaction.
   const driver = getDriver();
@@ -381,7 +382,7 @@ export function onTokenRevoked(cb: (jti: string) => void): () => void {
  * Returns an empty list when the store is unavailable.
  */
 export async function getActiveRevokedJtis(): Promise<string[]> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   try {
     const driver = getDriver();
     const rows = await driver.all<{ jti: string }>(

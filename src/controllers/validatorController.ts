@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
-import { pinJson, pinFile, isPinataConfigured } from '../services/ipfs';
+import { gatewayUrl, pinJson, pinFile, isPinataConfigured } from '../services/ipfs';
 import {
   getPendingMilestones as getPendingMilestonesFromDb,
   getDriver,
@@ -15,7 +15,8 @@ import { recordAudit } from '../utils/audit';
 import { isValidMetadataUri, URI_VALIDATION_ERROR } from '../utils/uriValidator';
 import { isValidPlayerId } from '../utils/playerIdValidator';
 import { checkWalletOwnership } from '../middleware/requireOwner';
-import { toIso } from '../utils/time';
+import { asUnixMillis, millisToIso } from '../utils/time';
+import { getEventsCountByValidator } from '../db/repositories/events';
 
 // Re-exported so callers/tests can import the metadata_uri validator directly
 // from validatorController without reaching into utils/uriValidator.
@@ -310,11 +311,8 @@ export async function fetchAndVerifyIpfsEvidence(
   evidenceUri: string,
   budgetKey = 'unknown',
 ): Promise<{ evidenceHash: string; content: Buffer }> {
-  const cid = evidenceUri.startsWith('ipfs://')
-    ? evidenceUri.slice('ipfs://'.length)
-    : evidenceUri;
-  const gatewayBase = config.ipfsGatewayUrl || 'https://ipfs.io/ipfs/';
-  const url = `${gatewayBase.replace(/\/+$/, '')}/${cid}`;
+  const cid = evidenceUri.startsWith('ipfs://') ? evidenceUri.slice('ipfs://'.length) : evidenceUri;
+  const url = gatewayUrl(cid);
 
   if (!hasEvidenceBudget(budgetKey)) {
     recordEvidenceRejection('budget_exceeded');
@@ -814,8 +812,7 @@ export async function getValidatorDashboardStats(
     //    be in milliseconds too.
     const cutoff = Date.now() - THIRTY_DAYS_MS;
 
-    const approvedLast30d = getEventsCount('milestone_approved', {
-      validator: wallet,
+    const approvedLast30d = getEventsCountByValidator('milestone_approved', wallet, {
       createdAfter: cutoff,
     });
 
@@ -834,12 +831,11 @@ export async function getValidatorDashboardStats(
     const recentRows = await driver.all<{
       type: string;
       player_id: string | null;
-      milestone_id: string | null;
-      evidence_hash: string | null;
+      payload: string;
       created_at: number | null;
     }>(
       // sql-injection-ok: generated `?` placeholders only; values are bound.
-      `SELECT type, player_id, milestone_id, evidence_hash, created_at
+      `SELECT type, player_id, payload, created_at
          FROM events
         WHERE validator = ?
           AND type IN (${typePlaceholders})
@@ -848,13 +844,18 @@ export async function getValidatorDashboardStats(
       [wallet, ...milestoneEventTypes, RECENT_ACTIVITY_LIMIT],
     );
 
-    const recentActivity = recentRows.map((row) => ({
-      type: row.type,
-      playerId: row.player_id ?? null,
-      milestoneId: row.milestone_id ?? null,
-      evidenceHash: row.evidence_hash ?? null,
-      createdAt: row.created_at != null ? toIso(row.created_at) : null,
-    }));
+    const recentActivity = recentRows.map((row) => {
+      const payload = JSON.parse(row.payload) as Record<string, unknown>;
+      return {
+        type: row.type,
+        playerId: row.player_id ?? null,
+        milestoneId: payload.milestone_id ?? null,
+        evidenceHash: payload.evidence_hash ?? null,
+        // Postgres returns BIGINT columns as strings.
+        createdAt:
+          row.created_at != null ? millisToIso(asUnixMillis(Number(row.created_at))) : null,
+      };
+    });
 
     res.json({
       success: true,

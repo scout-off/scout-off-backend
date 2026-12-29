@@ -3,6 +3,7 @@ import { mkdir, open, unlink, realpath } from 'fs/promises';
 import path from 'path';
 import { gzipSync } from 'zlib';
 import config from '../config';
+import { asUnixMillis } from '../utils/time';
 import { AuditLogRow, getDriver, purgeExpiredIdempotencyKeys } from '../db';
 import { DbTxHandle } from '../db/driver';
 import {
@@ -272,7 +273,11 @@ async function pruneBatch(policy: RetentionPolicy, before: string | number): Pro
     if (policy.table === 'audit_log') await tx.lockForWrite('audit_log');
     if (policy.table === 'events' && archiveEventsMode) await tx.lockForWrite('events');
     if (policy.table === 'idempotency_keys')
-      return purgeExpiredIdempotencyKeys(Number(before), config.retention.batchSize, tx);
+      return purgeExpiredIdempotencyKeys(
+        asUnixMillis(Number(before)),
+        config.retention.batchSize,
+        tx,
+      );
     const rows =
       policy.table === 'events' && archiveEventsMode
         ? await selectAuthoritativeEventBatch(tx, policy, before)

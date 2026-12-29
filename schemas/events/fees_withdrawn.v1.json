@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/fees_withdrawn.v1.json",
+  "title": "fees_withdrawn",
+  "description": "Platform fees withdrawn.",
+  "type": "object",
+  "required": ["amount"],
+  "properties": {
+    "amount": {
+      "type": "string",
+      "description": "Decimal string."
+    },
+    "admin": {
+      "type": "string"
+    },
+    "recipient": {
+      "type": "string"
+    },
+    "token": {
+      "type": "string"
+    },
+    "tx_hash": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

@@ -29,6 +29,10 @@ tags:
     description: Server-Sent Events streams and event feeds
   - name: docs
     description: This documentation surface (self-describing)
+  - name: threads
+    description: threads
+  - name: moderation
+    description: moderation
 components:
   securitySchemes:
     bearerAuth:
@@ -291,89 +295,6 @@ components:
             - pending
             - approved
           description: Approval state added by the milestones endpoint ("all" status param)
-    WebhookDeliveryEnvelope:
-      type: object
-      description: >-
-        Envelope delivered to webhook receivers for every contract event. The
-        `payload` member is validated against the published JSON Schema for
-        `eventType` (see GET /api/schemas/events and schemas/events/<eventType>.v1.json).
-      required:
-        - deliveryId
-        - eventType
-        - schemaVersion
-        - payload
-      properties:
-        deliveryId:
-          type: string
-          description: Unique identifier for this delivery attempt
-        eventType:
-          type: string
-          description: Contract event type; selects the payload schema
-        schemaVersion:
-          type: string
-          description: >-
-            Version of the payload schema the `payload` conforms to (e.g. "1").
-            Breaking changes to a payload schema bump this version.
-        correlationId:
-          type: string
-          description: Optional correlation identifier propagated from the originating request
-        payload:
-          type: object
-          description: >-
-            Event-specific payload. Its shape is defined by the JSON Schema for
-            `eventType` served at GET /api/schemas/events.
-          additionalProperties: true
-    EventPayload:
-      type: object
-      description: >-
-        Base shape shared by all event payloads. Concrete payload schemas are
-        published as JSON Schema 2020-12 documents under schemas/events/ and
-        served at GET /api/schemas/events.
-      additionalProperties: true
-    ScoutErasureResult:
-      type: object
-      required:
-        - wallet
-        - erasedAt
-        - alreadyErased
-        - counts
-        - tokensRevoked
-        - sseSessionsClosed
-      properties:
-        wallet:
-          type: string
-          description: The erased scout wallet (echoed for the caller's confirmation)
-        erasedAt:
-          type: string
-          format: date-time
-          description: ISO 8601 timestamp of the erasure (or of the first erasure on replay)
-        alreadyErased:
-          type: boolean
-          description: >-
-            True when the wallet had already been erased and this call was a no-op
-            (all per-table counts are zero)
-        counts:
-          type: object
-          description: >-
-            Per-table number of rows deleted, pseudonymized or redacted. Keys are the
-            inventory table names (e.g. scout_bookmarks, scout_player_notes, api_keys,
-            webhook_subscriptions, profile_views, contact_unlocks, subscriptions,
-            wallet_token_sessions, idempotency_keys, audit_log). Zero on replay.
-          additionalProperties:
-            type: integer
-            minimum: 0
-        tokensRevoked:
-          type: integer
-          minimum: 0
-          description: Number of tokens added to the token blocklist
-        sseSessionsClosed:
-          type: integer
-          minimum: 0
-          description: Number of open SSE sessions terminated
-        jobId:
-          type: string
-          nullable: true
-          description: Present when long-running erasure work was queued as a resumable job
   headers:
     IdempotentReplayed:
       description: >-
@@ -507,64 +428,6 @@ paths:
         - bearerAuth: []
       x-required-role:
         - admin
-  /admin/scouts/{wallet}/erase:
-    post:
-      tags:
-        - admin
-      summary: Admin-initiated erasure of all personal data for a scout wallet.
-      operationId: adminEraseScout
-      description: |-
-        Admin variant of `POST /api/scouts/{wallet}/erase` (#2027). Performs the
-        same per-table delete / pseudonymize / retain actions and token revocation,
-        but does not require a fresh SEP-10 token from the scout. The acting admin
-        wallet, time and per-table counts are recorded in the audit log.
-        Idempotent: repeating it succeeds and reports zero changes.
-      parameters:
-        - name: wallet
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Scout's Stellar public key
-        - name: Idempotency-Key
-          in: header
-          required: false
-          schema:
-            type: string
-          description: Optional. Replays the original response for safe HTTP retries.
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                reason:
-                  type: string
-                  maxLength: 500
-                  description: Optional free-text reason recorded in the audit entry.
-              additionalProperties: false
-      responses:
-        '200':
-          description: >-
-            { success: true, data: { wallet, erasedAt, alreadyErased, counts: { [table]: number },
-            tokensRevoked, sseSessionsClosed, jobId? } }
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ScoutErasureResult'
-        '400':
-          description: '{ success: false, error: string } - Invalid request body'
-        '401':
-          description: '{ success: false, error: string } - Missing or invalid token'
-        '403':
-          description: '{ success: false, error: string } - Admin role required'
-        '409':
-          description: '{ success: false, error: string } - Erasure already in progress for this wallet'
-      security:
-        - bearerAuth: []
-      x-required-role:
-        - admin
   /admin/audit/trail:
     get:
       tags:
@@ -679,73 +542,12 @@ paths:
       operationId: getAllEvents
       description: |-
         Returns all indexed Soroban contract events in insertion order.
-        Query params: startDate, endDate (ISO 8601), eventType, fromLedger, toLedger, page, pageSize.
-        `fromLedger` and `toLedger` are inclusive ledger bounds; when both are supplied,
-        `fromLedger` must not be greater than `toLedger` (400 otherwise).
-        Each row includes `contractAddress` (from `events.contract_id`), `source` (the
-        contract name resolved from config: register/progress/connection/subscription/player_token),
-        `ledger` and `txHash`.
-      parameters:
-        - name: startDate
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-          description: Inclusive lower bound on event creation time (ISO 8601)
-        - name: endDate
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-          description: Inclusive upper bound on event creation time (ISO 8601)
-        - name: eventType
-          in: query
-          required: false
-          schema:
-            type: string
-          description: Filter by event type
-        - name: fromLedger
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 0
-          description: Inclusive lower bound on the event ledger sequence
-        - name: toLedger
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 0
-          description: >-
-            Inclusive upper bound on the event ledger sequence. Must not be less than
-            `fromLedger` when both are supplied.
-        - name: page
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-          description: 1-based page number (offset pagination)
-        - name: pageSize
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 100
-          description: Page size, 1-100
+        Query params: startDate, endDate (ISO 8601), eventType, fromLedger, toLedger, page, pageSize
       responses:
         '200':
-          description: >-
-            { success: true, data: AdminEvent[] } — each row includes contractAddress, source,
-            ledger and txHash
+          description: '{ success: true, data: AdminEvent[] }'
         '400':
-          description: >-
-            { success: false, error: string } - Invalid date range, invalid ledger bounds, or
-            fromLedger greater than toLedger
+          description: '{ success: false, error: string } - Invalid date range'
       security:
         - bearerAuth: []
       x-required-role:
@@ -767,55 +569,15 @@ paths:
 
 
         Query params (same semantics as GET /api/admin/events): startDate, endDate (ISO 8601),
-        eventType, fromLedger, toLedger. `fromLedger` and `toLedger` are inclusive ledger
-        bounds and are cross-validated (`fromLedger` must not be greater than `toLedger`).
+        eventType
 
 
         Timeout: 120 s (overrides the 30 s default — large exports can take up to 60 s).
-      parameters:
-        - name: startDate
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-          description: Inclusive lower bound on event creation time (ISO 8601)
-        - name: endDate
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-          description: Inclusive upper bound on event creation time (ISO 8601)
-        - name: eventType
-          in: query
-          required: false
-          schema:
-            type: string
-          description: Filter by event type
-        - name: fromLedger
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 0
-          description: Inclusive lower bound on the event ledger sequence
-        - name: toLedger
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 0
-          description: >-
-            Inclusive upper bound on the event ledger sequence. Must not be less than
-            `fromLedger` when both are supplied.
       responses:
         '200':
-          description: 'CSV file with columns: event_type, ledger, timestamp, payload, tx_hash, contract_id, timestamp_iso'
+          description: 'CSV file with columns: event_type, ledger, timestamp, payload'
         '400':
-          description: >-
-            { success: false, error: string } - Invalid date range, invalid ledger bounds, or
-            fromLedger greater than toLedger
+          description: '{ success: false, error: string } - Invalid date range'
         '401':
           description: '{ success: false, error: string } - Missing token'
         '403':
@@ -935,6 +697,42 @@ paths:
                   maxLength: 100
                 enabled:
                   type: boolean
+                rules:
+                  type: array
+                  items:
+                    oneOf:
+                      - type: object
+                        properties:
+                          allowWallets:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                            minItems: 1
+                        required:
+                          - allowWallets
+                        additionalProperties: false
+                      - type: object
+                        properties:
+                          roles:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                            minItems: 1
+                        required:
+                          - roles
+                        additionalProperties: false
+                      - type: object
+                        properties:
+                          percentage:
+                            type: number
+                            minimum: 0
+                            maximum: 100
+                        required:
+                          - percentage
+                        additionalProperties: false
+                  maxItems: 50
               required:
                 - name
                 - enabled
@@ -973,6 +771,42 @@ paths:
               properties:
                 enabled:
                   type: boolean
+                rules:
+                  type: array
+                  items:
+                    oneOf:
+                      - type: object
+                        properties:
+                          allowWallets:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                            minItems: 1
+                        required:
+                          - allowWallets
+                        additionalProperties: false
+                      - type: object
+                        properties:
+                          roles:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                            minItems: 1
+                        required:
+                          - roles
+                        additionalProperties: false
+                      - type: object
+                        properties:
+                          percentage:
+                            type: number
+                            minimum: 0
+                            maximum: 100
+                        required:
+                          - percentage
+                        additionalProperties: false
+                  maxItems: 50
               required:
                 - enabled
               additionalProperties: false
@@ -2340,22 +2174,42 @@ paths:
         '500':
           description: '{ success: false, error: string } - Spec file missing or unparsable'
       security: []
-  /schemas/events:
+  /events/schemas:
     get:
       tags:
         - events
-      summary: Returns the published JSON Schemas (2020-12) for all webhook and SSE event payloads.
-      operationId: getEventSchemas
+      summary: >-
+        Returns an index of every published event JSON Schema (2020-12) document, including the
+        delivery envelope, keyed by schema name and version.
+      operationId: getEventsSchemas
       description: |-
-        Returns the published JSON Schema (draft 2020-12) documents for every
-        externally delivered event payload, keyed by event type, plus the
-        delivery envelope schema. Each schema is versioned (`schemas/events/
-        <eventType>.v1.json`); breaking changes require a new version file.
+        Returns an index of every published event JSON Schema (2020-12) document,
+        including the delivery envelope, keyed by schema name and version.
       responses:
         '200':
-          description: >-
-            { success: true, data: { envelope: object, events: Record<string, object>,
-            versions: Record<string, string> } }
+          description: '{ success: true, schemas: Array<{ name, version, $id, url }> }'
+      security: []
+  /events/schemas/{name}:
+    get:
+      tags:
+        - events
+      summary: Serves a single published JSON Schema document.
+      operationId: getEventsSchemasName
+      description: |-
+        Serves a single published JSON Schema document. `:name` may be a bare event
+        type (`milestone_approved`), the envelope (`envelope`), or an explicitly
+        versioned name (`milestone_approved.v1`). Unknown names return 404.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: application/schema+json — the JSON Schema document
+        '404':
+          description: "{ success: false, error: string, code: 'NOT_FOUND' }"
       security: []
   /events/stream:
     get:
@@ -2385,6 +2239,167 @@ paths:
             reached
       security:
         - bearerAuth: []
+  /moderation/blocks:
+    get:
+      tags:
+        - moderation
+      summary: List the wallets the caller has blocked.
+      operationId: getModerationBlocks
+      description: List the wallets the caller has blocked.
+      responses:
+        '200':
+          description: '{ success: true, data: ChatBlock[] }'
+      security:
+        - bearerAuth: []
+    post:
+      tags:
+        - moderation
+      summary: POST /moderation/blocks
+      operationId: postModerationBlocks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                targetWallet:
+                  type: string
+                  minLength: 1
+              required:
+                - targetWallet
+      responses:
+        '200':
+          description: Successful response (undocumented — see source).
+      security:
+        - bearerAuth: []
+  /moderation/blocks/status:
+    get:
+      tags:
+        - moderation
+      summary: Check whether the caller has blocked or is blocked by a given wallet.
+      operationId: getModerationBlocksStatus
+      description: Check whether the caller has blocked or is blocked by a given wallet.
+      parameters:
+        - name: target
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+          description: Wallet to check
+      responses:
+        '200':
+          description: '{ success: true, data: BlockStatus }'
+      security:
+        - bearerAuth: []
+  /moderation/blocks/{id}:
+    delete:
+      tags:
+        - moderation
+      summary: Remove a block.
+      operationId: deleteModerationBlocksId
+      description: Remove a block. Only the wallet that created it may do so.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Block removed
+      security:
+        - bearerAuth: []
+  /moderation/reports:
+    get:
+      tags:
+        - moderation
+      summary: List filed reports, optionally filtered by status.
+      operationId: getModerationReports
+      description: List filed reports, optionally filtered by status.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+          description: pending, reviewed, resolved or dismissed
+      responses:
+        '200':
+          description: '{ success: true, data: ChatReport[] }'
+      security:
+        - bearerAuth: []
+      x-required-role:
+        - admin
+    post:
+      tags:
+        - moderation
+      summary: POST /moderation/reports
+      operationId: postModerationReports
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reportedWallet:
+                  type: string
+                  minLength: 1
+                threadId:
+                  type: string
+                  minLength: 1
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+              required:
+                - reportedWallet
+                - threadId
+                - reason
+      responses:
+        '200':
+          description: Successful response (undocumented — see source).
+      security:
+        - bearerAuth: []
+  /moderation/reports/{id}:
+    patch:
+      tags:
+        - moderation
+      summary: Update the status of a report.
+      operationId: patchModerationReportsId
+      description: Update the status of a report.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        description: "{ status: 'pending' | 'reviewed' | 'resolved' | 'dismissed' }"
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum:
+                    - pending
+                    - reviewed
+                    - resolved
+                    - dismissed
+              required:
+                - status
+      responses:
+        '204':
+          description: Report updated
+      security:
+        - bearerAuth: []
+      x-required-role:
+        - admin
   /players:
     get:
       tags:
@@ -2812,17 +2827,6 @@ paths:
       description: |-
         Returns a field-level diff between version N and N-1.
         Admin or profile owner only.
-
-        The metadata JSON referenced by each version's `metadata_uri` (ipfs://CID or
-        https) is resolved through the IPFS gateway (strict size limit, timeout, and a
-        cache keyed by CID since IPFS content is immutable) and the parsed documents are
-        compared field by field. Nested paths are reported with dot notation (e.g.
-        `stats.goals`). Fields that the player-facing API normally redacts are never
-        included in the diff.
-
-        If either metadata document cannot be fetched, the endpoint degrades gracefully:
-        it falls back to a URI-only diff (`metadataUri`) and sets `resolved: false` with
-        a `reason` instead of failing the request.
       parameters:
         - name: playerId
           in: path
@@ -2838,144 +2842,7 @@ paths:
           description: 1-based version number (1 = oldest snapshot, has no diff predecessor)
       responses:
         '200':
-          description: >-
-            { success: true, data: { version, previousVersion, resolved, reason?, changed,
-            added, removed, diff } } - Field-level diff between the two metadata documents.
-            `changed` maps field paths to `{ from, to }`, `added` maps paths to their new
-            value, and `removed` maps paths to their previous value. `diff` is retained as a
-            flat `{ field: { from, to } }` map for backwards compatibility. When `resolved`
-            is false, `reason` explains why metadata could not be fetched and only
-            `metadataUri` appears in the diff.
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - success
-                  - data
-                properties:
-                  success:
-                    type: boolean
-                    enum:
-                      - true
-                  data:
-                    type: object
-                    required:
-                      - version
-                      - previousVersion
-                      - resolved
-                      - changed
-                      - added
-                      - removed
-                      - diff
-                    properties:
-                      version:
-                        type: integer
-                        description: The requested 1-based version number
-                      previousVersion:
-                        type: integer
-                        description: The predecessor version number (version - 1)
-                      resolved:
-                        type: boolean
-                        description: >-
-                          True when both metadata documents were fetched and compared field
-                          by field; false when the response fell back to a URI-only diff.
-                      reason:
-                        type: string
-                        nullable: true
-                        description: >-
-                          Present when `resolved` is false — why metadata could not be
-                          fetched (e.g. gateway timeout, size limit exceeded, invalid JSON).
-                      changed:
-                        type: object
-                        additionalProperties:
-                          type: object
-                          required:
-                            - from
-                            - to
-                          properties:
-                            from:
-                              nullable: true
-                              description: Value in the previous version
-                            to:
-                              nullable: true
-                              description: Value in the requested version
-                        description: >-
-                          Map of changed field paths (dot notation, e.g. `stats.goals`) to
-                          their previous and new values.
-                      added:
-                        type: object
-                        additionalProperties: true
-                        description: >-
-                          Map of field paths present only in the requested version to their
-                          values.
-                      removed:
-                        type: object
-                        additionalProperties: true
-                        description: >-
-                          Map of field paths present only in the previous version to their
-                          values.
-                      diff:
-                        type: object
-                        additionalProperties:
-                          type: object
-                          required:
-                            - from
-                            - to
-                          properties:
-                            from:
-                              nullable: true
-                            to:
-                              nullable: true
-                        description: >-
-                          Backwards-compatible flat map of `{ field: { from, to } }` for
-                          changed fields.
-              examples:
-                resolved:
-                  summary: Field-level diff of two resolved metadata documents
-                  value:
-                    success: true
-                    data:
-                      version: 3
-                      previousVersion: 2
-                      resolved: true
-                      changed:
-                        name:
-                          from: Ada Obi
-                          to: Ada Obi-Nwosu
-                        stats.goals:
-                          from: 12
-                          to: 15
-                      added:
-                        stats.assists: 4
-                      removed:
-                        stats.yellow_cards: 2
-                      diff:
-                        name:
-                          from: Ada Obi
-                          to: Ada Obi-Nwosu
-                        stats.goals:
-                          from: 12
-                          to: 15
-                unresolved:
-                  summary: Gateway failure — falls back to a URI-only diff
-                  value:
-                    success: true
-                    data:
-                      version: 3
-                      previousVersion: 2
-                      resolved: false
-                      reason: IPFS gateway timeout while fetching metadata
-                      changed:
-                        metadataUri:
-                          from: ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi
-                          to: ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
-                      added: {}
-                      removed: {}
-                      diff:
-                        metadataUri:
-                          from: ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi
-                          to: ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
+          description: '{ success: true, data: { version, previousVersion, diff: { field: { from, to } } } }'
         '400':
           description: '{ success: false, error: string } - Invalid playerId or version'
         '404':
@@ -3570,17 +3437,12 @@ paths:
     delete:
       tags:
         - scouts
-      summary: Delete a bookmark folder.
+      summary: Delete a bookmark folder and choose what happens to its bookmarks (#2080).
       operationId: deleteBookmarkFolderHandler
       description: |-
-        Delete a bookmark folder. The `mode` query parameter controls what happens to the
-        folder's bookmarks:
-          - `move-to-root` (default): bookmarks are kept and moved to the root (folder_id set to NULL).
-          - `delete-bookmarks`: the folder and all of its bookmarks are deleted.
-          - `move-to`: bookmarks are moved into another folder owned by the same scout, given by
-            `targetFolderId` (required for this mode, must differ from the folder being deleted).
-
-        Folder deletion and bookmark changes are performed in a single transaction.
+        Delete a bookmark folder and choose what happens to its bookmarks (#2080).
+        The folder deletion and the bookmark changes are applied in a single
+        transaction, so a failure leaves both the folder and its bookmarks intact.
       parameters:
         - name: wallet
           in: path
@@ -3599,34 +3461,30 @@ paths:
           required: false
           schema:
             type: string
-            enum:
-              - move-to-root
-              - delete-bookmarks
-              - move-to
-            default: move-to-root
-          description: >-
-            What happens to the folder's bookmarks: move-to-root (default), delete-bookmarks, or
-            move-to (requires targetFolderId)
+          description: |-
+            'move-to-root' (default) | 'delete-bookmarks' | 'move-to'
+              - move-to-root: bookmarks are kept and moved to the root (folder_id = NULL)
+              - delete-bookmarks: bookmarks in the folder are deleted with the folder
+              - move-to: bookmarks are moved into `targetFolderId` (required for this mode)
         - name: targetFolderId
           in: query
           required: false
           schema:
             type: integer
-          description: >-
-            Destination folder ID for mode=move-to. Must be owned by the same scout and differ from
-            the folder being deleted.
+          description: |-
+            Destination folder ID; required when mode=move-to,
+              must belong to the authenticated scout and differ from `folderId`
       responses:
         '200':
-          description: >-
-            { success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } }
+          description: '{ success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } }'
         '400':
           description: >-
-            { success: false, error: string } - Invalid folderId, invalid mode, missing
-            targetFolderId for mode=move-to, or targetFolderId equal to folderId
+            { success: false, error: string } - Invalid folderId, unknown mode, missing/invalid
+            targetFolderId, or targetFolderId equals folderId
         '404':
           description: >-
-            { success: false, error: string } - Folder not found, or target folder not found /
-            not owned by this scout
+            { success: false, error: string } - Folder not found (or target folder not found / not
+            owned by this scout)
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3643,10 +3501,7 @@ paths:
       operationId: listBookmarks
       description: |-
         List all bookmarked players with full profile summaries.
-        Supports ?folderId= query parameter to filter by folder, or
-        ?folderId=none (equivalently ?unfiled=true) to list only bookmarks
-        that are not in any folder (folder_id IS NULL). A non-numeric
-        folderId other than `none` returns 400.
+        Supports ?folderId= query parameter to filter by folder.
       parameters:
         - name: wallet
           in: path
@@ -3658,21 +3513,20 @@ paths:
           in: query
           required: false
           schema:
-            type: string
-          description: >-
-            Optional — restrict to one folder. Use `none` to list unfiled
-            (root) bookmarks only. Any other non-numeric value returns 400.
+            type: integer
+          description: |-
+            Optional — restrict to one folder. Pass
+              `folderId=none` (or `unfiled=true`) to list only bookmarks not in any
+              folder (`folder_id IS NULL`). Any other non-numeric value returns 400.
         - name: unfiled
           in: query
           required: false
           schema:
             type: boolean
-          description: Optional — when true, list only unfiled (root) bookmarks
+          description: Optional — `true` is equivalent to `folderId=none`
       responses:
         '200':
           description: '{ success: true, data: Array<PlayerSummary & { bookmarked_at, folder_id, note }> }'
-        '400':
-          description: '{ success: false, error: string } - Invalid folderId filter'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3736,13 +3590,13 @@ paths:
     patch:
       tags:
         - scouts
-      summary: Move a bookmark between folders and/or edit its note.
-      operationId: updateBookmark
+      summary: >-
+        Move a bookmark between folders (or to root with `folderId: null`) and/or edit or clear its
+        note (`note: null`).
+      operationId: updateBookmarkHandler
       description: |-
         Move a bookmark between folders (or to root with `folderId: null`) and/or
-        edit its note (`note: null` clears it). The bookmark's `created_at` is
-        preserved. The target folder must be owned by the authenticated scout.
-        Returns 404 when the bookmark does not exist.
+        edit or clear its note (`note: null`). `created_at` is preserved.
       parameters:
         - name: wallet
           in: path
@@ -3758,7 +3612,7 @@ paths:
           description: Player's unique identifier (cuid2)
       requestBody:
         required: true
-        description: '{ folderId?: number | null, note?: string | null }'
+        description: '{ folderId?: number | null, note?: string | null } - Omitted fields are left unchanged'
         content:
           application/json:
             schema:
@@ -3767,18 +3621,16 @@ paths:
                 folderId:
                   type: integer
                   nullable: true
-                  description: Target folder ID, or null to move the bookmark to root
                 note:
                   type: string
                   maxLength: 2000
                   nullable: true
-                  description: New note text, or null to clear the note
               additionalProperties: false
       responses:
         '200':
           description: '{ success: true, data: { scout_wallet, player_id, folder_id, note, created_at } }'
         '400':
-          description: '{ success: false, error: string } - Invalid body or folderId'
+          description: '{ success: false, error: string } - Invalid body'
         '404':
           description: '{ success: false, error: string } - Bookmark or folder not found'
       security:
@@ -3982,98 +3834,6 @@ paths:
         - scout
       x-api-key-scope: read:dashboard
       x-owner-only: true
-  /scouts/{wallet}/erase:
-    post:
-      tags:
-        - scouts
-      summary: Erase (right to be forgotten) all personal data for the authenticated scout wallet.
-      operationId: eraseScout
-      description: |-
-        Erases all personal data belonging to the scout wallet (#2027).
-
-        Requires a **fresh SEP-10 token** issued within the last N minutes
-        (`ERASURE_RECONFIRM_MAX_AGE_MINUTES`, default 5) as an explicit
-        re-confirmation of intent. The `X-Reconfirm-Token` header must carry that
-        token; a token older than the window is rejected with 403.
-
-        Per-table behaviour (see `docs/data-privacy.md`):
-        - **delete**: bookmarks, bookmark folders, notes (crypto-shredded),
-          saved searches, saved-search notifications, API keys, webhooks +
-          deliveries + dead letters, wallet token sessions, idempotency keys.
-        - **pseudonymize**: profile views (hashed viewer id), contact unlocks and
-          subscriptions (amounts and on-chain tx refs retained, wallet replaced
-          with a salted hash).
-        - **retain**: audit log entries, with PII redaction.
-
-        All tokens for the wallet are revoked (`tokenBlocklist`) and open SSE
-        sessions are terminated. On-chain data cannot be erased and is documented
-        as out of scope.
-
-        The operation is idempotent: repeating it succeeds and reports zero
-        changes in every per-table count.
-      parameters:
-        - name: wallet
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Scout's Stellar public key
-        - name: X-Reconfirm-Token
-          in: header
-          required: true
-          schema:
-            type: string
-          description: >-
-            Fresh SEP-10 JWT issued within the re-confirmation window, proving the
-            owner's intent to erase.
-        - name: Idempotency-Key
-          in: header
-          required: false
-          schema:
-            type: string
-          description: Optional. Replays the original response for safe HTTP retries.
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                confirm:
-                  type: boolean
-                  description: Must be true when present; omitted is treated as confirmed.
-                reason:
-                  type: string
-                  maxLength: 500
-                  description: Optional free-text reason recorded in the audit entry.
-              additionalProperties: false
-      responses:
-        '200':
-          description: >-
-            { success: true, data: { wallet, erasedAt, alreadyErased, counts: { [table]: number },
-            tokensRevoked, sseSessionsClosed, jobId? } }
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ScoutErasureResult'
-        '400':
-          description: '{ success: false, error: string } - Invalid request body'
-        '401':
-          description: '{ success: false, error: string } - Missing or invalid token'
-        '403':
-          description: >-
-            { success: false, error: string } - Wallet mismatch, not the scout role, or the
-            re-confirmation token is missing/stale
-        '409':
-          description: '{ success: false, error: string } - Erasure already in progress for this wallet'
-        '429':
-          description: '{ success: false, error: string } - Erasure rate limit exceeded'
-      security:
-        - bearerAuth: []
-      x-required-role:
-        - scout
-      x-owner-only: true
-      x-requires-fresh-sep10: true
   /scouts/{wallet}/notes:
     get:
       tags:
@@ -4081,9 +3841,10 @@ paths:
       summary: List all private notes for the authenticated scout, ordered newest-first.
       operationId: listScoutNotesHandler
       description: |-
-        DEPRECATED (#2074): superseded by GET /api/scouts/:wallet/players/:playerId/notes.
         List all private notes for the authenticated scout, ordered newest-first.
-        Responses include the RFC 9745 Deprecation, Sunset and Link rel="successor-version" headers.
+
+        Use GET /api/scouts/:wallet/players/:playerId/notes per player instead.
+        Responses include the RFC 9745 Deprecation, Sunset and Link headers.
       deprecated: true
       parameters:
         - name: wallet
@@ -4110,9 +3871,10 @@ paths:
       summary: Retrieve the authenticated scout's note for a specific player.
       operationId: getScoutNoteHandler
       description: |-
-        DEPRECATED (#2074): superseded by GET /api/scouts/:wallet/players/:playerId/notes.
         Retrieve the authenticated scout's note for a specific player.
-        Responses include the RFC 9745 Deprecation, Sunset and Link rel="successor-version" headers.
+
+        Use GET /api/scouts/:wallet/players/:playerId/notes instead.
+        Responses include the RFC 9745 Deprecation, Sunset and Link headers.
       deprecated: true
       parameters:
         - name: wallet
@@ -4146,10 +3908,11 @@ paths:
       summary: Create or update (upsert) a private note on a player profile.
       operationId: putScoutNote
       description: |-
-        DEPRECATED (#2074): superseded by POST /api/scouts/:wallet/players/:playerId/notes.
         Create or update (upsert) a private note on a player profile.
         Only the authoring scout can read or write their notes.
-        Responses include the RFC 9745 Deprecation, Sunset and Link rel="successor-version" headers.
+
+        Use POST /api/scouts/:wallet/players/:playerId/notes instead.
+        Responses include the RFC 9745 Deprecation, Sunset and Link headers.
       deprecated: true
       parameters:
         - name: wallet
@@ -4315,20 +4078,6 @@ paths:
           schema:
             type: string
           description: Player's unique identifier (cuid2)
-      requestBody:
-        required: true
-        description: '{ content: string } - 1-2 000 characters'
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                content:
-                  type: string
-                  minLength: 1
-              required:
-                - content
-              additionalProperties: false
       responses:
         '201':
           description: >-
@@ -4372,20 +4121,6 @@ paths:
           schema:
             type: integer
           description: Note row ID
-      requestBody:
-        required: true
-        description: '{ content: string } - 1-2 000 characters'
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                content:
-                  type: string
-                  minLength: 1
-              required:
-                - content
-              additionalProperties: false
       responses:
         '200':
           description: '{ success: true, data: { id, scout_wallet, player_id, content, updated_at } }'
@@ -4505,9 +4240,7 @@ paths:
           description: Scout's Stellar public key
       responses:
         '200':
-          description: >-
-            { success: true, data: Array<{ id, scout_wallet, name, filters, notifyEnabled,
-            created_at, updatedAt }> }
+          description: '{ success: true, data: Array<{ id, scout_wallet, name, filters, created_at }> }'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or not the scout role'
       security:
@@ -4526,7 +4259,7 @@ paths:
       description: |-
         Create a new named saved search.  The filter payload is validated against
         the same Zod schema used by the live player-filter endpoint. Capped at 20
-        saved searches per scout. `notifyEnabled` defaults to true.
+        saved searches per scout.
       parameters:
         - name: wallet
           in: path
@@ -4536,7 +4269,7 @@ paths:
           description: Scout's Stellar public key
       requestBody:
         required: true
-        description: '{ name: string, filters: { region?, position?, minTier? }, notifyEnabled?: boolean }'
+        description: '{ name: string, filters: { region?, position?, minTier? } }'
         content:
           application/json:
             schema:
@@ -4559,16 +4292,13 @@ paths:
                       maximum: 3
                 notifyEnabled:
                   type: boolean
-                  description: Whether alerts are enabled for this saved search (default true)
               required:
                 - name
                 - filters
               additionalProperties: false
       responses:
         '201':
-          description: >-
-            { success: true, data: { id, scout_wallet, name, filters, notifyEnabled, created_at,
-            updatedAt } }
+          description: '{ success: true, data: { id, scout_wallet, name, filters, created_at } }'
         '400':
           description: '{ success: false, error: string } - Invalid request body'
         '403':
@@ -4587,12 +4317,9 @@ paths:
     put:
       tags:
         - scouts
-      summary: Update a saved search's name, filters, and/or notification setting.
+      summary: Update a saved search's name and/or filters.
       operationId: updateSavedSearchHandler
-      description: |-
-        Update a saved search's name, filters, and/or notification setting
-        (`notifyEnabled`). Returns 404 when not found for this scout. `updatedAt`
-        is refreshed on every update.
+      description: Update a saved search's name and/or filters. Returns 404 when not found for this scout.
       parameters:
         - name: wallet
           in: path
@@ -4629,6 +4356,8 @@ paths:
                       type: integer
                       minimum: 0
                       maximum: 3
+                notifyEnabled:
+                  type: boolean
               additionalProperties: false
       responses:
         '200':
@@ -5415,6 +5144,123 @@ paths:
         - scout
       x-api-key-scope: write:webhooks
       x-owner-only: true
+  /threads:
+    post:
+      tags:
+        - threads
+      summary: Create or retrieve the chat thread between a scout and player.
+      operationId: postThreads
+      description: |-
+        Create or retrieve the chat thread between a scout and player.
+        Requires a contact_unlock to exist for the (scoutWallet, playerId) pair.
+      requestBody:
+        required: true
+        description: '{ scoutWallet: string, playerId: string }'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scoutWallet:
+                  type: string
+                  minLength: 1
+                playerId:
+                  type: string
+                  minLength: 1
+              required:
+                - scoutWallet
+                - playerId
+      responses:
+        '200':
+          description: '{ success: true, data: ChatThread }'
+        '403':
+          description: '{ success: false, error: string } - no contact unlock'
+      security:
+        - bearerAuth: []
+  /threads/{id}/messages:
+    get:
+      tags:
+        - threads
+      summary: List messages in a thread (cursor-based, newest-first).
+      operationId: getThreadsIdMessages
+      description: List messages in a thread (cursor-based, newest-first).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+          description: Return messages older than this Unix-millisecond timestamp
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+          description: Page size (default 30, max 100)
+      responses:
+        '200':
+          description: '{ success: true, data: ChatMessage[] }'
+        '403':
+          description: '{ success: false, error: string } - Not a participant'
+      security:
+        - bearerAuth: []
+    post:
+      tags:
+        - threads
+      summary: POST /threads/{id}/messages
+      operationId: postThreadsIdMessages
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+                - body
+      responses:
+        '200':
+          description: Successful response (undocumented — see source).
+      security:
+        - bearerAuth: []
+  /threads/{id}/read:
+    post:
+      tags:
+        - threads
+      summary: Mark all messages in a thread as read for the caller.
+      operationId: postThreadsIdRead
+      description: Mark all messages in a thread as read for the caller.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Messages marked as read
+      security:
+        - bearerAuth: []
   /validators/milestone:
     post:
       tags:

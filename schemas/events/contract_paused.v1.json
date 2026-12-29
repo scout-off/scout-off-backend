@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/contract_paused.v1.json",
+  "title": "contract_paused",
+  "description": "Contract paused.",
+  "type": "object",
+  "required": ["contract_id", "paused"],
+  "properties": {
+    "contract_id": {
+      "type": "string"
+    },
+    "paused": {
+      "const": true
+    },
+    "ledger": {
+      "type": ["integer", "string"],
+      "description": "Integer; may be a decimal string when it does not fit a JSON number."
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/player_registered.v1.json",
+  "title": "player_registered",
+  "description": "Player registered a profile.",
+  "type": "object",
+  "required": ["player_id", "wallet"],
+  "properties": {
+    "player_id": {
+      "type": "string"
+    },
+    "wallet": {
+      "type": "string"
+    },
+    "on_chain_player_id": {
+      "type": "string"
+    },
+    "position": {
+      "type": ["string", "null"]
+    },
+    "region": {
+      "type": ["string", "null"]
+    },
+    "metadata_uri": {
+      "type": ["string", "null"]
+    },
+    "metadataUri": {
+      "type": ["string", "null"]
+    }
+  },
+  "additionalProperties": true
+}

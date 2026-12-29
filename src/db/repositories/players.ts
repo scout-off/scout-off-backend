@@ -33,9 +33,7 @@ export interface ScoredPlayerRow extends PlayerRow {
  * keys; the repository maps it to a fixed SQL fragment so no caller-supplied
  * text ever reaches the `ORDER BY` clause.
  */
-export type PlayerOrderBy =
-  | 'created_at_asc'
-  | 'progress_level_desc_created_at_desc';
+export type PlayerOrderBy = 'created_at_asc' | 'progress_level_desc_created_at_desc';
 
 const PLAYER_ORDER_BY_SQL: Record<PlayerOrderBy, string> = {
   created_at_asc: 'created_at ASC',
@@ -746,6 +744,15 @@ export async function queryPlayers(opts: QueryPlayersOptions): Promise<PlayerRow
   // sql-injection-check-ignore: `where` is built from hardcoded `col = ?` conditions; `orderBySql` is drawn from a fixed allow-list; values are bound via params.
   const sql = `SELECT * FROM players ${where} ORDER BY ${orderBySql} LIMIT ? OFFSET ?`;
   return timedQueryAsync(sql, () => getDriver().all<PlayerRow>(sql, [...params, limit, offset]));
+}
+
+/** Fetch players by id in one query. Unknown ids are simply absent from the result. */
+export async function queryPlayersByIds(playerIds: string[]): Promise<PlayerRow[]> {
+  if (playerIds.length === 0) return [];
+  const placeholders = playerIds.map(() => '?').join(', ');
+  // sql-injection-check-ignore: only generated `?` placeholders are interpolated; values are bound via params.
+  const sql = `SELECT * FROM players WHERE player_id IN (${placeholders})`;
+  return timedQueryAsync(sql, () => getDriver().all<PlayerRow>(sql, playerIds));
 }
 
 /**

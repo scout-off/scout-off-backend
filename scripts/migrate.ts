@@ -29,7 +29,6 @@ import { DbDriver } from '../src/db/driver';
 import { SqliteDriver } from '../src/db/sqlite-driver';
 import { PostgresDriver } from '../src/db/postgres-driver';
 import config from '../src/config';
-import { logger } from '../src/utils/logger';
 
 interface LogEntry {
   level: string;
