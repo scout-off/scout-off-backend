@@ -19,6 +19,7 @@ import {
   getProfileViewCount,
   getUniqueViewerCount,
   getContactUnlockCount,
+  getLastAnalyticsActivityAt,
   insertOrUpdatePlayer,
   deactivatePlayer,
   reactivatePlayer,

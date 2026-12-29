@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
+import config from '../config';
 
 interface ReadContext {
   allowReplica: boolean;
@@ -9,11 +10,28 @@ interface ReadContext {
 const requestContext = new AsyncLocalStorage<ReadContext>();
 
 function ttlMs(): number {
-  const seconds = Number(process.env.DATABASE_READ_AFTER_SECONDS ?? '10');
-  return Number.isFinite(seconds) && seconds >= 1 && seconds <= 3600 ? seconds * 1000 : 10000;
+  return config.readYourWrites.readAfterSeconds * 1000;
 }
+const HKDF_INFO = 'read-after-v1';
+
+/**
+ * Dedicated signing key for read-after markers. Prefers an explicit
+ * READ_AFTER_SECRET; otherwise derives a key from the JWT secret via HKDF so
+ * the JWT signing key is never reused directly for an unrelated purpose.
+ */
 function secret(): string {
-  return process.env.JWT_SECRET ?? '';
+  if (config.readAfterSecret) return config.readAfterSecret;
+  const jwtSecret = config.jwtSecret;
+  if (!jwtSecret) return '';
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(jwtSecret, 'utf8'),
+      Buffer.alloc(0),
+      Buffer.from(HKDF_INFO, 'utf8'),
+      32,
+    ),
+  ).toString('hex');
 }
 function signedAt(time: number): string {
   const digest = crypto.createHmac('sha256', secret()).update(String(time)).digest('hex');

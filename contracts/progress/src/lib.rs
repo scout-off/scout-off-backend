@@ -8,7 +8,7 @@ use scout_off_shared::{
     },
 };
 use soroban_sdk::{
-    contract, contractimpl, contracttype, vec, Address, Env, IntoVal, String, Symbol, Vec,
+    contract, contractimpl, contracttype, vec, Address, BytesN, Env, IntoVal, String, Symbol, Vec,
 };
 
 // ---------------------------------------------------------------------------
@@ -21,6 +21,8 @@ pub struct MilestoneData {
     pub player_id: u64,
     pub milestone_type: String,
     pub evidence_uri: String,
+    /// SHA-256 digest of the canonical evidence bytes bound to this milestone.
+    pub evidence_hash: BytesN<32>,
     pub validator: Address,
     pub approved: bool,
     pub submitted_at: u64,
@@ -290,9 +292,10 @@ impl ProgressContract {
 
     /// Submit a new milestone for a player, pending approval.
     ///
-    /// Only registered validators may call this. Assigns a sequential `milestone_id`,
-    /// stores the milestone in a `pending` (unapproved) state, appends it to the
-    /// player's milestone list, and emits a `milestone_submitted` event.
+    /// Deprecated: retained for interface compatibility with existing clients.
+    /// New callers should use [`submit_milestone_v2`], which binds the milestone
+    /// to an immutable SHA-256 digest of its evidence. This wrapper stores an
+    /// all-zero `evidence_hash` placeholder.
     ///
     /// # Arguments
     /// * `env` - The Soroban environment.
@@ -313,6 +316,47 @@ impl ProgressContract {
         player_id: u64,
         milestone_type: String,
         evidence_uri: String,
+    ) -> Result<u64, Error> {
+        let placeholder_hash = BytesN::from_array(&env, &[0u8; 32]);
+        Self::submit_milestone_v2(
+            env,
+            validator,
+            player_id,
+            milestone_type,
+            evidence_uri,
+            placeholder_hash,
+        )
+    }
+
+    /// Submit a new milestone for a player, pending approval, anchored to the
+    /// SHA-256 digest of its evidence.
+    ///
+    /// Only registered validators may call this. Assigns a sequential `milestone_id`,
+    /// stores the milestone in a `pending` (unapproved) state together with
+    /// `evidence_hash`, appends it to the player's milestone list, and emits a
+    /// `milestone_submitted` event carrying the hash.
+    ///
+    /// # Arguments
+    /// * `env` - The Soroban environment.
+    /// * `validator` - The registered validator's address (must authorize this call).
+    /// * `player_id` - The unique player identifier the milestone relates to.
+    /// * `milestone_type` - Type string: `"identity"` or `"performance"`.
+    /// * `evidence_uri` - IPFS/Arweave URI pointing to supporting evidence.
+    /// * `evidence_hash` - SHA-256 digest of the canonical evidence bytes.
+    ///
+    /// # Returns
+    /// `Ok(milestone_id)` — the newly assigned unique milestone identifier (`u64`).
+    ///
+    /// # Errors
+    /// * [`Error::NotInitialized`] — Contract has not been initialized.
+    /// * [`Error::ValidatorNotRegistered`] — Caller (`validator`) is not in the validator registry.
+    pub fn submit_milestone_v2(
+        env: Env,
+        validator: Address,
+        player_id: u64,
+        milestone_type: String,
+        evidence_uri: String,
+        evidence_hash: BytesN<32>,
     ) -> Result<u64, Error> {
         if !is_initialized(&env) {
             return Err(Error::NotInitialized);
@@ -344,6 +388,7 @@ impl ProgressContract {
             player_id,
             milestone_type: milestone_type.clone(),
             evidence_uri: evidence_uri.clone(),
+            evidence_hash: evidence_hash.clone(),
             validator: validator.clone(),
             approved: false,
             submitted_at: env.ledger().timestamp(),
@@ -367,7 +412,7 @@ impl ProgressContract {
                 validator,
                 player_id,
             ),
-            (milestone_id, milestone_type, evidence_uri),
+            (milestone_id, milestone_type, evidence_uri, evidence_hash),
         );
 
         bump_instance(&env);
@@ -918,5 +963,69 @@ mod tests {
         let (client, _reg_client, _admin) = setup(&env);
         let (major, _minor, _patch) = client.version();
         assert_eq!(major, 0);
+    }
+
+    #[test]
+    fn submit_milestone_v2_stores_and_emits_evidence_hash() {
+        use soroban_sdk::testutils::Events as _;
+        use soroban_sdk::TryFromVal;
+
+        let env = Env::default();
+        let (prog, reg, _admin) = setup(&env);
+        let player_id = register_player(&env, &reg);
+        let validator = Address::generate(&env);
+        prog.register_validator(&validator);
+
+        let hash = BytesN::from_array(&env, &[0xab; 32]);
+        let milestone_id = prog.submit_milestone_v2(
+            &validator,
+            &player_id,
+            &String::from_str(&env, "identity"),
+            &String::from_str(&env, "ipfs://evidence"),
+            &hash,
+        );
+
+        let history = prog.get_milestones(&player_id);
+        assert_eq!(history.len(), 1);
+        let stored = history.get(0).unwrap();
+        assert_eq!(stored.evidence_hash, hash);
+
+        let events = env.events().all();
+        let mut found = false;
+        for i in 0..events.len() {
+            let (_contract, topics, data) = events.get(i).unwrap();
+            let topic0: Symbol = Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
+            if topic0 == Symbol::new(&env, "milestone_submitted") {
+                let payload: (u64, String, String, BytesN<32>) =
+                    TryFromVal::try_from_val(&env, &data).unwrap();
+                assert_eq!(payload.0, milestone_id);
+                assert_eq!(payload.3, hash);
+                found = true;
+            }
+        }
+        assert!(found, "milestone_submitted event must be emitted");
+    }
+
+    #[test]
+    fn deprecated_submit_milestone_still_works_with_zero_hash() {
+        let env = Env::default();
+        let (prog, reg, _admin) = setup(&env);
+        let player_id = register_player(&env, &reg);
+        let validator = Address::generate(&env);
+        prog.register_validator(&validator);
+
+        let milestone_id = prog.submit_milestone(
+            &validator,
+            &player_id,
+            &String::from_str(&env, "identity"),
+            &String::from_str(&env, "ipfs://evidence"),
+        );
+
+        let history = prog.get_milestones(&player_id);
+        let stored = history.get(0).unwrap();
+        assert_eq!(stored.evidence_hash, BytesN::from_array(&env, &[0u8; 32]));
+
+        prog.approve_milestone(&validator, &milestone_id);
+        assert_eq!(reg.get_player(&player_id).progress_level, 1);
     }
 }

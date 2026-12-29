@@ -19,6 +19,7 @@ one replica.
 | [SSE keep-alive](#sse-keep-alive-and-auth-sweep)    | 15 s default                   | `SSE_KEEPALIVE_INTERVAL_MS`              | Per connection, in `src/routes/events.ts`                                    | Yes (per-connection)                                                                               |
 | [SSE auth sweep](#sse-keep-alive-and-auth-sweep)    | 30 s default                   | `SSE_AUTH_SWEEP_INTERVAL_MS`             | Lazily on the first SSE connection, in `src/routes/events.ts`                | Yes (each replica sweeps its own sessions)                                                         |
 | [Webhook DLQ retry](#webhook-dlq-retry-not-started) | 5 min                          | `DEAD_LETTER_JOB_INTERVAL_MS` constant   | **Not started.** `startDeadLetterRetryJob()` exists but nothing calls it     | Yes when started (rows are claimed atomically)                                                     |
+| [Data retention](#data-retention)                   | 24 h default (+ once at boot)  | `RETENTION_ENABLED`, `RETENTION_INTERVAL_MS` | `startRetentionJob()` in `src/services/retention.ts`, called from `start()` | Yes (aggregate-then-delete is idempotent per row)                                                  |
 
 ## Shared behaviour
 
@@ -129,3 +130,75 @@ prune failed` at boot) at warn level. Expired rows are harmless until the next
   (`pending` → `in_progress`) before delivery.
 - **Signals:** `scout_off_webhook_dead_letters_*`,
   `scout_off_webhook_retry_success_total`.
+
+### Data retention
+
+- **Purpose:** aggregate and delete rows older than their retention window.
+  **Disabled by default** (`RETENTION_ENABLED=true` to enable).
+- **Function:** `runRetention()` in `src/services/retention.ts`, scheduled by
+  `startRetentionJob()` (interval `RETENTION_INTERVAL_MS`, default 24 h, plus
+  one run at boot). Operators can preview counts with
+  `GET /api/admin/retention/dry-run`.
+- **On failure:** logs the error and the next tick retries; rows are only
+  deleted after they have been aggregated.
+- **Multiple replicas:** safe; each target is processed aggregate-then-delete,
+  so a concurrent run re-aggregates the same rows and the delete is idempotent.
+- **Clocks:** the policy in `src/retentionPolicy.ts` declares a clock unit per
+  target, and the cutoff is computed in that unit (`now - days * DAY_MS` for
+  `ms`, `now - days * 86400` for `s`). The declared clock **must** match how the
+  column is written, otherwise the cutoff lands in the wrong magnitude and
+  every row (including fresh ones) is selected for deletion (#2036).
+
+| Table                 | Timestamp column | Clock unit | Default retention | Written by                                              |
+| --------------------- | ---------------- | ---------- | ----------------- | ------------------------------------------------------- |
+| `profile_views`       | `viewed_at`      | **seconds** (`s`) | 90 days    | `recordProfileView()` in `src/controllers/playerController.ts` (`Math.floor(Date.now() / 1000)`) |
+| `webhook_deliveries`  | `created_at`     | milliseconds (`ms`) | 30 days | `src/services/webhook*.ts` (`Date.now()`)               |
+| `security_event_log`  | `created_at`     | milliseconds (`ms`) | 180 days | `src/services/securityEventLog.ts` (`Date.now()`)       |
+| `data_export_jobs`    | `created_at`     | milliseconds (`ms`) | 30 days | `src/services/dataExport.ts` (`Date.now()`)             |
+
+> ⚠️ `profile_views.viewed_at` is stored in **seconds**, not milliseconds. If
+> you change the writer, update the policy clock (and migrate existing rows) in
+> the same change. Tests in `src/services/retention.test.ts` assert each
+> target's clock against its real writer.
+
+#### The `events` table is source-of-truth
+
+`events` is the only durable copy of chain history (Soroban RPC only keeps a
+short window), and several features are derived from it at query time:
+
+- `contract_role_memberships` is a SQL **view** over `events`
+  (`db/035_role_memberships.sql`), so a role granted more than a year ago would
+  disappear from `listContractRoleMembers()` if events were deleted;
+- admin stats count events, validator stats and recommendations scan events;
+- reindex/replay and any future projection rebuild need the full history.
+
+For that reason `events` is **not** in the default policy list with a `delete`
+strategy. If you configure a policy for `events`, use
+`strategy: 'archive-with-checkpoint'` (the same mechanism used for
+`audit_log`): matching rows are written to a compressed NDJSON archive together
+with a signed checkpoint before anything is removed, so the archive can be
+re-imported and verified later.
+
+#### Event retention eligibility
+
+Only event types listed as **non-authoritative** (purely informational) may be
+deleted. Authoritative types — `player_registered`, `milestone_*`, `role_*`,
+`scout_subscribed`, and the other types that feed projections or stats — are
+always archived, never deleted.
+
+#### Startup validation
+
+At boot the configured `RETENTION_POLICIES` are validated. A policy that would
+delete authoritative event types is rejected with a clear error and the process
+refuses to start, unless the operator explicitly opts in with
+`RETENTION_ALLOW_EVENT_DELETE=true`. Only set that flag if you have another
+durable copy of the history.
+
+#### Dry run
+
+`GET /api/admin/retention/dry-run` reports what a retention run would do,
+including how many authoritative events would be affected, so you can check the
+impact before enabling retention.
+
+See [data-privacy.md](data-privacy.md) for the retention policy and archive
+handling.

@@ -1,13 +1,16 @@
-import express, { RequestHandler } from 'express';
+import express, { RequestHandler, Response } from 'express';
 import cors, { CorsOptions } from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
+import vary from 'vary';
 import config, { API_PREFIX, API_V1_PREFIX, API_V2_PREFIX } from './config';
 import authRoutes from './routes/auth';
 import playerRoutes from './routes/player';
 import scoutRoutes from './routes/scout';
 import validatorRoutes from './routes/validator';
 import adminRoutes from './routes/admin';
+import chatRoutes from './routes/chat';
+import moderationRoutes from './routes/moderation';
 import { errorHandler } from './middleware/errorHandler';
 import { requestLogger } from './middleware/requestLogger';
 import { securityHeaders } from './middleware/securityHeaders';
@@ -25,6 +28,7 @@ import {
 } from './middleware/metrics';
 import { metricsGuard } from './middleware/metricsGuard';
 import { ipReputationMiddleware } from './middleware/ipReputation';
+import { noStoreAuthenticated } from './middleware/noStoreAuthenticated';
 import { createTimeout, requestTimeout } from './middleware/timeout';
 import {
   indexerLedgerLag,
@@ -158,6 +162,7 @@ const corsOptions: CorsOptions = {
     'Retry-After',
     'X-RateLimit-Reputation-Limit',
     'Idempotent-Replayed',
+    'X-Read-After',
   ],
   // credentials cannot be used with a wildcard origin (CORS spec); only enable
   // it when we are using an explicit allowlist or wildcard pattern match
@@ -211,12 +216,9 @@ app.use(cors(corsOptions));
 // to requests from a different origin.
 app.use((_req, res, next) => {
   if (!isWildcard) {
-    const vary = res.getHeader('Vary');
-    if (!vary) {
-      res.setHeader('Vary', 'Origin');
-    } else if (!String(vary).includes('Origin')) {
-      res.setHeader('Vary', `${vary}, Origin`);
-    }
+    // vary() appends the token only if it is not already present, matching
+    // tokens exactly (so e.g. "X-Origin-Foo" does not suppress "Origin").
+    vary(res, 'Origin');
   }
   next();
 });
@@ -232,24 +234,25 @@ app.use(
     },
   }),
 );
-// Set Vary: Accept-Encoding header and log compressed response sizes
+// Log compressed response sizes. The compression middleware already appends
+// Accept-Encoding to Vary, so we must not overwrite Vary here — doing so would
+// drop Vary: Origin and break CORS cache safety (#2042).
 app.use((req, res, next) => {
-  const originalEnd = res.end;
-  res.end = function (chunk?: any, encoding?: any) {
+  const originalEnd = res.end.bind(res);
+  res.end = ((...args: Parameters<Response['end']>) => {
     // Streaming responses (e.g. CSV export) call res.write() before
     // res.end(), which flushes headers immediately — by the time this
-    // wrapped end() runs, headers may already be sent, and setHeader()
-    // throws ERR_HTTP_HEADERS_SENT. Only set Vary while it's still safe to.
+    // wrapped end() runs, headers may already be sent. Only touch headers
+    // while it's still safe to.
     if (!res.headersSent && res.getHeader('content-encoding')) {
-      res.setHeader('Vary', 'Accept-Encoding');
       if (config.logLevel === 'debug') {
         logger.debug(
           `[compression] ${req.method} ${req.path} - encoding: ${res.getHeader('content-encoding')}`,
         );
       }
     }
-    return originalEnd.call(this, chunk, encoding);
-  };
+    return originalEnd(...args);
+  }) as Response['end'];
   next();
 });
 app.use(requestTimeout);
@@ -477,6 +480,12 @@ app.get(
 
 app.use('/auth', authRoutes);
 
+// Authenticated, non-public responses (scout, admin, validator, API-key) must
+// never be stored by shared proxies or browser caches. Handlers that already
+// set their own Cache-Control (e.g. public player endpoints using ETags) are
+// left untouched, and unauthenticated requests are skipped.
+app.use(noStoreAuthenticated);
+
 // API-Version and X-API-Version response headers are set globally by the
 // apiVersion middleware (registered above, before route handlers).  Both
 // headers always carry the same served-version value.  See
@@ -491,6 +500,8 @@ for (const prefix of prefixes) {
   app.use(`${prefix}/validators`, validatorRoutes);
   app.use(`${prefix}/admin`, adminRoutes);
   app.use(`${prefix}/events`, eventsRoutes);
+  app.use(`${prefix}/threads`, chatRoutes);
+  app.use(`${prefix}/moderation`, moderationRoutes);
 }
 
 // /api/v2 routes — currently identical to v1 handlers; new v2-only routes added here

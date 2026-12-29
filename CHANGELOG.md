@@ -1,47 +1,13 @@
 # Changelog
 
-All notable changes to the ScoutOff backend are documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Added
-
-- `CHANGELOG.md` in Keep a Changelog format, replacing the one-off `CHANGES.md`
-  implementation notes.
-
 ### Changed
 
-- Pull requests now record whether the changelog was updated (see
-  `.github/PULL_REQUEST_TEMPLATE.md`).
+- **Recommendations API (#1983):** `getScoutRecommendations` now serializes recommended players with the shared `serializePlayer` helper, so recommendation items share the same player schema as the player list/search endpoints. Recommendation-specific data (`score` and optional `reasons` indicating matched signals) is returned under a nested `recommendation` object.
 
-### Deprecated
+### Breaking Changes
 
-- `CHANGES.md` — historical implementation notes only; new user-facing changes
-  belong in this file.
-
-### Removed
-
-### Fixed
-
-### Security
-
-## [1.0.0] - 2026-07-27
-
-Baseline release of the ScoutOff backend as documented in
-[`docs/history/`](docs/history/) and [`CHANGES.md`](CHANGES.md).
-
-### Added
-
-- Player, scout, subscription, progress and trial-offer APIs with SEP-10 auth.
-- Soroban contracts: `register`, `player_token`, `progress`, `subscription`,
-  `connection` and `shared`.
-- OpenAPI linting with Spectral, request timeouts with `AbortController`
-  propagation, a unified cache store, and API docs visibility control.
-- GraphQL endpoint, webhooks with dead-letter handling, background jobs,
-  rate limiting, audit log, metrics and readiness checks.
-
-[Unreleased]: https://github.com/scout-off/scout-off-backend/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/scout-off/scout-off-backend/releases/tag/v1.0.0
+- **Recommendations API (#1983):** Recommendation response items previously used hand-built, mixed-casing keys (`player_id`, `stellar_address`, `tier`, `score`, …). These are now replaced by the shared player schema plus a nested `recommendation` object. Clients consuming recommendation items must update to the shared player field names and read `score`/`reasons` from `recommendation`. The OpenAPI schema now `$ref`s the shared Player schema for recommendation items.

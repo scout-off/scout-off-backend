@@ -1,10 +1,15 @@
 /**
- * Feature Flags Controller (#805)
+ * Feature Flags Controller (#805, #2018)
  *
  * Admin endpoints for listing and toggling runtime feature flags.
  * Changes take effect immediately — the in-process cache is invalidated
  * on every toggle so the next request through requireFeatureFlag sees the
  * updated value without a service restart.
+ *
+ * Targeting rules (#2018): flags may carry an optional ordered `rules` array
+ * (allowWallets, roles, percentage) with the boolean `enabled` value as the
+ * default fallback. Rules are validated with zod here; unknown keys are
+ * rejected with VALIDATION_ERROR.
  *
  * Audit trail: every toggle writes a feature_flag_toggled entry with
  * { flag_name, old_value, new_value, admin_wallet } via logAuditEvent().
@@ -20,6 +25,31 @@ import { setFeatureFlag, clearFeatureFlagCache } from '../services/featureFlags'
 /** Valid snake_case flag name: lowercase letter, then lowercase letters/digits/underscores. */
 const flagNameRegex = /^[a-z][a-z0-9_]*$/;
 
+/**
+ * A single targeting rule. Rules are evaluated in order; the first matching
+ * rule decides the flag value. Unknown keys are rejected via `.strict()`.
+ */
+export const featureFlagRuleSchema = z
+  .union([
+    z
+      .object({
+        allowWallets: z.array(z.string().min(1)).min(1),
+      })
+      .strict(),
+    z
+      .object({
+        roles: z.array(z.string().min(1)).min(1),
+      })
+      .strict(),
+    z
+      .object({
+        percentage: z.number().min(0).max(100),
+      })
+      .strict(),
+  ]);
+
+export const featureFlagRulesSchema = z.array(featureFlagRuleSchema).max(50);
+
 export const updateFeatureFlagBodySchema = z
   .object({
     name: z
@@ -28,12 +58,14 @@ export const updateFeatureFlagBodySchema = z
       .max(100)
       .regex(flagNameRegex, 'Flag name must be snake_case starting with a letter'),
     enabled: z.boolean(),
+    rules: featureFlagRulesSchema.optional(),
   })
   .strict();
 
 export const toggleFlagBodySchema = z
   .object({
     enabled: z.boolean(requiredError('enabled is required')),
+    rules: featureFlagRulesSchema.optional(),
   })
   .strict();
 
@@ -42,15 +74,33 @@ export const toggleFlagBodySchema = z
 function serializeFlag(row: {
   name: string;
   enabled: number;
+  rules?: string | null;
   updated_at: number;
   updated_by: string;
 }) {
+  let rules: unknown = null;
+  if (row.rules) {
+    try {
+      rules = JSON.parse(row.rules);
+    } catch {
+      rules = null;
+    }
+  }
   return {
     name: row.name,
     enabled: row.enabled === 1,
+    rules,
     updated_at: row.updated_at,
     updated_by: row.updated_by,
   };
+}
+
+function validationError(res: Response, message: string): void {
+  res.status(400).json({
+    success: false,
+    code: 'VALIDATION_ERROR',
+    error: message,
+  });
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
@@ -58,8 +108,9 @@ function serializeFlag(row: {
 /**
  * GET /api/admin/feature-flags
  *
- * Returns all runtime feature flags with name, enabled state, and last-updated metadata.
- * Clears the in-process cache before reading so the response always reflects DB state.
+ * Returns all runtime feature flags with name, enabled state, targeting rules,
+ * and last-updated metadata. Clears the in-process cache before reading so the
+ * response always reflects DB state.
  *
  * @response 200 { success: true, data: FeatureFlag[] }
  * @auth Bearer (admin role required)
@@ -79,12 +130,13 @@ export async function getFeatureFlags(
 /**
  * PUT /api/admin/feature-flags
  *
- * Toggle a feature flag by providing both name and enabled in the body.
- * Updates the DB, invalidates the in-process cache, and writes an audit entry.
+ * Toggle a feature flag by providing name and enabled in the body, optionally
+ * with targeting rules. Updates the DB, invalidates the in-process cache, and
+ * writes an audit entry (who, before, after).
  *
- * @body { name: string, enabled: boolean }
- * @response 200 { success: true, data: { name, enabled, updated_by } }
- * @response 400 Invalid name format or missing fields
+ * @body { name: string, enabled: boolean, rules?: FeatureFlagRule[] }
+ * @response 200 { success: true, data: { name, enabled, rules, updated_by } }
+ * @response 400 VALIDATION_ERROR on invalid name, fields, or rules
  * @auth Bearer (admin role required)
  */
 export async function updateFeatureFlag(
@@ -94,21 +146,20 @@ export async function updateFeatureFlag(
 ): Promise<void> {
   const parsed = updateFeatureFlagBodySchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({
-      success: false,
-      error: parsed.error.issues[0]?.message ?? 'Invalid request body',
-    });
+    validationError(res, parsed.error.issues[0]?.message ?? 'Invalid request body');
     return;
   }
 
-  const { name, enabled } = parsed.data;
+  const { name, enabled, rules } = parsed.data;
   const updatedBy = req.account ?? 'unknown';
 
-  await setFeatureFlag(name, enabled, updatedBy);
+  const before = await getFeatureFlag(name);
+
+  await setFeatureFlag(name, enabled, updatedBy, rules);
 
   res.json({
     success: true,
-    data: { name, enabled, updated_by: updatedBy },
+    data: { name, enabled, rules: rules ?? null, updated_by: updatedBy },
   });
 }
 
@@ -116,14 +167,15 @@ export async function updateFeatureFlag(
  * PUT /api/admin/feature-flags/:name
  *
  * Toggle a specific feature flag identified by its name in the URL.
- * Body only needs { enabled: boolean }. Returns 404 when the flag does not
- * exist in the DB yet (flags must be seeded via migration before they can be toggled).
- * Updates the DB, invalidates the in-process cache, and writes an audit entry.
+ * Body needs { enabled: boolean } and may include targeting rules. Returns 404
+ * when the flag does not exist in the DB yet (flags must be seeded via
+ * migration before they can be toggled). Updates the DB, invalidates the
+ * in-process cache, and writes an audit entry (who, before, after).
  *
  * @param name  {string} - snake_case flag name
- * @body { enabled: boolean }
- * @response 200 { success: true, data: { name, enabled, updated_by, updated_at } }
- * @response 400 Invalid flag name format or missing/invalid body
+ * @body { enabled: boolean, rules?: FeatureFlagRule[] }
+ * @response 200 { success: true, data: { name, enabled, rules, updated_by, updated_at } }
+ * @response 400 VALIDATION_ERROR on invalid flag name, body, or rules
  * @response 404 Flag not found in DB
  * @auth Bearer (admin role required)
  */
@@ -135,23 +187,17 @@ export async function toggleFeatureFlag(
   const { name } = req.params as { name: string };
 
   if (!flagNameRegex.test(name)) {
-    res.status(400).json({
-      success: false,
-      error: 'Flag name must be snake_case starting with a letter',
-    });
+    validationError(res, 'Flag name must be snake_case starting with a letter');
     return;
   }
 
   const parsed = toggleFlagBodySchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({
-      success: false,
-      error: parsed.error.issues[0]?.message ?? 'Invalid request body',
-    });
+    validationError(res, parsed.error.issues[0]?.message ?? 'Invalid request body');
     return;
   }
 
-  const { enabled } = parsed.data;
+  const { enabled, rules } = parsed.data;
 
   // Verify the flag exists in the DB before toggling
   const existing = await getFeatureFlag(name);
@@ -164,13 +210,14 @@ export async function toggleFeatureFlag(
   }
 
   const updatedBy = req.account ?? 'unknown';
-  await setFeatureFlag(name, enabled, updatedBy);
+  await setFeatureFlag(name, enabled, updatedBy, rules);
 
   res.json({
     success: true,
     data: {
       name,
       enabled,
+      rules: rules ?? null,
       updated_by: updatedBy,
       updated_at: Date.now(),
     },

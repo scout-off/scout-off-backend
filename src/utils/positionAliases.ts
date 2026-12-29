@@ -200,3 +200,18 @@ export function normalizePositionOrFallback(
   const normalized = normalizePosition(input, aliases);
   return normalized ?? input.trim();
 }
+
+/**
+ * Build the canonical bucket key used by saved-search matching.
+ *
+ * Saved searches are indexed in memory per (region, position) bucket so a
+ * player lookup is O(1) instead of scanning every active search. Both the
+ * player's position and the saved-search filter position are normalized with
+ * `normalizePositionOrFallback` so aliases (e.g. "CB" vs "defender") land in
+ * the same bucket.
+ */
+export function buildPositionBucketKey(region: string, position: string): string {
+  const normalizedRegion = region.trim().toLowerCase();
+  const normalizedPosition = normalizePositionOrFallback(position).toLowerCase();
+  return `${normalizedRegion}::${normalizedPosition}`;
+}

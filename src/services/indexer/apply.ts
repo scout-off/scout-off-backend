@@ -43,6 +43,7 @@ import {
   normalizeAndSortEvents,
   groupCoTransactionEvents,
   type RawIndexerEvent,
+  type RpcEvent,
 } from '../eventOrdering';
 import { withRestoredCorrelation } from '../txCorrelation';
 import {
@@ -52,15 +53,49 @@ import {
   serializeEventForReplay,
   deserializeEventFromReplay,
 } from './decode';
+import { upsertContractState } from '../contractState';
+import { upsertSubscriptionFromEvent } from '../subscriptions';
 import { fetchIndexerEvents } from './fetch';
 import { broadcastIndexedEvent, dispatchIndexerWebhooks, type WebhookEvent } from './dispatch';
 import { setIndexerLedgerLag, markIndexerSuccess, incrementIndexerPollFailures } from './state';
+import {
+  getFeeWithdrawalByTxHash,
+  confirmFeeWithdrawalByTxHash,
+  insertExternalFeeWithdrawal,
+} from '../../db/repositories/feeWithdrawals';
 
 const tracer = trace.getTracer('scout-off-backend');
 
 // Lazy import cache service to avoid circular dependency
 function getCache() {
   return require('../cache');
+}
+
+/**
+ * Extract the validator wallet from a normalized event payload, normalizing the
+ * `validator` vs `validator_wallet` key ambiguity at apply time so the indexed
+ * `events.validator` column is populated consistently.
+ */
+function extractValidator(payload: Record<string, unknown>): string | null {
+  const value = payload.validator ?? payload.validator_wallet;
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Extract the player id from a normalized event payload, if present.
+ */
+function extractPlayerId(payload: Record<string, unknown>): string | null {
+  const value = payload.player_id;
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Resolve the ledger hash used for reorg detection and persistence. The pinned
+ * stellar-sdk `rpc.Api.EventResponse` does not expose `ledgerHash`; when the
+ * RPC omits it we fall back to `pagingToken` and finally the transaction hash.
+ */
+function resolveLedgerHash(raw: RpcEvent): string {
+  return raw.ledgerHash ?? raw.pagingToken ?? raw.txHash;
 }
 
 /**
@@ -114,6 +149,48 @@ async function recordUnappliedEvent(params: {
   }
 }
 
+/**
+ * Reconcile a decoded `fees_withdrawn` chain event with the backend
+ * `fee_withdrawals` table (#2057).
+ *
+ * - If a pending row exists for the transaction hash, mark it confirmed.
+ * - Otherwise the withdrawal was performed outside this backend: insert a row
+ *   flagged `external` so the on-chain record is still tracked.
+ */
+async function reconcileFeeWithdrawal(params: {
+  txHash: string;
+  ledger: number;
+  admin?: string;
+  amount?: string;
+}): Promise<void> {
+  const { txHash, ledger, admin, amount } = params;
+  try {
+    const existing = await getFeeWithdrawalByTxHash(txHash);
+    if (existing) {
+      if (existing.status !== 'confirmed') {
+        await confirmFeeWithdrawalByTxHash(txHash);
+      }
+      return;
+    }
+    // The fees_withdrawn event carries the admin and amount but not the
+    // treasury address, so external rows record it as empty.
+    await insertExternalFeeWithdrawal({
+      treasuryAddress: '',
+      amountStroops: amount ?? '0',
+      txHash,
+      adminWallet: admin ?? '',
+      createdAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    // Reconciliation failure must not abort the batch; the raw event row is
+    // already persisted and the withdrawal can be reconciled on replay.
+    logger.warn(
+      { err, tx_hash: txHash, ledger },
+      '[indexer] failed to reconcile fees_withdrawn event with fee_withdrawals',
+    );
+  }
+}
+
 // ─── Deduplication strategy ───────────────────────────────────────────────────
 //
 // Primary deduplication: UNIQUE(tx_hash, event_index) — co-transaction events
@@ -162,6 +239,113 @@ export const __indexerHooks = {
   afterInsert: (_eventId: string) => {},
 };
 
+// ─── Subscription cancellation (#2041) ───────────────────────────────────────
+
+/**
+ * Apply a `subscription_cancelled` event: mark the scout's latest subscription
+ * as cancelled and clamp its `expires_at` to the event's ledger close time so
+ * the subscription endpoint / dashboard / trial gating stop reporting it as
+ * active.
+ *
+ * Returns true when a subscription row was updated.
+ */
+async function applySubscriptionCancelled(params: {
+  scout: string;
+  tier?: string | number;
+  ledgerClosedAt?: string | number | Date;
+  ledger: number;
+}): Promise<boolean> {
+  const { scout, ledgerClosedAt, ledger } = params;
+  if (!scout) return false;
+
+  const cancelledAtMs =
+    ledgerClosedAt !== undefined && ledgerClosedAt !== null
+      ? new Date(ledgerClosedAt).getTime()
+      : Date.now();
+  const cancelledAt = Number.isFinite(cancelledAtMs) ? cancelledAtMs : Date.now();
+
+  const db = getDb();
+
+  // Locate the scout's latest subscription. The subscriptions table is keyed by
+  // wallet (scout address); pick the most recent row so a cancellation only
+  // affects the currently-active subscription.
+  let row: { id?: number | string; expires_at?: number | null } | undefined;
+  try {
+    row = db
+      .prepare(
+        `SELECT id, expires_at FROM subscriptions
+         WHERE wallet = ?
+         ORDER BY (expires_at IS NULL), expires_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .get(scout) as { id?: number | string; expires_at?: number | null } | undefined;
+  } catch (err) {
+    logger.warn({ err, scout }, '[indexer] failed to look up subscription for cancellation');
+    return false;
+  }
+
+  if (!row) {
+    logger.warn(
+      { scout, ledger },
+      '[indexer] subscription_cancelled for scout with no subscription row',
+    );
+    return false;
+  }
+
+  // Prefer the dedicated `cancelled_at` column when present; fall back to a
+  // `status` column, then to clamping `expires_at` alone.
+  const columns = new Set<string>();
+  try {
+    const info = db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
+    for (const c of info) columns.add(c.name);
+  } catch {
+    // Non-SQLite drivers: attempt the update optimistically below.
+  }
+
+  const sets: string[] = ['expires_at = ?'];
+  const values: unknown[] = [cancelledAt];
+  if (columns.size === 0 || columns.has('cancelled_at')) {
+    sets.push('cancelled_at = ?');
+    values.push(cancelledAt);
+  }
+  if (columns.size === 0 || columns.has('status')) {
+    sets.push("status = 'cancelled'");
+  }
+
+  try {
+    db.prepare(`UPDATE subscriptions SET ${sets.join(', ')} WHERE id = ?`).run(
+      ...values,
+      row.id,
+    );
+  } catch (err) {
+    // Retry with the minimal update (expires_at only) if the richer columns are
+    // not present on this schema.
+    try {
+      db.prepare('UPDATE subscriptions SET expires_at = ? WHERE id = ?').run(cancelledAt, row.id);
+    } catch (err2) {
+      logger.error(
+        { err: err2, scout, ledger },
+        '[indexer] failed to apply subscription_cancelled',
+      );
+      return false;
+    }
+  }
+
+  // Invalidate any cached subscription status for this scout.
+  try {
+    const cache = getCache();
+    if (typeof cache.invalidateSubscriptionCache === 'function') {
+      cache.invalidateSubscriptionCache(scout);
+    } else if (typeof cache.invalidateScoutCache === 'function') {
+      cache.invalidateScoutCache(scout);
+    }
+  } catch (err) {
+    logger.warn({ err, scout }, '[indexer] failed to invalidate subscription cache');
+  }
+
+  return true;
+}
+
 // ─── Indexer ──────────────────────────────────────────────────────────────────
 
 export async function indexEvents(): Promise<void> {
@@ -171,8 +355,8 @@ export async function indexEvents(): Promise<void> {
       const insert = db.prepare(
         `INSERT OR IGNORE INTO events
       (type, ledger, ledger_hash, tx_hash, payload, created_at,
-       tx_application_order, event_index, contract_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       tx_application_order, event_index, contract_id, validator, player_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
 
       const lastIndexed = fetchLastIndexedLedger();
@@ -233,7 +417,7 @@ export async function indexEvents(): Promise<void> {
       let reorgLedger: number | null = null;
       for (const raw of response.events) {
         const existingHash = existingHashes.get(raw.ledger);
-        const incomingHash = (raw as any).ledgerHash ?? (raw as any).pagingToken ?? raw.txHash;
+        const incomingHash = resolveLedgerHash(raw);
         if (existingHash && incomingHash && existingHash !== incomingHash) {
           reorgLedger = raw.ledger;
           break;
@@ -247,7 +431,7 @@ export async function indexEvents(): Promise<void> {
 
       // 2. Normalize + sort into deterministic total order, then apply as
       //    co-transaction atomic groups regardless of RPC return order.
-      const rawEvents: RawIndexerEvent[] = response.events.map((raw: any) => ({
+      const rawEvents: RawIndexerEvent[] = response.events.map((raw: RpcEvent) => ({
         ledger: raw.ledger,
         txHash: raw.txHash,
         id: raw.id,
@@ -265,7 +449,7 @@ export async function indexEvents(): Promise<void> {
       const groups = groupCoTransactionEvents(ordered);
 
       const applyOne = async (event: (typeof ordered)[number]): Promise<IndexerEventOutcome> => {
-        const raw = event.raw as any;
+        const raw = event.raw;
 
         // 1. Decode. A throw here means the value shape is unexpected (e.g. a
         //    contract upgrade reshaped the event) — classify as decode_error,
@@ -320,7 +504,7 @@ export async function indexEvents(): Promise<void> {
           event.eventIndex,
         );
         const createdAt = raw.ledgerClosedAt ? new Date(raw.ledgerClosedAt).getTime() : Date.now();
-        const ledgerHash = raw.ledgerHash ?? raw.pagingToken ?? raw.txHash;
+        const ledgerHash = resolveLedgerHash(raw) ?? raw.pagingToken ?? event.txHash;
 
         __indexerHooks.beforeInsert(eventId);
         const insertResult = insert.run(
@@ -333,6 +517,8 @@ export async function indexEvents(): Promise<void> {
           event.txApplicationOrder,
           event.eventIndex,
           event.contractId,
+          extractValidator(payload),
+          extractPlayerId(payload),
         );
         const eventInserted = insertResult.changes > 0;
         if (!eventInserted) return outcome;
@@ -423,6 +609,71 @@ export async function indexEvents(): Promise<void> {
                 const cache = getCache();
                 cache.invalidatePlayerCache(playerId);
               }
+              webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
+            } else if (type === 'subscription_cancelled') {
+              const scout = (payload.scout ?? payload.wallet) as string | undefined;
+              if (scout) {
+                await applySubscriptionCancelled({
+                  scout: String(scout),
+                  tier: payload.tier as string | number | undefined,
+                  ledgerClosedAt: raw.ledgerClosedAt,
+                  ledger: event.ledger,
+                });
+              } else {
+                logger.warn(
+                  { tx_hash: event.txHash, ledger: event.ledger },
+                  '[indexer] subscription_cancelled event missing scout address',
+                );
+              }
+              webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
+            } else if (type === 'fees_withdrawn') {
+              await reconcileFeeWithdrawal({
+                txHash: event.txHash,
+                ledger: event.ledger,
+                admin: payload.admin as string | undefined,
+                amount: payload.amount as string | undefined,
+              });
+              webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
+            } else if (type === 'pause') {
+              // #2032: track paused state per contract from chain events so the
+              // backend knows about pauses performed outside the admin endpoint.
+              const paused = Boolean(payload.paused);
+              await upsertContractState({
+                contract_id: event.contractId,
+                paused,
+                changed_ledger: event.ledger,
+                changed_at: createdAt,
+              });
+              webhookEvents.push({
+                type: paused ? 'contract_paused' : 'contract_unpaused',
+                payload: { contract_id: event.contractId, paused },
+                txHash: event.txHash,
+                ledger: event.ledger,
+              });
+            } else if (type === 'scout_subscribed') {
+              // #2033: convert the ledger-sequence expiry into a Unix timestamp
+              // once, here, and persist the projection so event-derived and
+              // API-derived subscriptions converge.
+              const ledgerCloseTime = raw.ledgerClosedAt
+                ? Math.floor(new Date(raw.ledgerClosedAt).getTime() / 1000)
+                : Math.floor(createdAt / 1000);
+              const expiryLedger = Number(payload.expiry_ledger);
+              const subscriptionExpiry = Number.isFinite(expiryLedger)
+                ? ledgerCloseTime +
+                  (expiryLedger - event.ledger) * config.indexer.averageLedgerSeconds
+                : undefined;
+              if (subscriptionExpiry !== undefined) {
+                payload.subscription_expiry = subscriptionExpiry;
+              }
+              await upsertSubscriptionFromEvent({
+                scout: payload.scout as string | undefined,
+                tier: payload.tier as string | undefined,
+                duration_ledgers: Number(payload.duration_ledgers) || undefined,
+                expiry_ledger: Number.isFinite(expiryLedger) ? expiryLedger : undefined,
+                subscription_expiry: subscriptionExpiry,
+                ledger: event.ledger,
+                tx_hash: event.txHash,
+              });
               webhookEvents.push({ type, payload, txHash: event.txHash, ledger: event.ledger });
             }
           },
@@ -517,7 +768,8 @@ export async function indexEvents(): Promise<void> {
         persistLastIndexedLedger(latest.ledger + 1);
       }
 
-      // 4. Dispatch webhooks for indexed events (milestone_submitted, milestone_approved)
+      // 4. Dispatch webhooks for indexed events (milestone_submitted, milestone_approved,
+      //    subscription_cancelled)
       await dispatchIndexerWebhooks(webhookEvents, span);
 
       setIndexerLedgerLag(Math.max(0, response.latestLedger - latest.ledger));
@@ -590,8 +842,8 @@ export async function replayUnprocessedEvent(
   const insert = db.prepare(
     `INSERT OR IGNORE INTO events
       (type, ledger, ledger_hash, tx_hash, payload, created_at,
-       tx_application_order, event_index, contract_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       tx_application_order, event_index, contract_id, validator, player_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const createdAt = Date.now();
   const ledgerHash = row.tx_hash;
@@ -605,6 +857,8 @@ export async function replayUnprocessedEvent(
     0,
     row.event_index,
     row.contract_id ?? '',
+    extractValidator(payload),
+    extractPlayerId(payload),
   );
 
   // Run side effects for the types that have them (mirrors applyOne).
@@ -645,6 +899,51 @@ export async function replayUnprocessedEvent(
       await updatePlayerProgress(playerId, tierForApprovedMilestones(approvedMilestoneCount));
       getCache().invalidatePlayerCache(playerId);
     }
+  } else if (type === 'subscription_cancelled') {
+    const scout = (payload.scout ?? payload.wallet) as string | undefined;
+    if (scout) {
+      await applySubscriptionCancelled({
+        scout: String(scout),
+        tier: payload.tier as string | number | undefined,
+        ledgerClosedAt: (rebuilt as { ledgerClosedAt?: string | number }).ledgerClosedAt,
+        ledger: row.ledger ?? 0,
+      });
+    } else {
+      logger.warn(
+        { id, tx_hash: row.tx_hash },
+        '[indexer] replayed subscription_cancelled event missing scout address',
+      );
+    }
+  } else if (type === 'fees_withdrawn') {
+    await reconcileFeeWithdrawal({
+      txHash: row.tx_hash,
+      ledger: row.ledger ?? 0,
+      admin: payload.admin as string | undefined,
+      amount: payload.amount as string | undefined,
+    });
+  } else if (type === 'pause') {
+    await upsertContractState({
+      contract_id: row.contract_id ?? '',
+      paused: Boolean(payload.paused),
+      changed_ledger: row.ledger ?? 0,
+      changed_at: createdAt,
+    });
+  } else if (type === 'scout_subscribed') {
+    const expiryLedger = Number(payload.expiry_ledger);
+    const subscriptionExpiry = Number.isFinite(expiryLedger)
+      ? Math.floor(createdAt / 1000) +
+        (expiryLedger - (row.ledger ?? 0)) * config.indexer.averageLedgerSeconds
+      : undefined;
+    if (subscriptionExpiry !== undefined) payload.subscription_expiry = subscriptionExpiry;
+    await upsertSubscriptionFromEvent({
+      scout: payload.scout as string | undefined,
+      tier: payload.tier as string | undefined,
+      duration_ledgers: Number(payload.duration_ledgers) || undefined,
+      expiry_ledger: Number.isFinite(expiryLedger) ? expiryLedger : undefined,
+      subscription_expiry: subscriptionExpiry,
+      ledger: row.ledger ?? 0,
+      tx_hash: row.tx_hash,
+    });
   }
 
   // Only clear the unprocessed row once the event has been applied.

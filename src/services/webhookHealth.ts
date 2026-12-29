@@ -20,6 +20,9 @@ import { postWebhookWithRetry } from './webhooks';
 /** Reason recorded on dead letters created while a subscription's circuit is open. */
 export const CIRCUIT_OPEN_REASON = 'circuit_open';
 
+/** Reason recorded when a receiver answers 410 Gone and the subscription is auto-suspended. */
+export const RECEIVER_GONE_REASON = 'receiver_gone';
+
 /** The span rule only applies once a streak is at least this long (avoids suspending on two stray failures). */
 const MIN_FAILURES_FOR_SPAN_RULE = 5;
 
@@ -97,6 +100,44 @@ export async function recordDeliveryFailure(subscription: WebhookSubscription): 
     await notifySuspension(result.row);
   } catch (err) {
     logger.warn(`[webhooks] failed to record delivery failure: ${(err as Error).message}`);
+  }
+}
+
+/**
+ * Suspend a subscription immediately because its receiver answered 410 Gone.
+ * Reuses the standard suspension side effects: gauge refresh, audit event and
+ * the best-effort `webhook.suspended` notice to another healthy subscription.
+ */
+export async function suspendForReceiverGone(subscription: WebhookSubscription): Promise<void> {
+  try {
+    const result = recordWebhookSubscriptionFailure(subscription.id, {
+      maxFailures: 1,
+      maxSpanMs: config.webhook.suspendAfterMs,
+      minFailuresForSpan: 1,
+      reason: RECEIVER_GONE_REASON,
+    });
+    if (!result) return;
+    if (!result.justSuspended) {
+      if (result.row.consecutive_failures === 1) refreshSubscriptionStatusGauge();
+      return;
+    }
+    refreshSubscriptionStatusGauge();
+    logger.warn(
+      `[webhooks] subscription suspended — subscriptionId=${subscription.id} reason=${result.row.suspended_reason}`,
+    );
+    await logAuditEvent({
+      action: 'webhook_subscription_suspended',
+      timestamp: new Date().toISOString(),
+      adminWallet: subscription.scout_wallet ?? undefined,
+      queryParams: {
+        subscription_id: subscription.id,
+        url: subscription.url,
+        reason: result.row.suspended_reason,
+      },
+    }).catch(() => {});
+    await notifySuspension(result.row);
+  } catch (err) {
+    logger.warn(`[webhooks] failed to suspend subscription for 410 Gone: ${(err as Error).message}`);
   }
 }
 

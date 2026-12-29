@@ -13,11 +13,13 @@
  *   npm run seed -- --only players
  *   npm run seed -- --only players,subscriptions
  *
- * Supported types: players, events, milestones, subscriptions, contacts
+ * Supported types: players, events, milestones, subscriptions, contacts,
+ * bookmarks, saved_searches
  * (milestones and subscriptions are sub-sets of events; contacts is also a
  * sub-set of events.  Using --only milestones, --only subscriptions, or
  * --only contacts seeds only those event types plus any player rows they
- * reference.)
+ * reference.  bookmarks and saved_searches populate the scout preference
+ * tables used by the recommendations and dashboard endpoints.)
  *
  * When no --only flag is provided, all types are seeded (existing behaviour).
  *
@@ -30,6 +32,8 @@
  *   • 2 scouts with active subscriptions
  *   • 3 milestone-approved events (one per player, spread across tiers)
  *   • contact_unlocked events so scout contacts show up in the API
+ *   • bookmarks and saved searches for both scouts so recommendations and the
+ *     scout dashboard have preferences to work with
  */
 
 // Bootstrap env before importing config (mirrors how the backfill script works)
@@ -94,6 +98,68 @@ const PLAYERS = [
 /** Scout wallet addresses */
 const SCOUT_ALPHA = 'GFAZQXNK3BFMN7XRVGBAEZI3BYWDXHZVJBDG5AXBLYMN6VJXVHAJBGZE';
 const SCOUT_BETA = 'GHAJBGZFAZQXNK3BFMN7XRVGBAEZI3BYWDXHZVJBDG5AXBLYMN6VJXVB';
+
+/**
+ * Scout bookmarks — stable (scout, player) pairs so re-runs are idempotent.
+ */
+const BOOKMARKS: Array<{
+  scout: string;
+  player_id: string;
+  note: string;
+  created_at: number;
+}> = [
+  {
+    scout: SCOUT_ALPHA,
+    player_id: 'seed-player-001',
+    note: 'Strong forward, follow up on trial offer',
+    created_at: 1_700_700_000,
+  },
+  {
+    scout: SCOUT_ALPHA,
+    player_id: 'seed-player-003',
+    note: 'Defender with elite tier progress',
+    created_at: 1_700_700_100,
+  },
+  {
+    scout: SCOUT_BETA,
+    player_id: 'seed-player-002',
+    note: 'Midfielder, academy KYC verified',
+    created_at: 1_700_700_200,
+  },
+];
+
+/**
+ * Scout saved searches — stable IDs so re-runs are idempotent.
+ */
+const SAVED_SEARCHES: Array<{
+  id: string;
+  scout: string;
+  name: string;
+  filters: object;
+  created_at: number;
+}> = [
+  {
+    id: 'seed-saved-search-alpha-forwards',
+    scout: SCOUT_ALPHA,
+    name: 'West Africa forwards',
+    filters: { position: 'Forward', region: 'West Africa', min_progress_level: 1 },
+    created_at: 1_700_710_000,
+  },
+  {
+    id: 'seed-saved-search-alpha-defenders',
+    scout: SCOUT_ALPHA,
+    name: 'Elite defenders',
+    filters: { position: 'Defender', min_progress_level: 2 },
+    created_at: 1_700_710_100,
+  },
+  {
+    id: 'seed-saved-search-beta-midfielders',
+    scout: SCOUT_BETA,
+    name: 'East Africa midfielders',
+    filters: { position: 'Midfielder', region: 'East Africa' },
+    created_at: 1_700_710_200,
+  },
+];
 
 /**
  * Events seeded into the `events` table.
@@ -265,7 +331,15 @@ const EVENTS: Array<{
 // ─── CLI argument parsing ─────────────────────────────────────────────────────
 
 /** All recognised seed-type names. */
-const VALID_TYPES = ['players', 'events', 'milestones', 'subscriptions', 'contacts'] as const;
+const VALID_TYPES = [
+  'players',
+  'events',
+  'milestones',
+  'subscriptions',
+  'contacts',
+  'bookmarks',
+  'saved_searches',
+] as const;
 type SeedType = (typeof VALID_TYPES)[number];
 
 /**
@@ -319,6 +393,8 @@ async function seed(): Promise<void> {
   const seedMilestones = only === null || only.has('milestones');
   const seedSubscriptions = only === null || only.has('subscriptions');
   const seedContacts = only === null || only.has('contacts');
+  const seedBookmarks = only === null || only.has('bookmarks');
+  const seedSavedSearches = only === null || only.has('saved_searches');
 
   // Derive which event types to insert
   const allowedEventTypes = new Set<string>();
@@ -390,6 +466,58 @@ async function seed(): Promise<void> {
     console.log(`  Events    inserted=${insertedEvents}  skipped=${skippedEvents}`);
   }
 
+  // ── Bookmarks ──────────────────────────────────────────────────────────────
+  if (seedBookmarks) {
+    const insertBookmark = db.prepare(
+      'INSERT OR IGNORE INTO scout_bookmarks (scout, player_id, note, created_at) VALUES (?, ?, ?, ?)',
+    );
+
+    let insertedBookmarks = 0;
+    let skippedBookmarks = 0;
+
+    for (const b of BOOKMARKS) {
+      const result = insertBookmark.run(b.scout, b.player_id, b.note, b.created_at);
+      if (result.changes > 0) {
+        insertedBookmarks++;
+      } else {
+        skippedBookmarks++;
+      }
+    }
+
+    console.log(
+      `  Bookmarks inserted=${insertedBookmarks}  skipped=${skippedBookmarks}`,
+    );
+  }
+
+  // ── Saved searches ─────────────────────────────────────────────────────────
+  if (seedSavedSearches) {
+    const insertSavedSearch = db.prepare(
+      'INSERT OR IGNORE INTO saved_searches (id, scout, name, filters, created_at) VALUES (?, ?, ?, ?, ?)',
+    );
+
+    let insertedSavedSearches = 0;
+    let skippedSavedSearches = 0;
+
+    for (const s of SAVED_SEARCHES) {
+      const result = insertSavedSearch.run(
+        s.id,
+        s.scout,
+        s.name,
+        JSON.stringify(s.filters),
+        s.created_at,
+      );
+      if (result.changes > 0) {
+        insertedSavedSearches++;
+      } else {
+        skippedSavedSearches++;
+      }
+    }
+
+    console.log(
+      `  Saved searches inserted=${insertedSavedSearches}  skipped=${skippedSavedSearches}`,
+    );
+  }
+
   // ── Summary ────────────────────────────────────────────────────────────────
   const counts = {
     players: (db.prepare('SELECT COUNT(*) AS n FROM players').get() as { n: number }).n,
@@ -404,11 +532,13 @@ async function seed(): Promise<void> {
         n: number;
       }
     ).n,
+    bookmarks: (db.prepare('SELECT COUNT(*) AS n FROM scout_bookmarks').get() as { n: number }).n,
+    savedSearches: (db.prepare('SELECT COUNT(*) AS n FROM saved_searches').get() as { n: number }).n,
   };
 
   console.log('\n✅  Seed complete');
   console.log(
-    `  DB totals — players: ${counts.players}  events: ${counts.events}  milestones: ${counts.milestones}  subscriptions: ${counts.subscriptions}`,
+    `  DB totals — players: ${counts.players}  events: ${counts.events}  milestones: ${counts.milestones}  subscriptions: ${counts.subscriptions}  bookmarks: ${counts.bookmarks}  saved_searches: ${counts.savedSearches}`,
   );
   console.log('\n  Scout wallets for manual API testing:');
   console.log(`    Scout Alpha (premium): ${SCOUT_ALPHA}`);

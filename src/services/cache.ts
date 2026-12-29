@@ -266,6 +266,131 @@ export async function invalidateMilestoneCache(playerId: string): Promise<void> 
   await invalidatePlayerCache(playerId);
 }
 
+// ─── Scout recommendation cache invalidation (#2068) ──────────────────────────
+
+/**
+ * Prefix under which every per-scout recommendation list is cached
+ * (`recommendations:<wallet>`). Kept as a constant so the prefix deletion and
+ * the key builder can never drift apart.
+ */
+export const RECOMMENDATIONS_PREFIX = 'recommendations:';
+
+/** Raw (un-namespaced) cache key for a scout's ranked recommendation list. */
+export function recommendationsCacheKey(wallet: string): string {
+  return `${RECOMMENDATIONS_PREFIX}${wallet}`;
+}
+
+/**
+ * Per-scout "preference version". Callers may embed this in the cache key so
+ * that a write racing with an in-flight `getScoutRecommendations` cannot
+ * resurrect a stale entry: the writer bumps the version, and the stale writer
+ * then stores under the old (now unreachable) key.
+ *
+ * Stored in the cache store itself (not process memory) so the version is
+ * shared across instances on Redis deployments.
+ */
+function recommendationsVersionKey(wallet: string): string {
+  return `recommendations:version:${wallet}`;
+}
+
+/** Global version bumped when a player is deactivated/reactivated (all scouts). */
+const RECOMMENDATIONS_GLOBAL_VERSION_KEY = 'recommendations:version:global';
+
+/** How long a version counter lives; long enough to outlive any cached list. */
+const RECOMMENDATIONS_VERSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function readVersion(rawKey: string): Promise<number> {
+  try {
+    const value = await store.get<number>(namespacedKey(rawKey));
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  } catch (err) {
+    logger.warn(`[cache] failed to read version "${rawKey}": ${errMessage(err)}`);
+    return 0;
+  }
+}
+
+async function writeVersion(rawKey: string, value: number): Promise<void> {
+  try {
+    await store.set(namespacedKey(rawKey), value, RECOMMENDATIONS_VERSION_TTL_MS);
+  } catch (err) {
+    logger.warn(`[cache] failed to write version "${rawKey}": ${errMessage(err)}`);
+  }
+}
+
+/**
+ * Current preference version for a scout. Combine with
+ * {@link getRecommendationsGlobalVersion} when building a cache key.
+ */
+export async function getRecommendationsVersion(wallet: string): Promise<number> {
+  return readVersion(recommendationsVersionKey(wallet));
+}
+
+/** Current global recommendations version (bumped on player deactivation). */
+export async function getRecommendationsGlobalVersion(): Promise<number> {
+  return readVersion(RECOMMENDATIONS_GLOBAL_VERSION_KEY);
+}
+
+/**
+ * Increment a scout's preference version. Best-effort: a Redis failure is
+ * logged and swallowed so the triggering write still succeeds.
+ */
+export async function bumpRecommendationsVersion(wallet: string): Promise<void> {
+  const key = recommendationsVersionKey(wallet);
+  const next = (await readVersion(key)) + 1;
+  await writeVersion(key, next);
+}
+
+/**
+ * Increment the global recommendations version so every scout's cached list is
+ * considered stale (used for player deactivation/reactivation).
+ */
+export async function bumpRecommendationsGlobalVersion(): Promise<void> {
+  const next = (await readVersion(RECOMMENDATIONS_GLOBAL_VERSION_KEY)) + 1;
+  await writeVersion(RECOMMENDATIONS_GLOBAL_VERSION_KEY, next);
+}
+
+/**
+ * Invalidate a scout's cached recommendations.
+ *
+ * Deletes every `recommendations:<wallet>` entry via the store's prefix
+ * deletion (never a global flush) and bumps the scout's preference version so
+ * a concurrent writer cannot resurrect a stale list. On Redis deployments the
+ * invalidation is also published on the shared pub/sub channel so sibling
+ * instances drop their local copies.
+ *
+ * Best-effort: failures are logged and swallowed. The 10-minute TTL on the
+ * cached list remains as a safety net.
+ */
+export async function invalidateRecommendations(wallet: string): Promise<void> {
+  try {
+    await store.deleteByPrefix(namespacedKey(recommendationsCacheKey(wallet)));
+    await bumpRecommendationsVersion(wallet);
+    await publishRecommendationInvalidation(wallet);
+  } catch (err) {
+    logger.warn(
+      `[cache] recommendation cache invalidation failed for "${wallet}": ${errMessage(err)}`,
+    );
+  } finally {
+    recordCacheInvalidation();
+  }
+}
+
+/**
+ * Invalidate every scout's cached recommendations (player deactivation /
+ * reactivation). Bumps the global version and publishes a broadcast
+ * invalidation; individual entries expire via their TTL.
+ */
+export async function invalidateAllRecommendations(): Promise<void> {
+  try {
+    await bumpRecommendationsGlobalVersion();
+    await publishRecommendationInvalidation();
+  } catch (err) {
+    logger.warn(`[cache] global recommendation cache invalidation failed: ${errMessage(err)}`);
+  } finally {
+    recordCacheInvalidation();
+  }
+}
+
 // ─── Cross-instance Pub/Sub invalidation ──────────────────────────────────────
 
 /**
@@ -278,6 +403,19 @@ async function publishInvalidation(): Promise<void> {
   const client = getRedisClient();
   if (!client) return;
   await client.publish(INVALIDATION_CHANNEL, encodeTracedMessage(JSON.parse(INVALIDATION_MESSAGE)));
+}
+
+/**
+ * Publish a recommendation invalidation on the shared channel. When `wallet`
+ * is omitted the message is a broadcast (all scouts).
+ */
+async function publishRecommendationInvalidation(wallet?: string): Promise<void> {
+  const client = getRedisClient();
+  if (!client) return;
+  await client.publish(
+    INVALIDATION_CHANNEL,
+    encodeTracedMessage({ type: 'recommendations', action: 'invalidate', wallet: wallet ?? null }),
+  );
 }
 
 /**
@@ -309,6 +447,24 @@ export function createInvalidationHandler(
         validJson,
         'redis.cache.invalidate',
         async () => {
+          const parsed = (() => {
+            try {
+              return JSON.parse(message) as { type?: string; wallet?: string | null };
+            } catch {
+              return null;
+            }
+          })();
+          if (parsed && parsed.type === 'recommendations') {
+            if (typeof parsed.wallet === 'string' && parsed.wallet.length > 0) {
+              await storeToUse.deleteByPrefix(
+                namespacedKey(recommendationsCacheKey(parsed.wallet)),
+              );
+              await bumpRecommendationsVersion(parsed.wallet);
+            } else {
+              await bumpRecommendationsGlobalVersion();
+            }
+            return;
+          }
           playerListLastModifiedMs = Date.now();
           await storeToUse.deleteByPrefix(namespacedKey('players:list'));
         },

@@ -20,6 +20,12 @@ import {
   getLatestSubscription,
   type PlayerRow,
 } from '../db';
+import {
+  getBookmarkedPlayersWithDetails,
+  getBookmarkFoldersWithCounts,
+  getSavedSearchesForScout,
+  getRecommendationsForScout,
+} from '../services/scoutService';
 import { getTierMeta, tierName } from '../utils/tier';
 import { canAccessPlayer } from '../utils/playerAccess';
 import { hasApiKeyScope } from '../utils/apiKeyScopes';
@@ -66,6 +72,47 @@ function assertPlayerMilestonesAccess(ctx: GraphQLContext, row: PlayerRow): void
   }
 }
 
+/**
+ * Shared scout-ownership gate (same rule as scoutSubscription): the caller
+ * must be authenticated and either the scout themselves or an admin.
+ */
+function assertScoutAccess(ctx: GraphQLContext, wallet: string): void {
+  assertAuthenticated(ctx);
+  if (ctx.role !== 'admin' && ctx.account !== wallet) {
+    throw new GraphQLError('You can only query your own scout data', {
+      extensions: { code: 'FORBIDDEN' },
+    });
+  }
+}
+
+/**
+ * Cursor pagination helper for scout read models.  Cursors are opaque
+ * base64-encoded offsets, matching the REST list endpoints.
+ */
+function decodeCursor(cursor?: string | null): number {
+  if (!cursor) return 0;
+  const parsed = Number.parseInt(Buffer.from(cursor, 'base64').toString('utf8'), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function encodeCursor(offset: number): string {
+  return Buffer.from(String(offset), 'utf8').toString('base64');
+}
+
+function paginate<T>(items: T[], first?: number | null, after?: string | null) {
+  const pageSize = clampPageSize(first ?? undefined);
+  const offset = decodeCursor(after);
+  const slice = items.slice(offset, offset + pageSize);
+  const end = offset + slice.length;
+  return {
+    nodes: slice,
+    pageInfo: {
+      hasNextPage: end < items.length,
+      endCursor: slice.length > 0 ? encodeCursor(end) : null,
+    },
+  };
+}
+
 // ─── Serialization ─────────────────────────────────────────────────────────────
 
 function serializePlayer(row: PlayerRow) {
@@ -82,6 +129,46 @@ function serializePlayer(row: PlayerRow) {
     tierName: tn,
     tierDescription,
     progress_tier_name: tierName(row.progress_level),
+  };
+}
+
+/**
+ * Normalize the stored evidence hash for GraphQL output.
+ *
+ * The hash is stored as a 64-char lowercase hex string (SHA-256 digest) in
+ * `pending_milestones.evidence_hash` and on-chain `MilestoneData.evidence_hash`.
+ * Legacy milestones submitted before #2028 have no hash, so the field is
+ * nullable in the schema and resolves to null here.
+ */
+function serializeEvidenceHash(
+  value: string | Uint8Array | null | undefined,
+): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed.toLowerCase() : null;
+  }
+  if (value instanceof Uint8Array) {
+    if (value.length === 0) return null;
+    return Buffer.from(value).toString('hex');
+  }
+  return null;
+}
+
+/**
+ * Serialize a milestone row (indexed DB row or on-chain milestone) so the
+ * GraphQL `Milestone` type always exposes `evidenceHash` with the schema's
+ * nullability (nullable String).
+ */
+function serializeMilestone(row: Record<string, unknown>) {
+  const rawHash =
+    (row.evidenceHash as string | Uint8Array | null | undefined) ??
+    (row.evidence_hash as string | Uint8Array | null | undefined) ??
+    null;
+
+  return {
+    ...row,
+    evidenceHash: serializeEvidenceHash(rawHash),
   };
 }
 
@@ -157,7 +244,8 @@ const Query = {
       });
     }
     assertPlayerMilestonesAccess(ctx, player);
-    return ctx.loaders.milestones.load(args.playerId);
+    const rows = await ctx.loaders.milestones.load(args.playerId);
+    return rows.map((row) => serializeMilestone(row as unknown as Record<string, unknown>));
   },
 
   /**
@@ -204,6 +292,18 @@ const Query = {
       gracePeriodActive: inGrace,
     };
   },
+
+  /**
+   * scout(wallet: String!): Scout
+   *
+   * Root entry point for scout-owned read models (bookmarks, bookmark
+   * folders, saved searches, recommendations).  Same authorization rule as
+   * scoutSubscription: owner or admin only.
+   */
+  async scout(_parent: unknown, args: { wallet: string }, ctx: GraphQLContext) {
+    assertScoutAccess(ctx, args.wallet);
+    return { wallet: args.wallet };
+  },
 };
 
 // ─── Field resolvers ───────────────────────────────────────────────────────────
@@ -227,11 +327,88 @@ const Player = {
     if (!canAccessPlayer(parent, { account: ctx.account, role: ctx.role })) {
       return [];
     }
-    return ctx.loaders.milestones.load(parent.player_id);
+    const rows = await ctx.loaders.milestones.load(parent.player_id);
+    return rows.map((row) => serializeMilestone(row as unknown as Record<string, unknown>));
+  },
+};
+
+const Scout = {
+  /**
+   * Scout.bookmarks(folderId, first, after) — delegates to the same service
+   * used by REST GET /scouts/:wallet/bookmarks.  Player details are resolved
+   * through the player DataLoader to avoid N+1 queries.
+   */
+  async bookmarks(
+    parent: { wallet: string },
+    args: { folderId?: string | null; first?: number | null; after?: string | null },
+    ctx: GraphQLContext,
+  ) {
+    assertScoutAccess(ctx, parent.wallet);
+    assertApiKeyScope(ctx, 'read:bookmarks');
+
+    const rows = await getBookmarkedPlayersWithDetails(parent.wallet, {
+      folderId: args.folderId ?? undefined,
+    });
+    const page = paginate(rows, args.first, args.after);
+    const nodes = await Promise.all(
+      page.nodes.map(async (row) => {
+        const player = await ctx.loaders.player.load(row.player_id);
+        return {
+          ...row,
+          player: player ? serializePlayer(player) : null,
+        };
+      }),
+    );
+    return { nodes, pageInfo: page.pageInfo };
+  },
+
+  /**
+   * Scout.bookmarkFolders — delegates to the REST folder listing service.
+   */
+  async bookmarkFolders(parent: { wallet: string }, _args: unknown, ctx: GraphQLContext) {
+    assertScoutAccess(ctx, parent.wallet);
+    assertApiKeyScope(ctx, 'read:bookmarks');
+    return getBookmarkFoldersWithCounts(parent.wallet);
+  },
+
+  /**
+   * Scout.savedSearches — delegates to the REST saved-search listing service.
+   */
+  async savedSearches(parent: { wallet: string }, _args: unknown, ctx: GraphQLContext) {
+    assertScoutAccess(ctx, parent.wallet);
+    assertApiKeyScope(ctx, 'read:saved_searches');
+    return getSavedSearchesForScout(parent.wallet);
+  },
+
+  /**
+   * Scout.recommendations(first, after) — delegates to the REST
+   * recommendation builder and batch-loads player details.
+   */
+  async recommendations(
+    parent: { wallet: string },
+    args: { first?: number | null; after?: string | null },
+    ctx: GraphQLContext,
+  ) {
+    assertScoutAccess(ctx, parent.wallet);
+    assertApiKeyScope(ctx, 'read:recommendations');
+
+    const rows = await getRecommendationsForScout(parent.wallet);
+    const page = paginate(rows, args.first, args.after);
+    const nodes = await Promise.all(
+      page.nodes.map(async (row) => {
+        const player = await ctx.loaders.player.load(row.player_id);
+        return {
+          ...row,
+          player: player ? serializePlayer(player) : null,
+        };
+      }),
+    );
+    return { nodes, pageInfo: page.pageInfo };
   },
 };
 
 export const resolvers = {
   Query,
   Player,
+  Scout,
 };

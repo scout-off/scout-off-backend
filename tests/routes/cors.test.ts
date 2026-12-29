@@ -143,4 +143,39 @@ describe('CORS origin allowlist', () => {
       .set('Access-Control-Request-Method', 'GET');
     expect(res.headers['access-control-allow-origin']).toBeUndefined();
   });
+
+  const varyTokens = (res: request.Response): string[] =>
+    String(res.headers['vary'] ?? '')
+      .split(',')
+      .map((token) => token.trim().toLowerCase())
+      .filter(Boolean);
+
+  it('sets Vary: Origin for allowed origins on uncompressed responses', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ALLOWED_ORIGINS = ALLOWED;
+
+    const { default: app } = await import('../../src/app');
+    const res = await request(app).get('/health').set('Origin', ALLOWED);
+    expect(res.headers['access-control-allow-origin']).toBe(ALLOWED);
+    expect(varyTokens(res)).toContain('origin');
+  });
+
+  it('preserves Vary: Origin alongside Accept-Encoding on compressed responses', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ALLOWED_ORIGINS = ALLOWED;
+
+    const { default: app } = await import('../../src/app');
+    const res = await request(app)
+      .get('/api/version')
+      .set('Origin', ALLOWED)
+      .set('Accept-Encoding', 'gzip');
+
+    expect(res.headers['access-control-allow-origin']).toBe(ALLOWED);
+
+    const tokens = varyTokens(res);
+    expect(tokens).toContain('origin');
+    expect(tokens).toContain('accept-encoding');
+    // No duplicate tokens in Vary.
+    expect(new Set(tokens).size).toBe(tokens.length);
+  });
 });

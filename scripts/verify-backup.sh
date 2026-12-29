@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# verify-backup.sh — Confirm a SQLite backup is restorable.
+# verify-backup.sh — Confirm a SQLite or PostgreSQL backup is restorable.
 #
-# Copies the backup to a scratch directory, runs PRAGMA integrity_check, and
-# optionally compares row counts for key tables (players, migrations, events)
+# SQLite: copies the backup to a scratch directory, runs PRAGMA integrity_check,
+# and optionally compares row counts for key tables (players, migrations, events)
 # against expected values captured at backup time.
+#
+# PostgreSQL (DB_DRIVER=postgres): restores the custom-format dump into a
+# throwaway database, runs `npm run db:migrate:status`, and validates key-table
+# row counts, the audit hash chain (src/services/auditChainVerifier.ts) and the
+# migration checksum table.
 #
 # Environment variables:
 #   BACKUP_FILE       Path or URI to the backup (local, s3://…, or gs://…)
+#   DB_DRIVER         'sqlite' (default) or 'postgres'
+#   DATABASE_URL      Postgres connection string (or standard PG* env vars)
 #   COUNTS_FILE       Optional sidecar with players/events/migrations counts
 #   EXPECT_PLAYERS    Optional expected row count (overrides COUNTS_FILE)
 #   EXPECT_EVENTS     Optional expected row count (overrides COUNTS_FILE)
@@ -17,6 +24,8 @@
 # Usage:
 #   ./scripts/verify-backup.sh /var/backups/scout-off/scout-off-20250720T120000Z.db
 #   ./scripts/verify-backup.sh s3://my-bucket/scout-off-backups/scout-off-20250720T120000Z.db
+#   DB_DRIVER=postgres BACKUP_FILE=/var/backups/scout-off/scout-off-20250720T120000Z.dump \
+#     ./scripts/verify-backup.sh
 #   COUNTS_FILE=/var/backups/scout-off/scout-off-20250720T120000Z.db.counts \
 #     ./scripts/verify-backup.sh /var/backups/scout-off/scout-off-20250720T120000Z.db
 #
@@ -29,6 +38,7 @@ set -euo pipefail
 SCRIPT_NAME="verify-backup"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKUP_FILE="${BACKUP_FILE:-${1:-}}"
+DB_DRIVER="${DB_DRIVER:-sqlite}"
 COUNTS_FILE="${COUNTS_FILE:-}"
 EXPECT_PLAYERS="${EXPECT_PLAYERS:-}"
 EXPECT_EVENTS="${EXPECT_EVENTS:-}"
@@ -240,36 +250,153 @@ verify_row_counts() {
   local db_path="$1"
   local actual_players actual_events actual_migrations
 
-  if [[ -z "${EXPECT_PLAYERS}${EXPECT_EVENTS}${EXPECT_MIGRATIONS}" ]]; then
-    log "No expected row counts provided; skipping table spot-checks."
-    return
+  if [[ -n "${EXPECT_PLAYERS}" ]]; then
+    actual_players="$(table_count "${db_path}" players)"
+    if [[ "${actual_players}" != "${EXPECT_PLAYERS}" ]]; then
+      fail "Row count mismatch for players: expected ${EXPECT_PLAYERS}, got ${actual_players}"
+    fi
+    log "players row count matches (${actual_players})."
   fi
 
-  actual_players="$(table_count "${db_path}" "players")"
-  actual_events="$(table_count "${db_path}" "events")"
-  actual_migrations="$(table_count "${db_path}" "migrations")"
+  if [[ -n "${EXPECT_EVENTS}" ]]; then
+    actual_events="$(table_count "${db_path}" events)"
+    if [[ "${actual_events}" != "${EXPECT_EVENTS}" ]]; then
+      fail "Row count mismatch for events: expected ${EXPECT_EVENTS}, got ${actual_events}"
+    fi
+    log "events row count matches (${actual_events})."
+  fi
+
+  if [[ -n "${EXPECT_MIGRATIONS}" ]]; then
+    actual_migrations="$(table_count "${db_path}" migrations)"
+    if [[ "${actual_migrations}" != "${EXPECT_MIGRATIONS}" ]]; then
+      fail "Row count mismatch for migrations: expected ${EXPECT_MIGRATIONS}, got ${actual_migrations}"
+    fi
+    log "migrations row count matches (${actual_migrations})."
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# PostgreSQL verification
+# ---------------------------------------------------------------------------
+
+require_postgres_tools() {
+  if ! command -v pg_restore &>/dev/null; then
+    fail "'pg_restore' is required to verify PostgreSQL backups."
+  fi
+  if ! command -v psql &>/dev/null; then
+    fail "'psql' is required to verify PostgreSQL backups."
+  fi
+}
+
+pg_psql() {
+  local db_url="$1"
+  shift
+  psql "${db_url}" -v ON_ERROR_STOP=1 -At "$@"
+}
+
+verify_postgres_backup() {
+  require_postgres_tools
+
+  local base_url="${DATABASE_URL:-}"
+  if [[ -z "${base_url}" ]]; then
+    fail "DATABASE_URL (or standard PG* env vars) must be set to verify a PostgreSQL backup."
+  fi
+
+  local scratch_dump="${SCRATCH_DIR}/backup.dump"
+  if [[ "${BACKUP_FILE}" == s3://* ]]; then
+    command -v aws &>/dev/null || fail "'aws' CLI not found to fetch S3 backup."
+    aws s3 cp "${BACKUP_FILE}" "${scratch_dump}" || fail "Failed to download backup from S3: ${BACKUP_FILE}"
+  elif [[ "${BACKUP_FILE}" == gs://* ]]; then
+    command -v gsutil &>/dev/null || fail "'gsutil' not found to fetch GCS backup."
+    gsutil cp "${BACKUP_FILE}" "${scratch_dump}" || fail "Failed to download backup from GCS: ${BACKUP_FILE}"
+  else
+    [[ -f "${BACKUP_FILE}" ]] || fail "Backup file not found: ${BACKUP_FILE}"
+    cp "${BACKUP_FILE}" "${scratch_dump}" || fail "Failed to copy backup to scratch location."
+  fi
+
+  verify_sha256_manifest "${scratch_dump}"
+
+  # Build a throwaway database URL by swapping the database name.
+  local throwaway_db="verify_restore_$$_$(date +%s)"
+  local admin_url throwaway_url
+  if [[ "${base_url}" == *\?* ]]; then
+    admin_url="${base_url%%\?*}"
+    admin_url="${admin_url%/*}/postgres?${base_url#*\?}"
+    throwaway_url="${base_url%%\?*}"
+    throwaway_url="${throwaway_url%/*}/${throwaway_db}?${base_url#*\?}"
+  else
+    admin_url="${base_url%/*}/postgres"
+    throwaway_url="${base_url%/*}/${throwaway_db}"
+  fi
+
+  log "Creating throwaway database '${throwaway_db}'..."
+  pg_psql "${admin_url}" -c "CREATE DATABASE \"${throwaway_db}\";" >/dev/null \
+    || fail "Failed to create throwaway database '${throwaway_db}'."
+
+  local restore_status=0
+  pg_restore --no-owner --no-privileges --dbname="${throwaway_url}" "${scratch_dump}" \
+    || restore_status=$?
+  if [[ "${restore_status}" -ne 0 ]]; then
+    pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true
+    fail "pg_restore failed (exit ${restore_status}) for '${BACKUP_FILE}'."
+  fi
+  log "pg_restore completed into throwaway database."
+
+  # Run migration status against the restored database.
+  if [[ -f "${SCRIPT_DIR}/../package.json" ]]; then
+    ( cd "${SCRIPT_DIR}/.." && DATABASE_URL="${throwaway_url}" npm run --silent db:migrate:status ) \
+      || { pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true; fail "db:migrate:status failed against restored database."; }
+    log "db:migrate:status passed against restored database."
+  else
+    log "package.json not found; skipping db:migrate:status."
+  fi
+
+  # Integrity: key-table row counts.
+  local actual_players actual_events actual_migrations
+  actual_players="$(pg_psql "${throwaway_url}" -c "SELECT COUNT(*) FROM players;" 2>/dev/null || echo 0)"
+  actual_events="$(pg_psql "${throwaway_url}" -c "SELECT COUNT(*) FROM events;" 2>/dev/null || echo 0)"
+  actual_migrations="$(pg_psql "${throwaway_url}" -c "SELECT COUNT(*) FROM migrations;" 2>/dev/null || echo 0)"
+  log "Restored row counts: players=${actual_players} events=${actual_events} migrations=${actual_migrations}"
 
   if [[ -n "${EXPECT_PLAYERS}" && "${actual_players}" != "${EXPECT_PLAYERS}" ]]; then
-    fail "players row count mismatch for '${BACKUP_FILE}': expected ${EXPECT_PLAYERS}, got ${actual_players}"
+    pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true
+    fail "Row count mismatch for players: expected ${EXPECT_PLAYERS}, got ${actual_players}"
   fi
-
   if [[ -n "${EXPECT_EVENTS}" && "${actual_events}" != "${EXPECT_EVENTS}" ]]; then
-    fail "events row count mismatch for '${BACKUP_FILE}': expected ${EXPECT_EVENTS}, got ${actual_events}"
+    pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true
+    fail "Row count mismatch for events: expected ${EXPECT_EVENTS}, got ${actual_events}"
   fi
-
   if [[ -n "${EXPECT_MIGRATIONS}" && "${actual_migrations}" != "${EXPECT_MIGRATIONS}" ]]; then
-    fail "migrations row count mismatch for '${BACKUP_FILE}': expected ${EXPECT_MIGRATIONS}, got ${actual_migrations}"
+    pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true
+    fail "Row count mismatch for migrations: expected ${EXPECT_MIGRATIONS}, got ${actual_migrations}"
   fi
 
-  log "Row-count spot-check passed (players=${actual_players}, events=${actual_events}, migrations=${actual_migrations})."
+  # Integrity: migration checksum table.
+  local checksum_count
+  checksum_count="$(pg_psql "${throwaway_url}" -c "SELECT COUNT(*) FROM migrations WHERE checksum IS NOT NULL;" 2>/dev/null || echo 0)"
+  if [[ "${checksum_count}" -eq 0 && "${actual_migrations}" -gt 0 ]]; then
+    pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true
+    fail "Migration checksum table is empty despite ${actual_migrations} migrations."
+  fi
+  log "Migration checksum table verified (${checksum_count} checksummed rows)."
+
+  # Integrity: audit hash-chain verification.
+  if [[ -f "${SCRIPT_DIR}/../src/services/auditChainVerifier.ts" ]]; then
+    ( cd "${SCRIPT_DIR}/.." && DATABASE_URL="${throwaway_url}" npm run --silent verify:audit-chain ) \
+      || { pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true; fail "Audit hash-chain verification failed against restored database."; }
+    log "Audit hash-chain verification passed."
+  else
+    log "auditChainVerifier.ts not found; skipping audit hash-chain verification."
+  fi
+
+  pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true
+  log "PostgreSQL backup verified successfully."
 }
 
 main() {
   if [[ -z "${BACKUP_FILE}" ]]; then
-    fail "BACKUP_FILE is required. Pass a local path or s3:// / gs:// URI as the first argument."
+    fail "Usage: $0 <backup-file> (or set BACKUP_FILE)."
   fi
-
-  require_sqlite3
 
   if [[ -z "${SCRATCH_DIR}" ]]; then
     SCRATCH_DIR="$(mktemp -d)"
@@ -278,17 +405,21 @@ main() {
     mkdir -p "${SCRATCH_DIR}"
   fi
 
+  if [[ "${DB_DRIVER}" == "postgres" || "${DB_DRIVER}" == "postgresql" ]]; then
+    verify_postgres_backup
+    return
+  fi
+
+  require_sqlite3
   load_expected_counts
 
-  log "Verifying backup '${BACKUP_FILE}' (scratch: ${SCRATCH_DIR})"
+  local scratch_backup
+  scratch_backup="$(fetch_backup_to_scratch)"
+  verify_sha256_manifest "${scratch_backup}"
+  verify_integrity "${scratch_backup}"
+  verify_row_counts "${scratch_backup}"
 
-  local scratch_db
-  scratch_db="$(fetch_backup_to_scratch)"
-  verify_sha256_manifest "${scratch_db}"
-  verify_integrity "${scratch_db}"
-  verify_row_counts "${scratch_db}"
-
-  log "Backup verification succeeded: ${BACKUP_FILE}"
+  log "Backup verified successfully: ${BACKUP_FILE}"
 }
 
 main "$@"

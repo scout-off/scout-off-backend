@@ -13,7 +13,6 @@
  */
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import fetch from 'node-fetch';
 import net from 'net';
 import {
   createWebhookSubscription,
@@ -33,6 +32,7 @@ import { logger } from '../utils/logger';
 import config from '../config';
 import type { ContractEventType } from '../types';
 import { WebhookSubscriptionLimitError } from '../utils/scoutResourceLimits';
+import { httpRequest } from '../utils/httpClient';
 
 // ─── Known event types ────────────────────────────────────────────────────────
 
@@ -98,6 +98,11 @@ export type UpdateWebhookRequest = z.infer<typeof updateWebhookSchema>;
  * rotation (#686) — long enough for a subscriber to swap in the new secret.
  */
 const WEBHOOK_SECRET_ROTATION_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Timeout for the outbound test ping sent by the test/reactivate endpoints.
+ */
+const WEBHOOK_TEST_TIMEOUT_MS = 10_000;
 
 /**
  * SSRF guard for a caller-supplied webhook URL, mirroring the rules the
@@ -474,6 +479,13 @@ export async function testWebhook(req: Request, res: Response, next: NextFunctio
       return;
     }
 
+    // Re-validate the stored URL against the SSRF guard before dialing out.
+    const rejection = webhookUrlRejectionReason(row.url);
+    if (rejection) {
+      res.status(400).json({ success: false, error: rejection });
+      return;
+    }
+
     const payload = { event: 'test', timestamp: new Date().toISOString() };
     const rawBody = JSON.stringify(payload);
     const plainSecret = decryptWebhookSecret(row.secret);
@@ -488,7 +500,7 @@ export async function testWebhook(req: Request, res: Response, next: NextFunctio
     const signatureHeader = legacy ?? versioned;
 
     try {
-      const response = await fetch(row.url, {
+      const response = await httpRequest(row.url, {
         method: 'POST',
         body: rawBody,
         headers: {
@@ -498,6 +510,7 @@ export async function testWebhook(req: Request, res: Response, next: NextFunctio
           // Also send the versioned header
           'X-Webhook-Signature-V1': versioned,
         },
+        timeoutMs: WEBHOOK_TEST_TIMEOUT_MS,
       });
 
       if (!response.ok) {

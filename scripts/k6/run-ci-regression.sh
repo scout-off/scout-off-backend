@@ -14,6 +14,13 @@ mkdir -p "$RESULT_DIR"
 JWT_SECRET='ci-performance-test-secret-not-for-deployments'
 CONTRACT_ID='CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4'
 SCOUT_WALLET='GFAZQXNK3BFMN7XRVGBAEZI3BYWDXHZVJBDG5AXBLYMN6VJXVHAJBGZE'
+# Additional seeded scouts used to exercise cold-cache paths (each wallet has
+# its own cache entry, so varying wallets forces cache misses).
+SCOUT_WALLETS=(
+  'GFAZQXNK3BFMN7XRVGBAEZI3BYWDXHZVJBDG5AXBLYMN6VJXVHAJBGZE'
+  'GBVNNPOFVV2YNXSQXDJPTHQJQJXQJQJQJQJQJQJQJQJQJQJQJQJQJQJQJQJQJQJQJQ'
+  'GC3C4AKRBQLHOJ45U4XG35ESVWRDECWO5XLDGYADO6DPR3L7KIDVUMML'
+)
 APP_PID=''
 
 cleanup() {
@@ -37,8 +44,13 @@ seed_database() {
       JWT_SECRET="$JWT_SECRET" \
       CONTRACT_ID="$CONTRACT_ID" \
       INDEXER_ENABLED=false \
-      npm run seed -- --only players,subscriptions
+      npm run seed -- --only players,subscriptions,scout-preferences
   )
+}
+
+build_scout_jwt() {
+  local wallet="$1"
+  JWT_SECRET="$JWT_SECRET" SCOUT_WALLET="$wallet" node -e "process.stdout.write(require('jsonwebtoken').sign({sub:process.env.SCOUT_WALLET,role:'scout'}, process.env.JWT_SECRET, {expiresIn:'1h'}))"
 }
 
 start_app() {
@@ -92,15 +104,23 @@ stop_app() {
 run_profile() {
   local base_url="$1"
   local output="$2"
+  local scout_wallets_csv
+  scout_wallets_csv="$(IFS=,; echo "${SCOUT_WALLETS[*]}")"
+  local scout_jwts_csv
+  scout_jwts_csv="$(for w in "${SCOUT_WALLETS[@]}"; do build_scout_jwt "$w"; echo; done | paste -sd, -)"
   # subscription_status is intentionally excluded because it queries Soroban
   # RPC and would make this local, seeded profile depend on external network state.
+  # scout_recommendations and scout_dashboard stub Soroban RPC via SOROBAN_RPC_URL
+  # pointing at a closed local port, matching the other scenarios.
   K6_PROFILE=ci \
-  K6_SCENARIO='auth_flow,player_list,player_profile,sse_stream,admin_stats' \
+  K6_SCENARIO='auth_flow,player_list,player_profile,sse_stream,admin_stats,scout_recommendations,scout_dashboard' \
   K6_BASE_URL="$base_url" \
   K6_PLAYER_ID=seed-player-001 \
   K6_SCOUT_WALLET="$SCOUT_WALLET" \
+  K6_SCOUT_WALLETS="$scout_wallets_csv" \
+  K6_SCOUT_JWTS="$scout_jwts_csv" \
   TEST_ADMIN_JWT="$(JWT_SECRET="$JWT_SECRET" node -e "process.stdout.write(require('jsonwebtoken').sign({sub:'GADMINPERF',role:'admin'}, process.env.JWT_SECRET, {expiresIn:'1h'}))")" \
-  TEST_SCOUT_JWT="$(JWT_SECRET="$JWT_SECRET" SCOUT_WALLET="$SCOUT_WALLET" node -e "process.stdout.write(require('jsonwebtoken').sign({sub:process.env.SCOUT_WALLET,role:'scout'}, process.env.JWT_SECRET, {expiresIn:'1h'}))")" \
+  TEST_SCOUT_JWT="$(build_scout_jwt "$SCOUT_WALLET")" \
     k6 run --summary-export "$output" "$CANDIDATE_DIR/scripts/k6/suite.js"
 }
 

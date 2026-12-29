@@ -51,6 +51,9 @@ jobs:
       - name: Check WASM sizes against budgets
         run: node scripts/check-contract-wasm-size.js
 
+      - name: Check contract event drift against backend
+        run: node scripts/check-contract-event-drift.cjs
+
       # contracts/.cargo/config.toml sets wasm32-unknown-unknown as the
       # default build target for this workspace, so host-target commands
       # must pass --target explicitly or they'll silently try to build (and

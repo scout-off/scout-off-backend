@@ -7,12 +7,16 @@ import {
 } from '../db';
 import { inFlightLock } from '../utils/inflightLock';
 import { logger } from '../utils/logger';
+import config from '../config';
+import { ErrorCode } from '../utils/errorCodes';
 
 /**
  * How long (ms) to wait for an in-progress duplicate to complete before
  * giving up and returning a 409 to the second caller.
+ *
+ * Configurable via IDEMPOTENCY_IN_PROGRESS_WAIT_MS (default 5_000 ms).
  */
-const IN_PROGRESS_WAIT_MS = 5_000;
+const IN_PROGRESS_WAIT_MS = config.IDEMPOTENCY_IN_PROGRESS_WAIT_MS;
 const MAX_IDEMPOTENCY_KEY_BYTES = 255;
 /**
  * Set to `true` on responses served from the idempotency store instead of a
@@ -32,6 +36,14 @@ export interface IdempotencyOptions {
    * Return null to opt a particular request out of fingerprint checks.
    */
   requestFingerprint?: (req: Request) => string | null;
+  /**
+   * Behaviour when the idempotency store is unavailable (DB read/claim/update
+   * errors). `'closed'` (default) refuses the request with a 503 so a
+   * money-moving / on-chain handler is never re-executed without idempotency
+   * protection. `'open'` preserves the legacy best-effort behaviour and lets
+   * the request through.
+   */
+  failureMode?: 'open' | 'closed';
 }
 
 /**
@@ -115,14 +127,19 @@ async function handleIdempotency(
   }
 
   const requestFingerprint = options?.requestFingerprint ? options.requestFingerprint(req) : null;
+  const failureMode = options?.failureMode ?? 'closed';
 
   // ── Step 1: check for an existing record ─────────────────────────────────
   let existingRecord;
   try {
     existingRecord = await getIdempotencyRecord(trimmedKey);
   } catch (err) {
-    // DB read failure is non-fatal; fall through and process normally.
     logger.warn(`[idempotency] cache_lookup_error key=${trimmedKey} err=${(err as Error).message}`);
+    if (failureMode === 'closed') {
+      respondStoreUnavailable(res);
+      return;
+    }
+    // DB read failure is non-fatal in 'open' mode; process normally.
     next();
     return;
   }
@@ -135,7 +152,7 @@ async function handleIdempotency(
         res.status(409).json({
           success: false,
           error: 'Idempotency key was already used with a different request',
-          code: 'CONFLICT',
+          code: ErrorCode.CONFLICT,
         });
         return;
       }
@@ -156,8 +173,12 @@ async function handleIdempotency(
   try {
     claimed = await claimIdempotencyKey(trimmedKey, requestFingerprint);
   } catch (err) {
-    // DB claim failure is non-fatal; process normally without idempotency.
     logger.warn(`[idempotency] claim_error key=${trimmedKey} err=${(err as Error).message}`);
+    if (failureMode === 'closed') {
+      respondStoreUnavailable(res);
+      return;
+    }
+    // DB claim failure is non-fatal in 'open' mode; process normally.
     next();
     return;
   }
@@ -171,10 +192,14 @@ async function handleIdempotency(
     try {
       existingRecord = await getIdempotencyRecord(trimmedKey);
     } catch (err) {
-      // DB read failure is non-fatal; process normally without idempotency.
       logger.warn(
         `[idempotency] cache_lookup_error_after_claim key=${trimmedKey} err=${(err as Error).message}`,
       );
+      if (failureMode === 'closed') {
+        respondStoreUnavailable(res);
+        return;
+      }
+      // DB read failure is non-fatal in 'open' mode; process normally.
       next();
       return;
     }
@@ -324,7 +349,7 @@ function waitForCompletion(key: string, res: Response, requestFingerprint: strin
           res.status(409).json({
             success: false,
             error: 'Idempotency key was already used with a different request',
-            code: 'CONFLICT',
+            code: ErrorCode.CONFLICT,
           });
           return;
         }

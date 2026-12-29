@@ -104,6 +104,50 @@ Protects the validator milestone submission endpoint against evidence upload flo
 
 **Interaction with per-player rate limits:** This caller-level limiter works in tandem with the per-player rate limiter (`MILESTONE_PLAYER_RATE_WINDOW_MS` / `MILESTONE_PLAYER_RATE_MAX`, default 10 submissions per player per hour, issue #1137). A validator submitting evidence is checked against both: their own burst rate (`MILESTONE_RATE_*`) and the target player's submission limit.
 
+### 5. Expensive Scout Read Rate Limiter
+
+Some scout read endpoints are far more expensive than the rest of the API:
+recommendations score up to 10,000 players on a cache miss, running a saved
+search performs two player queries, and the dashboard performs several
+unbounded queries plus a Soroban simulation. These endpoints get a dedicated
+per-account budget on top of the global per-IP limiter, so a single
+authenticated wallet (or a leaked API key) cannot drive sustained heavy load
+and cannot defeat the recommendations cache by cycling `pageSize`/cursor values.
+
+**Namespaces:** `scout:recommendations`, `scout:saved-search-run`, `scout:dashboard`
+
+**Keying:** The limiter is keyed by the authenticated account rather than the
+client IP — `wallet:<account>` for JWT-authenticated requests, or
+`apikey:<id>` when the request is authenticated with an API key. Requests that
+carry no authenticated identity fall back to the global per-IP limiter only.
+
+**Configuration:**
+
+- `SCOUT_EXPENSIVE_RATE_WINDOW_MS`: Time window in milliseconds (default: `60000` = 1 minute)
+- `SCOUT_EXPENSIVE_RATE_MAX`: Max requests per account and endpoint group per window (default: `30`)
+
+**Example:** With defaults, each wallet can make up to 30 requests per minute
+to each expensive scout endpoint group, independent of how many IPs it uses.
+
+**Where applied:**
+
+- `GET /api/scout/recommendations` — namespace `scout:recommendations`
+- `POST /api/scout/saved-searches/:id/run` — namespace `scout:saved-search-run`
+- `GET /api/scout/dashboard` — namespace `scout:dashboard`
+
+**Isolation:** Each endpoint group has its own namespace and each wallet has
+its own counter within that namespace. Two wallets behind the same IP each get
+their own full budget, and exhausting one endpoint group (e.g. recommendations)
+does not consume the budget of another (e.g. dashboard). Counters are shared
+across instances when Redis is configured, and fail open like every other
+limiter.
+
+**429 response:** Exceeding the limit returns `429` with the standard error
+body (`{ "success": false, "error": "Too many requests, please try again later" }`)
+plus `Retry-After` (seconds until the window resets) and the `RateLimit-*`
+headers (`RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`)
+consistent with the rest of the API.
+
 ## Namespacing & Isolation
 
 Rate limit namespaces are completely isolated — they do not share counters. This prevents spurious interactions:
@@ -189,6 +233,8 @@ try {
 - `RATE_LIMIT_MAX=60`
 - `AUTH_RATE_LIMIT_MAX=5`
 - `AUTH_RATE_LIMIT_IP_MAX=60`
+- `SCOUT_EXPENSIVE_RATE_WINDOW_MS=60000`
+- `SCOUT_EXPENSIVE_RATE_MAX=30`
 
 **Test** (`NODE_ENV=test`):
 
@@ -210,6 +256,8 @@ try {
 - `MILESTONE_RATE_WINDOW_MS=60000`
 - `MILESTONE_RATE_MAX=10`
 - `AUTH_RATE_LIMIT_IP_MAX=60`
+- `SCOUT_EXPENSIVE_RATE_WINDOW_MS=60000`
+- `SCOUT_EXPENSIVE_RATE_MAX=30`
 
 ### Adjusting Limits
 
@@ -229,6 +277,16 @@ AUTH_RATE_LIMIT_WINDOW_MS=300000  # 5-minute window instead of 1-minute
 ```
 
 This allows only 3 requests per endpoint, per account, per 5 minutes.
+
+**To tighten expensive scout read limits:**
+
+```env
+SCOUT_EXPENSIVE_RATE_MAX=10
+SCOUT_EXPENSIVE_RATE_WINDOW_MS=300000  # 5-minute window instead of 1-minute
+```
+
+This allows only 10 requests per wallet, per expensive scout endpoint group,
+per 5 minutes.
 
 **To disable rate limiting entirely (not recommended):**
 
@@ -294,6 +352,9 @@ All other endpoints are subject to rate limiting:
 - `POST /api/auth/token`
 - `GET /api/validators`
 - `POST /api/validators/milestone` (governed by `MILESTONE_RATE_*` and `MILESTONE_PLAYER_RATE_*`)
+- `GET /api/scout/recommendations` (governed by `SCOUT_EXPENSIVE_RATE_*`, keyed per wallet)
+- `POST /api/scout/saved-searches/:id/run` (governed by `SCOUT_EXPENSIVE_RATE_*`, keyed per wallet)
+- `GET /api/scout/dashboard` (governed by `SCOUT_EXPENSIVE_RATE_*`, keyed per wallet)
 - `POST /api/admin/*` (high-value operations — consider stricter limits)
 - Any endpoint not explicitly exempted
 
@@ -322,6 +383,7 @@ All other endpoints are subject to rate limiting:
 - `rateLimit(options)` — Global IP-based limiter middleware
 - `walletRateLimit(options)` — Per-wallet limiter middleware
 - `authRateLimit()` — Auth-specific limiter (stricter)
+- `scoutExpensiveRateLimit(namespace)` — Per-account limiter for the expensive scout read endpoints
 
 **State storage:** In-memory `Map<string, { count, resetAt }>` (per-instance)
 
@@ -385,6 +447,23 @@ if (!entry || now >= entry.resetAt) {
 1. Verify JWT is being validated before the wallet limiter
 2. Check middleware order in router
 3. Review config for wallet vs. IP thresholds
+
+### Expensive scout endpoints not rate-limited per wallet
+
+**Symptom:** A single wallet can hammer recommendations, saved-search run, or
+the dashboard without hitting 429.
+
+**Causes:**
+
+1. `req.account` not being set (JWT not authenticated before the limiter)
+2. `SCOUT_EXPENSIVE_RATE_MAX` set very high or the window set very wide
+3. Fail-open due to a store error
+
+**Solution:**
+
+1. Verify authentication middleware runs before `scoutExpensiveRateLimit`
+2. Review `SCOUT_EXPENSIVE_RATE_MAX` / `SCOUT_EXPENSIVE_RATE_WINDOW_MS`
+3. Check logs for `[rateLimit] error:` entries
 
 ## References
 

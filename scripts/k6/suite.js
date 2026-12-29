@@ -28,6 +28,8 @@ import subscriptionStatusVU from './scenarios/subscription-status.js';
 import sseStreamVU from './scenarios/sse-stream.js';
 import adminStatsVU from './scenarios/admin-stats.js';
 import scoutWritesVU from './scenarios/scout-writes.js';
+import scoutRecommendationsVU from './scenarios/scout-recommendations.js';
+import scoutDashboardVU from './scenarios/scout-dashboard.js';
 
 // Re-export each VU function under the name referenced by its scenario's `exec` field.
 export const authFlow = authFlowVU;
@@ -37,6 +39,8 @@ export const subscriptionStatus = subscriptionStatusVU;
 export const sseStream = sseStreamVU;
 export const adminStats = adminStatsVU;
 export const scoutWrites = scoutWritesVU;
+export const scoutRecommendations = scoutRecommendationsVU;
+export const scoutDashboard = scoutDashboardVU;
 
 // ── Scenario filter (optional) ───────────────────────────────────────────────
 
@@ -102,6 +106,20 @@ export const options = {
           'http_req_failed{scenario:scout_writes}': ['rate<0.01'],
           scout_write_errors: ['count<5'],
           scout_write_5xx_rate: ['rate<0.01'],
+        }
+      : {}),
+    ...(enabled('scout_recommendations')
+      ? {
+          'http_req_duration{scenario:scout_recommendations}': ['p(95)<800', 'p(99)<1500'],
+          'http_req_failed{scenario:scout_recommendations}': ['rate<0.01'],
+          scout_recommendations_errors: ['count<1'],
+        }
+      : {}),
+    ...(enabled('scout_dashboard')
+      ? {
+          'http_req_duration{scenario:scout_dashboard}': ['p(95)<600', 'p(99)<1200'],
+          'http_req_failed{scenario:scout_dashboard}': ['rate<0.01'],
+          scout_dashboard_errors: ['count<1'],
         }
       : {}),
   },
@@ -197,6 +215,32 @@ export const options = {
           },
         }
       : {}),
+
+    // ── Scenario 8: Scout recommendations (warm + cold cache) — p95 < 800 ms ──
+    ...(enabled('scout_recommendations')
+      ? {
+          scout_recommendations: {
+            executor: 'constant-vus',
+            exec: 'scoutRecommendations',
+            vus: 10,
+            duration: '60s',
+            tags: { scenario: 'scout_recommendations' },
+          },
+        }
+      : {}),
+
+    // ── Scenario 9: Scout dashboard (warm + cold cache) — p95 < 600 ms ────
+    ...(enabled('scout_dashboard')
+      ? {
+          scout_dashboard: {
+            executor: 'constant-vus',
+            exec: 'scoutDashboard',
+            vus: 10,
+            duration: '60s',
+            tags: { scenario: 'scout_dashboard' },
+          },
+        }
+      : {}),
   },
 };
 
@@ -207,7 +251,7 @@ export function setup() {
   console.log(`[k6] Target: ${__ENV.K6_BASE_URL || 'http://localhost:4000'}`);
   if (SELECTED) console.log(`[k6] Running single scenario: ${SELECTED}`);
   console.log(
-    '[k6] Scenarios: auth_flow, player_list, player_profile, subscription_status, sse_stream, admin_stats, scout_writes',
+    '[k6] Scenarios: auth_flow, player_list, player_profile, subscription_status, sse_stream, admin_stats, scout_writes, scout_recommendations, scout_dashboard',
   );
 }
 

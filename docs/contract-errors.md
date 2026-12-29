@@ -21,7 +21,7 @@ an extra code, or if a pre-existing value changes.
 | 7    | `InsufficientFee`          | `INSUFFICIENT_FUNDS`         | 402  | Insufficient funds                      |
 | 8    | `NotSubscribed`            | `NOT_SUBSCRIBED`             | 402  | Scout has never subscribed              |
 | 9    | `Unauthorized`             | `UNAUTHORIZED`               | 403  | Caller is not authorized                |
-| 10   | `ContractPaused`           | `CONTRACT_PAUSED`            | 503  | Contract is paused                      |
+| 10   | `ContractPaused`           | `CONTRACT_PAUSED`            | 503  | Contract is paused (see below)          |
 | 11   | `Overflow`                 | `INTERNAL_SERVER_ERROR`      | 500  | Arithmetic overflow                     |
 | 12   | `InsufficientSupply`       | `INSUFFICIENT_SUPPLY`        | 409  | Not enough unsold tokens                |
 | 13   | `ValidatorNotRegistered`   | `VALIDATOR_NOT_REGISTERED`   | 403  | Caller is not a registered validator    |
@@ -56,6 +56,46 @@ Service-specific error types (`PaymentError`, `SubscriptionError`,
 `ValidatorActionError`, `ContractActionError`) still classify the codes they
 care about, but the numeric parsing now goes through
 `extractContractErrorCode()` rather than ad-hoc `/#N/` regexes.
+
+## `CONTRACT_PAUSED` (503) and `Retry-After`
+
+A paused contract rejects every state-changing call with `ContractPaused` (code
+10). To avoid burning RPC quota on simulations/submissions that are guaranteed
+to fail, the backend caches the paused state per contract in the
+`contract_state` table. The cache is fed by:
+
+- the on-chain `pause` event (`emit_paused(env, paused)`), decoded per
+  `contract_id` and applied within one poll interval — so a pause performed by
+  another operator, a multisig or another backend instance is picked up without
+  using the admin endpoint;
+- the admin pause/unpause endpoints, which update the row optimistically and
+  are then confirmed by the event;
+- a startup seed that simulates a read of each contract, so a fresh database is
+  correct before any event arrives.
+
+Write paths (subscribe, unlock, milestone submit/approve, player register and
+profile update, token buy, fee withdrawal) check the cached state **before**
+building a transaction and short-circuit with:
+
+- HTTP `503 Service Unavailable`
+- `code: "CONTRACT_PAUSED"`
+- a `Retry-After` header (seconds) telling clients when it is worth retrying
+
+```json
+{
+  "success": false,
+  "error": "Contract is paused",
+  "code": "CONTRACT_PAUSED",
+  "correlationId": "…"
+}
+```
+
+Reads are never blocked by the paused state. Clients should honour
+`Retry-After` and back off rather than retrying immediately. The cached state is
+exposed in `GET /api/health/dependencies` and via the admin contract-state
+endpoint, and transitions emit `contract_paused` / `contract_unpaused` SSE and
+webhook events (see `docs/events.md`). The `scout_off_contract_paused{contract}`
+gauge reports `1` while a contract is paused and `0` otherwise.
 
 ## Adding a variant
 

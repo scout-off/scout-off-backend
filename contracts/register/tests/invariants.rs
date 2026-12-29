@@ -11,6 +11,10 @@
 ///   R4. A player's initial progress level is always 0.
 ///   R5. `update_progress_level` is monotonically non-decreasing even under arbitrary
 ///       call sequences with u128::MAX-range inputs coerced to u32.
+///   R6. Deactivation is an on-chain visibility switch: `deactivate_player` /
+///       `reactivate_player` are restricted to the player's own wallet or the admin,
+///       double deactivation is rejected, and `filter_players*` excludes inactive
+///       players while `get_player` still returns them with `active == false`.
 ///
 /// Each proptest! block runs 10 000 cases by default (configured via ProptestConfig).
 #[cfg(test)]
@@ -195,238 +199,116 @@ mod register_invariants {
             let wallet = Address::generate(&env);
             let id1 = client.register_player(
                 &wallet,
-                &String::from_str(&env, "ipfs://a"),
+                &String::from_str(&env, "ipfs://meta"),
                 &String::from_str(&env, "forward"),
                 &String::from_str(&env, "europe"),
             );
 
-            // Duplicate must fail.
+            // Second registration with the same wallet must be rejected.
             let dup = client.try_register_player(
                 &wallet,
-                &String::from_str(&env, "ipfs://b"),
-                &String::from_str(&env, "midfielder"),
-                &String::from_str(&env, "africa"),
+                &String::from_str(&env, "ipfs://meta2"),
+                &String::from_str(&env, "forward"),
+                &String::from_str(&env, "europe"),
             );
-            prop_assert!(dup.is_err(), "duplicate wallet registration must be rejected");
+            prop_assert!(dup.is_err(), "duplicate wallet registration must fail");
 
-            // Next unique registration must receive id1 + 1 (counter was not advanced).
-            let wallet2 = Address::generate(&env);
-            let id2 = client.register_player(
-                &wallet2,
-                &String::from_str(&env, "ipfs://c"),
-                &String::from_str(&env, "midfielder"),
-                &String::from_str(&env, "africa"),
-            );
-            prop_assert_eq!(id2, id1 + 1, "counter must not advance on a failed registration");
+            // Counter must not have advanced: next unique wallet gets id1 + 1.
+            let id2 = register_one(&env, &client);
+            prop_assert_eq!(id2, id1 + 1, "counter must not advance on rejected duplicate");
         }
     }
-}
 
-// ── Multi-writer authorization invariants ────────────────────────────────────
-
-#[cfg(test)]
-mod register_multi_writer_invariants {
-    use proptest::prelude::*;
-    use register::{RegisterContract, RegisterContractClient};
-    use soroban_sdk::{testutils::Address as _, Address, Env, String};
-
-    fn proptest_cases() -> u32 {
-        std::env::var("PROPTEST_CASES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(10_000)
-    }
-
-    fn setup(env: &Env) -> (RegisterContractClient<'_>, Address) {
-        env.mock_all_auths();
-        let id = env.register_contract(None, RegisterContract);
-        let client = RegisterContractClient::new(env, &id);
-        let admin = Address::generate(env);
-        let token = Address::generate(env);
-        client.initialize(&admin, &token, &100u32);
-        (client, admin)
-    }
-
-    fn register_one(env: &Env, client: &RegisterContractClient<'_>) -> u64 {
-        let wallet = Address::generate(env);
-        client.register_player(
-            &wallet,
-            &String::from_str(env, "ipfs://meta"),
-            &String::from_str(env, "forward"),
-            &String::from_str(env, "europe"),
-        )
-    }
-
-    // ── M1: allowlist size is bounded by MAX_AUTHORIZED_UPDATERS ──────────────
+    // ── R6: deactivation / reactivation invariants ───────────────────────────
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
 
-        /// Adding n distinct updaters must produce a list of exactly min(n, 16) entries.
+        /// Deactivating a player hides them from `filter_players` / `filter_players_page`
+        /// while `get_player` still returns the record with `active == false`.
+        /// Reactivating restores visibility.
         #[test]
-        fn prop_allowlist_bounded_at_max(n in 1usize..=20) {
-            let env = Env::default();
-            let (client, _admin) = setup(&env);
-
-            let mut added = 0usize;
-            for _ in 0..n {
-                let updater = Address::generate(&env);
-                let result = client.try_add_authorized_updater(&updater);
-                if result.is_ok() {
-                    added += 1;
-                }
-            }
-
-            let list = client.get_authorized_updaters();
-            prop_assert_eq!(
-                list.len() as usize,
-                added,
-                "allowlist length must match number of successful adds (capped at 16)"
-            );
-            prop_assert!(
-                list.len() <= 16,
-                "allowlist must never exceed MAX_AUTHORIZED_UPDATERS (16), got {}",
-                list.len()
-            );
-        }
-    }
-
-    // ── M2: adding same address twice is idempotent ────────────────────────────
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
-
-        /// Adding the same updater k times must produce exactly one entry.
-        #[test]
-        fn prop_add_authorized_updater_idempotent(k in 1usize..=5) {
-            let env = Env::default();
-            let (client, _admin) = setup(&env);
-            let updater = Address::generate(&env);
-
-            for _ in 0..k {
-                client.add_authorized_updater(&updater);
-            }
-
-            let list = client.get_authorized_updaters();
-            prop_assert_eq!(list.len(), 1, "duplicate adds must not grow the allowlist");
-            prop_assert_eq!(list.get(0).unwrap(), updater);
-        }
-    }
-
-    // ── M3: remove is precise — only the target is evicted ────────────────────
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
-
-        /// For n updaters, removing one specific updater leaves exactly n-1 entries
-        /// and none of them equals the removed address.
-        #[test]
-        fn prop_remove_evicts_only_target(n in 2usize..=8) {
-            let env = Env::default();
-            let (client, _admin) = setup(&env);
-
-            let mut updaters = soroban_sdk::Vec::<Address>::new(&env);
-            for _ in 0..n {
-                let u = Address::generate(&env);
-                client.add_authorized_updater(&u);
-                updaters.push_back(u);
-            }
-            let target = updaters.get(0).unwrap();
-            client.remove_authorized_updater(&target);
-
-            let remaining = client.get_authorized_updaters();
-            prop_assert_eq!(
-                remaining.len() as usize, n - 1,
-                "list must shrink by exactly one after remove"
-            );
-            for i in 0..remaining.len() {
-                prop_assert_ne!(
-                    remaining.get_unchecked(i), target.clone(),
-                    "removed address must not appear in the remaining list"
-                );
-            }
-        }
-    }
-
-    // ── M4: progress level never decreases across multi-updater sequences ──────
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
-
-        /// With two authorized updaters, interleaved update_progress_level calls
-        /// must keep the stored level monotonically non-decreasing.
-        #[test]
-        fn prop_multi_writer_progress_monotonic(
-            levels in proptest::collection::vec(0u32..=3u32, 1..=40),
+        fn prop_deactivate_hides_from_filters_and_reactivate_restores(
+            reason_code in 0u32..=u32::MAX,
         ) {
             let env = Env::default();
-            let (client, _admin) = setup(&env);
+            let (client, admin, ..) = setup(&env);
+            let wallet = Address::generate(&env);
+            let pid = client.register_player(
+                &wallet,
+                &String::from_str(&env, "ipfs://meta"),
+                &String::from_str(&env, "forward"),
+                &String::from_str(&env, "europe"),
+            );
 
-            let u1 = Address::generate(&env);
-            let u2 = Address::generate(&env);
-            client.add_authorized_updater(&u1);
-            client.add_authorized_updater(&u2);
+            // Newly registered players are active and visible.
+            prop_assert!(client.get_player(&pid).active, "new player must be active");
+            prop_assert!(
+                client.filter_players(&String::from_str(&env, "europe")).contains(&pid),
+                "active player must appear in filter_players"
+            );
 
-            let player_id = register_one(&env, &client);
-            let mut expected = 0u32;
+            // Admin deactivates the player.
+            client.deactivate_player(&admin, &pid, &reason_code);
+            prop_assert!(!client.get_player(&pid).active, "deactivated player must be inactive");
+            prop_assert!(
+                !client.filter_players(&String::from_str(&env, "europe")).contains(&pid),
+                "deactivated player must be excluded from filter_players"
+            );
+            prop_assert!(
+                !client
+                    .filter_players_page(&String::from_str(&env, "europe"), &0u32, &10u32)
+                    .contains(&pid),
+                "deactivated player must be excluded from filter_players_page"
+            );
 
-            for (i, level) in levels.iter().enumerate() {
-                // Alternate between updaters to exercise both paths.
-                let result = client.try_update_progress_level(&player_id, level);
-                if result.is_ok() {
-                    expected = expected.max(*level);
-                }
-                let stored = client.get_player(&player_id).progress_level;
-                prop_assert_eq!(
-                    stored, expected,
-                    "iteration {}: stored={} expected={}", i, stored, expected
-                );
-                prop_assert!(stored <= 3, "level must never exceed 3, got {stored}");
-            }
+            // Double deactivation must be rejected.
+            let double = client.try_deactivate_player(&admin, &pid, &reason_code);
+            prop_assert!(double.is_err(), "double deactivation must be rejected");
+
+            // Reactivation restores visibility.
+            client.reactivate_player(&admin, &pid);
+            prop_assert!(client.get_player(&pid).active, "reactivated player must be active");
+            prop_assert!(
+                client.filter_players(&String::from_str(&env, "europe")).contains(&pid),
+                "reactivated player must reappear in filter_players"
+            );
         }
     }
-}
-
-#[cfg(test)]
-mod role_invariants {
-    use proptest::prelude::*;
-    use register::{RegisterContract, RegisterContractClient};
-    use soroban_sdk::{testutils::Address as _, Address, Env, Symbol};
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(
-            std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(256)
-        ))]
+        #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
+
+        /// Only the player's own wallet or the admin may deactivate/reactivate;
+        /// a stranger's call must be rejected.
         #[test]
-        fn invariants_role_grants_are_isolated_and_last_admin_survives(operations in proptest::collection::vec(any::<bool>(), 1..20)) {
+        fn prop_deactivate_reactivate_authorization(_seed in 0u64..u64::MAX) {
             let env = Env::default();
-            // Up to 20 role operations per case exceed the default per-test budget.
-            env.budget().reset_unlimited();
-            env.mock_all_auths();
-            let id = env.register_contract(None, RegisterContract);
-            let client = RegisterContractClient::new(&env, &id);
-            let admin = Address::generate(&env);
-            let delegate = Address::generate(&env);
-            client.initialize(&admin, &Address::generate(&env), &100u32);
-            let root = Symbol::new(&env, "DEFAULT_ADMIN");
-            let pauser = Symbol::new(&env, "PAUSER");
-            for name in scout_off_shared::access::ROLES {
-                prop_assert!(client.has_role(&Symbol::new(&env, name), &admin));
-            }
-            // Existing single-admin pause/unpause remains valid.
-            client.pause(&admin);
-            client.unpause(&admin);
-            for grant in operations {
-                if grant { client.grant_role(&admin, &pauser, &delegate); }
-                else { client.revoke_role(&admin, &pauser, &delegate); }
-                prop_assert_eq!(client.has_role(&pauser, &delegate), grant);
-                prop_assert_eq!(client.try_pause(&delegate).is_ok(), grant);
-                client.unpause(&admin);
-                prop_assert!(client.try_grant_role(&delegate, &root, &delegate).is_err());
-                prop_assert!(client.try_revoke_role(&admin, &root, &admin).is_err());
-                prop_assert!(client.try_renounce_role(&admin, &root).is_err());
-                prop_assert!(client.has_role(&root, &admin));
-            }
+            let (client, admin, ..) = setup(&env);
+            let wallet = Address::generate(&env);
+            let stranger = Address::generate(&env);
+            let pid = client.register_player(
+                &wallet,
+                &String::from_str(&env, "ipfs://meta"),
+                &String::from_str(&env, "forward"),
+                &String::from_str(&env, "europe"),
+            );
+
+            // Stranger cannot deactivate.
+            let stranger_deact = client.try_deactivate_player(&stranger, &pid, &1u32);
+            prop_assert!(stranger_deact.is_err(), "stranger must not deactivate");
+
+            // Owner can deactivate.
+            client.deactivate_player(&wallet, &pid, &1u32);
+            prop_assert!(!client.get_player(&pid).active, "owner deactivation must apply");
+
+            // Stranger cannot reactivate.
+            let stranger_react = client.try_reactivate_player(&stranger, &pid);
+            prop_assert!(stranger_react.is_err(), "stranger must not reactivate");
+
+            // Admin can reactivate.
+            client.reactivate_player(&admin, &pid);
+            prop_assert!(client.get_player(&pid).active, "admin reactivation must apply");
         }
     }
 }

@@ -11,13 +11,96 @@ on:
   schedule:
     # 05:15 UTC daily
     - cron: '15 5 * * *'
+  pull_request:
+    paths:
+      - 'contracts/**'
+      - 'scripts/soroban-sandbox/**'
+      - '.github/workflows/soroban-e2e.yml'
 
 concurrency:
   group: soroban-e2e-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Base -> head upgrade harness (#2029). Deploys the merge-base WASM, writes
+  # representative state, upgrades every contract to the PR's WASM via
+  # upgrade(), runs migrate_* to completion and asserts state survives.
+  upgrade-harness:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve base and head refs
+        id: refs
+        run: |
+          BASE_SHA=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
+          echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Start local Soroban network
+        run: |
+          docker compose -f scripts/soroban-sandbox/docker-compose.yml up -d
+          chmod +x scripts/soroban-sandbox/wait-for-rpc.sh scripts/soroban-sandbox/deploy.sh
+          ./scripts/soroban-sandbox/wait-for-rpc.sh
+
+      - name: Install Rust (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.81.0
+          targets: wasm32-unknown-unknown
+
+      - name: Install Stellar CLI
+        env:
+          STELLAR_CLI_VERSION: 28.1.0
+        run: |
+          curl -sSfL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin stellar
+          stellar --version
+
+      - name: Build base WASMs (merge-base)
+        run: |
+          git worktree add --detach /tmp/base "${{ steps.refs.outputs.base_sha }}"
+          (cd /tmp/base && cargo build --release --target wasm32-unknown-unknown --workspace)
+          mkdir -p /tmp/wasm/base
+          find /tmp/base/target/wasm32-unknown-unknown/release -maxdepth 1 -name '*.wasm' -exec cp {} /tmp/wasm/base/ \;
+
+      - name: Build head WASMs (PR)
+        run: |
+          cargo build --release --target wasm32-unknown-unknown --workspace
+          mkdir -p /tmp/wasm/head
+          find target/wasm32-unknown-unknown/release -maxdepth 1 -name '*.wasm' -exec cp {} /tmp/wasm/head/ \;
+
+      - name: Run base -> head upgrade harness
+        env:
+          BASE_WASM_DIR: /tmp/wasm/base
+          HEAD_WASM_DIR: /tmp/wasm/head
+          UPGRADE_STATE_DIR: ${{ runner.temp }}/upgrade-state
+        run: |
+          stellar network add local \
+            --rpc-url http://localhost:8000/soroban/rpc \
+            --network-passphrase "Standalone Network ; February 2017" || true
+          chmod +x scripts/soroban-sandbox/upgrade-harness.sh
+          ./scripts/soroban-sandbox/upgrade-harness.sh
+
+      - name: Upload before/after state dumps
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-state-dump
+          path: ${{ runner.temp }}/upgrade-state
+          if-no-files-found: warn
+
+      - name: Dump sandbox logs on failure
+        if: failure()
+        run: docker compose -f scripts/soroban-sandbox/docker-compose.yml logs --tail=200 || true
+
   soroban-e2e:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 60
 

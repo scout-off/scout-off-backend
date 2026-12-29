@@ -107,3 +107,15 @@ export function isoToMillis(iso: string): UnixMillis {
 export function isoToSeconds(iso: string): UnixSeconds {
   return millisToSeconds(isoToMillis(iso));
 }
+
+export function nowMs(): number {
+  return Date.now();
+}
+
+export function secondsAgo(n: number): number {
+  return nowSeconds() - n;
+}
+
+export function daysAgoSeconds(n: number): number {
+  return secondsAgo(n * 24 * 60 * 60);
+}

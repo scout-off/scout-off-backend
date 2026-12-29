@@ -4,6 +4,7 @@ import { ApiResponse } from '../types';
 import { logger } from '../utils/logger';
 import { ErrorCode } from '../utils/errorCodes';
 import { ContractExecutionError, mapContractError } from '../utils/contractErrors';
+import { DbConstraintError } from '../db/driver';
 
 interface HttpError extends Error {
   type?: string;
@@ -117,6 +118,56 @@ export function errorHandler(
       success: false,
       error: mapped.message,
       code: mapped.errorCode,
+      ...(correlationId !== undefined && { correlationId }),
+    });
+    return;
+  }
+
+  // Driver-neutral constraint violations (#2058).
+  // Policy:
+  //   - unique        -> 409 CONFLICT (resource already exists)
+  //   - foreign_key   -> 409 CONFLICT (referenced resource missing / still in use)
+  //   - not_null      -> 422 VALIDATION_ERROR (missing required field)
+  // Raw SQL / constraint internals are never echoed to clients; the detailed
+  // constraint/table names are only logged.
+  if (err instanceof DbConstraintError) {
+    const constraintInfo = [
+      err.kind,
+      err.table ? `table=${err.table}` : undefined,
+      err.constraint ? `constraint=${err.constraint}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    logger.warn(
+      `[error] DbConstraintError ${constraintInfo}${correlationId ? ` correlationId=${correlationId}` : ''}`,
+    );
+
+    let status: number;
+    let code: ErrorCode;
+    let message: string;
+    switch (err.kind) {
+      case 'unique':
+        status = 409;
+        code = ErrorCode.CONFLICT;
+        message = 'A resource with these values already exists';
+        break;
+      case 'foreign_key':
+        status = 409;
+        code = ErrorCode.CONFLICT;
+        message = 'The request references a resource that does not exist or is still in use';
+        break;
+      case 'not_null':
+      default:
+        status = 422;
+        code = ErrorCode.VALIDATION_ERROR;
+        message = 'A required field is missing';
+        break;
+    }
+
+    res.status(status).json({
+      success: false,
+      error: message,
+      code,
       ...(correlationId !== undefined && { correlationId }),
     });
     return;

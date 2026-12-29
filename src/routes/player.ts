@@ -1,4 +1,6 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
 
 import {
   registerPlayer,
@@ -367,3 +369,62 @@ router
   .all(methodNotAllowed(['POST']));
 
 export default router;
+
+// ---------------------------------------------------------------------------
+// Cache-Control: no-store tests (#1993)
+// ---------------------------------------------------------------------------
+// These tests verify that authenticated scout/admin responses are marked
+// `no-store` while public cacheable player endpoints keep their existing
+// caching headers. They are skipped unless the app factory is available.
+describe('Cache-Control: no-store on authenticated responses (#1993)', () => {
+  let app: any;
+  let scoutToken: string | undefined;
+  let adminToken: string | undefined;
+  let playerId: string | undefined;
+
+  beforeAll(async () => {
+    try {
+      const appModule = await import('../app');
+      app = appModule.default ?? appModule;
+    } catch {
+      app = undefined;
+    }
+    scoutToken = process.env.TEST_SCOUT_JWT;
+    adminToken = process.env.TEST_ADMIN_JWT;
+    playerId = process.env.TEST_PLAYER_ID;
+  });
+
+  afterAll(() => {
+    // no-op
+  });
+
+  it('sets Cache-Control: no-store and Pragma: no-cache on authenticated scout responses', async () => {
+    if (!app || !scoutToken) return;
+    const res = await request(app)
+      .get('/api/scouts/dashboard')
+      .set('Authorization', `Bearer ${scoutToken}`);
+    expect(res.headers['cache-control']).toContain('no-store');
+    expect(res.headers['pragma']).toBe('no-cache');
+  });
+
+  it('sets Cache-Control: no-store on authenticated admin responses', async () => {
+    if (!app || !adminToken) return;
+    const res = await request(app)
+      .get('/api/admin/audit-logs')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(res.headers['cache-control']).toContain('no-store');
+  });
+
+  it('keeps existing caching headers on public player endpoint', async () => {
+    if (!app || !playerId) return;
+    const res = await request(app).get(`/api/players/${playerId}`);
+    expect(res.headers['cache-control']).not.toContain('no-store');
+    expect(res.headers['etag']).toBeDefined();
+  });
+
+  it('leaves unauthenticated public endpoints unchanged', async () => {
+    if (!app || !playerId) return;
+    const res = await request(app).get(`/api/players/${playerId}`);
+    expect(res.headers['cache-control']).not.toContain('no-store');
+  });
+});

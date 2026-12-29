@@ -17,6 +17,8 @@ export interface SavedSearchRow {
   filters: string; // JSON string
   created_at: number;
   notify_enabled: number;
+  /** Last modification time (unix seconds); null for rows never updated since migration 043. */
+  updated_at?: number | null;
 }
 
 export async function getAllActiveSavedSearches(): Promise<SavedSearchRow[]> {
@@ -58,10 +60,11 @@ export async function insertSavedSearch(p: {
   filters: string; // pre-serialised JSON
   created_at: number;
   notify_enabled?: number;
+  updated_at?: number;
 }): Promise<number> {
   const sql = `
-    INSERT INTO scout_saved_searches (scout_wallet, name, filters, created_at, notify_enabled)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO scout_saved_searches (scout_wallet, name, filters, created_at, notify_enabled, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
     RETURNING id
   `;
   return timedQueryAsync(sql, async () => {
@@ -71,21 +74,40 @@ export async function insertSavedSearch(p: {
       p.filters,
       p.created_at,
       p.notify_enabled ?? 1,
+      p.updated_at ?? p.created_at,
     ]);
     return info.lastId;
   });
 }
 
 /**
- * List all saved searches for a scout, ordered newest-first.
+ * List saved searches for a scout, ordered newest-first.
+ * Optionally paginated via `limit`/`offset` (both must be non-negative integers).
  */
-export async function getSavedSearchesByScout(scoutWallet: string): Promise<SavedSearchRow[]> {
-  const sql = `
+export async function getSavedSearchesByScout(
+  scoutWallet: string,
+  limit?: number,
+  offset?: number,
+): Promise<SavedSearchRow[]> {
+  const params: (string | number)[] = [scoutWallet];
+  let sql = `
     SELECT * FROM scout_saved_searches
     WHERE scout_wallet = ?
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, id DESC
   `;
-  return timedQueryAsync(sql, () => getDriver().all<SavedSearchRow>(sql, [scoutWallet]));
+  if (limit !== undefined) {
+    sql += ' LIMIT ?';
+    params.push(limit);
+    if (offset !== undefined) {
+      sql += ' OFFSET ?';
+      params.push(offset);
+    }
+  } else if (offset !== undefined) {
+    // SQLite/Postgres require LIMIT before OFFSET; use a large sentinel.
+    sql += ' LIMIT ? OFFSET ?';
+    params.push(Number.MAX_SAFE_INTEGER, offset);
+  }
+  return timedQueryAsync(sql, () => getDriver().all<SavedSearchRow>(sql, params));
 }
 
 /**
@@ -125,7 +147,7 @@ export async function getSavedSearchById(
 export async function updateSavedSearch(
   id: number,
   scoutWallet: string,
-  updates: { name?: string; filters?: string },
+  updates: { name?: string; filters?: string; notify_enabled?: number },
 ): Promise<boolean> {
   const fields: string[] = [];
   const params: (string | number)[] = [];
@@ -138,13 +160,20 @@ export async function updateSavedSearch(
     fields.push('filters = ?');
     params.push(updates.filters);
   }
+  if (updates.notify_enabled !== undefined) {
+    fields.push('notify_enabled = ?');
+    params.push(updates.notify_enabled);
+  }
 
   if (fields.length === 0) {
     return false;
   }
 
+  fields.push('updated_at = ?');
+  params.push(Math.floor(Date.now() / 1000));
+
   params.push(id, scoutWallet);
-  // sql-injection-check-ignore: fields.join produces `col = ?` fragments only ("name = ?", "filters = ?"); values are bound via params.
+  // sql-injection-check-ignore: fields.join produces `col = ?` fragments only ("name = ?", "filters = ?", "notify_enabled = ?", "updated_at = ?"); values are bound via params.
   const sql = `UPDATE scout_saved_searches SET ${fields.join(', ')} WHERE id = ? AND scout_wallet = ?`;
   return timedQueryAsync(sql, async () => {
     const info = await getDriver().run(sql, params);
@@ -154,7 +183,7 @@ export async function updateSavedSearch(
 
 /**
  * Count saved searches for a scout.
- * Used to enforce the 20 saved searches limit.
+ * Used to enforce the 20 saved searches limit and for dashboard totals.
  */
 export async function countSavedSearchesByScout(scoutWallet: string): Promise<number> {
   const sql = `SELECT COUNT(*) as count FROM scout_saved_searches WHERE scout_wallet = ?`;

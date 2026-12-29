@@ -25,6 +25,20 @@ function getTierDivergenceForMetrics(): number {
   return _getTierDivergenceTotal();
 }
 
+// ── Read-replica health ────────────────────────────────────────────────────
+//
+// Read from src/db/read-replica.ts through a getter registered at startup by
+// src/index.ts, for the same circular-import reason as the tier divergence
+// counter above. Until registered (or with no replicas) no series are emitted.
+
+type ReplicaMetric = { label: string; healthy: boolean; lagSeconds: number };
+let _getReplicaMetrics: () => ReplicaMetric[] = () => [];
+
+/** Register the live replica-health getter. Called once at startup by src/index.ts. */
+export function setReplicaMetricsGetter(fn: () => ReplicaMetric[]): void {
+  _getReplicaMetrics = fn;
+}
+
 // ── Audit chain verification (#1539) ─────────────────────────────────────────
 //
 // Kept here (rather than in the verifier service) so the values survive
@@ -95,6 +109,53 @@ export const metricsStore: Record<string, RouteMetric> = {};
 /** Tracks http_errors_total counter, labelled by status code range (4xx / 5xx). */
 export const errorCountsStore: Record<ErrorRange, number> = { '4xx': 0, '5xx': 0 };
 
+// ─── Per-route-template latency histogram (SLO recording rules, #2031) ────────
+//
+// `http_request_duration_seconds` is exported with a `route` label so SLO
+// recording rules (e.g. `slo:http_requests:rate5m`) can aggregate by stable
+// route template rather than raw paths. The label value is the matched Express
+// route pattern (e.g. `/api/players/:id`) or UNMATCHED_ROUTE_LABEL, never the
+// raw request path.
+
+export interface RouteLatencyHistogram {
+  bucketCounts: number[];
+  sum: number;
+  count: number;
+}
+
+/** Per-route-template cumulative histogram, keyed by `${method} ${routeLabel}`. */
+const routeLatencyHistograms: Record<string, RouteLatencyHistogram> = {};
+
+function observeRouteLatencySeconds(routeKey: string, latencySeconds: number): void {
+  let hist = routeLatencyHistograms[routeKey];
+  if (!hist) {
+    hist = {
+      bucketCounts: HTTP_SECONDS_BUCKETS.map(() => 0),
+      sum: 0,
+      count: 0,
+    };
+    routeLatencyHistograms[routeKey] = hist;
+  }
+  for (let i = 0; i < HTTP_SECONDS_BUCKETS.length; i++) {
+    if (latencySeconds <= HTTP_SECONDS_BUCKETS[i]) hist.bucketCounts[i] += 1;
+  }
+  hist.sum += latencySeconds;
+  hist.count += 1;
+}
+
+/** Returns a snapshot of the per-route-template latency histograms. */
+export function getRouteLatencyHistograms(): Record<string, RouteLatencyHistogram> {
+  const out: Record<string, RouteLatencyHistogram> = {};
+  for (const [key, hist] of Object.entries(routeLatencyHistograms)) {
+    out[key] = {
+      bucketCounts: [...hist.bucketCounts],
+      sum: hist.sum,
+      count: hist.count,
+    };
+  }
+  return out;
+}
+
 /** Whether metrics collection is enabled. Controlled by METRICS_ENABLED env var. */
 export function isMetricsEnabled(): boolean {
   return config.metrics.enabled;
@@ -139,6 +200,7 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
     metricsStore[key].totalLatencyMs += latency;
     observeLatency(latency);
     observeHttpLatencySeconds(latency / 1000);
+    observeRouteLatencySeconds(key, latency / 1000);
 
     const status = res.statusCode;
     if (status >= 400 && status < 500) {
@@ -412,11 +474,13 @@ export function getStuckPendingPinsCount(): number {
 export interface WebhookCounters {
   deadLettersTotal: number;
   retrySuccessTotal: number;
+  retryAfterClampedTotal: number;
 }
 
 export const webhookCountersStore: WebhookCounters = {
   deadLettersTotal: 0,
   retrySuccessTotal: 0,
+  retryAfterClampedTotal: 0,
 };
 
 /** Per-subscription gauge for current dead-letter queue depth. */
@@ -462,6 +526,11 @@ export function getWebhookCircuitOpenTotal(): number {
 /** Increment webhook_retry_success_total counter. */
 export function incrementWebhookRetrySuccessTotal(): void {
   webhookCountersStore.retrySuccessTotal += 1;
+}
+
+/** Increment webhook_retry_after_clamped_total (receiver Retry-After exceeded the cap). */
+export function incrementWebhookRetryAfterClampedTotal(): void {
+  webhookCountersStore.retryAfterClampedTotal += 1;
 }
 
 /** Returns a snapshot of webhook counters. */
@@ -570,6 +639,35 @@ export function resetCircuitBreakerMetrics(): void {
   _circuitBreakerTransitions.clear();
 }
 
+// ─── Contract paused gauge (#2032) ────────────────────────────────────────────
+//
+// scout_off_contract_paused{contract} — 1 when the contract is paused on-chain
+// (as observed via `pause` events or seeded at startup), 0 when active.
+
+const contractPausedStore: Record<string, boolean> = {};
+
+/** Set the paused state for a contract (1 = paused, 0 = active). */
+export function setContractPaused(contract: string, paused: boolean): void {
+  contractPausedStore[contract] = paused;
+}
+
+/** Returns the cached paused state for a contract, or undefined if unknown. */
+export function getContractPaused(contract: string): boolean | undefined {
+  return contractPausedStore[contract];
+}
+
+/** Returns a snapshot of all known contract paused states. */
+export function getContractPausedStates(): Record<string, boolean> {
+  return { ...contractPausedStore };
+}
+
+/** Test helper — clear all cached contract paused states. */
+export function resetContractPausedMetrics(): void {
+  for (const key of Object.keys(contractPausedStore)) {
+    delete contractPausedStore[key];
+  }
+}
+
 /** Resets every metric store. Intended for test isolation. */
 export function resetMetrics(): void {
   Object.keys(metricsStore).forEach((k) => delete metricsStore[k]);
@@ -581,6 +679,9 @@ export function resetMetrics(): void {
   httpSecondsHistogram.bucketCounts = HTTP_SECONDS_BUCKETS.map(() => 0);
   httpSecondsHistogram.sum = 0;
   httpSecondsHistogram.count = 0;
+  for (const key of Object.keys(routeLatencyHistograms)) {
+    delete routeLatencyHistograms[key];
+  }
   cacheCountsStore.hits = 0;
   cacheCountsStore.misses = 0;
   cacheCountsStore.evictions = 0;
@@ -736,6 +837,22 @@ export const legacyAdminCalls: Readonly<Record<string, number>> = legacyAdminCal
 /** Increment scout_off_legacy_admin_calls_total for a deprecated admin route. */
 export function incLegacyAdminCall(route: string): void {
   legacyAdminCallsStore[route] = (legacyAdminCallsStore[route] ?? 0) + 1;
+}
+
+// ─── Legacy scout-notes route usage counter (#2074) ───────────────────────────
+
+const legacyScoutNotesCallsStore: Record<string, number> = {
+  get_note: 0,
+  put_note: 0,
+  list_notes: 0,
+};
+
+/** Read-only view of legacy scout-notes route call counts (exposed for tests and diagnostics). */
+export const legacyScoutNotesCalls: Readonly<Record<string, number>> = legacyScoutNotesCallsStore;
+
+/** Increment scout_off_legacy_scout_notes_calls_total for a deprecated single-note route. */
+export function incLegacyScoutNotesCall(route: string): void {
+  legacyScoutNotesCallsStore[route] = (legacyScoutNotesCallsStore[route] ?? 0) + 1;
 }
 
 // ─── Indexer webhook dispatch queue metrics ───────────────────────────────────
@@ -932,8 +1049,28 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
 
   // Request duration (histogram) — cumulative buckets plus _sum and _count.
   // NEW: http_request_duration_seconds (standard Prometheus metric)
+  // Exported per route template (`route` label) so SLO recording rules can
+  // aggregate by stable route pattern (see docs/slo.md).
   lines.push('# HELP http_request_duration_seconds HTTP request latency in seconds');
   lines.push('# TYPE http_request_duration_seconds histogram');
+  const routeHistograms = getRouteLatencyHistograms();
+  for (const [routeKey, hist] of Object.entries(routeHistograms)) {
+    for (let i = 0; i < HTTP_SECONDS_BUCKETS.length; i++) {
+      lines.push(
+        `http_request_duration_seconds_bucket{route="${escapeLabelValue(routeKey)}",le="${HTTP_SECONDS_BUCKETS[i]}"} ${hist.bucketCounts[i]}`,
+      );
+    }
+    lines.push(
+      `http_request_duration_seconds_bucket{route="${escapeLabelValue(routeKey)}",le="+Inf"} ${hist.count}`,
+    );
+    lines.push(
+      `http_request_duration_seconds_sum{route="${escapeLabelValue(routeKey)}"} ${hist.sum}`,
+    );
+    lines.push(
+      `http_request_duration_seconds_count{route="${escapeLabelValue(routeKey)}"} ${hist.count}`,
+    );
+  }
+  // Aggregate series (no route label) retained for backwards compatibility.
   for (let i = 0; i < HTTP_SECONDS_BUCKETS.length; i++) {
     lines.push(
       `http_request_duration_seconds_bucket{le="${HTTP_SECONDS_BUCKETS[i]}"} ${httpSecondsHist.bucketCounts[i]}`,
@@ -1128,6 +1265,11 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   lines.push('# HELP scout_off_webhook_retry_success_total Successful dead-letter auto-retries');
   lines.push('# TYPE scout_off_webhook_retry_success_total counter');
   lines.push(`scout_off_webhook_retry_success_total ${webhook.retrySuccessTotal}`);
+  lines.push(
+    '# HELP scout_off_webhook_retry_after_clamped_total Receiver Retry-After values clamped to the in-process cap',
+  );
+  lines.push('# TYPE scout_off_webhook_retry_after_clamped_total counter');
+  lines.push(`scout_off_webhook_retry_after_clamped_total ${webhook.retryAfterClampedTotal}`);
 
   // IP reputation counters.
   lines.push(
@@ -1140,6 +1282,13 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   );
   lines.push('# TYPE ip_reputation_penalised_total counter');
   lines.push(`ip_reputation_penalised_total ${ipReputationCounters.penalised}`);
+  lines.push(
+    '# HELP ip_reputation_restricted_rate_limited_total Total number of requests rejected by the restricted-tier rate limit',
+  );
+  lines.push('# TYPE ip_reputation_restricted_rate_limited_total counter');
+  lines.push(
+    `ip_reputation_restricted_rate_limited_total ${ipReputationCounters.restrictedLimited}`,
+  );
 
   // Tier divergence counter (#1132) — counts mismatches between derived off-chain
   // tier and the stored progress_level detected by the reconciliation job.
@@ -1150,6 +1299,28 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   );
   lines.push('# TYPE scout_off_tier_divergence_total counter');
   lines.push(`scout_off_tier_divergence_total ${getTierDivergenceForMetrics()}`);
+
+  // Read-replica health and lag gauges, one series per configured replica.
+  const replicas = _getReplicaMetrics();
+  if (replicas.length > 0) {
+    lines.push(
+      '# HELP scout_off_db_replica_healthy Whether a read replica passed its most recent health probe',
+    );
+    lines.push('# TYPE scout_off_db_replica_healthy gauge');
+    for (const r of replicas) {
+      lines.push(
+        `scout_off_db_replica_healthy{replica="${escapeLabelValue(r.label)}"} ${r.healthy ? 1 : 0}`,
+      );
+    }
+    lines.push(
+      '# HELP scout_off_db_replica_lag_seconds Replication lag of a read replica in seconds as measured by the last probe',
+    );
+    lines.push('# TYPE scout_off_db_replica_lag_seconds gauge');
+    for (const r of replicas) {
+      const lag = Number.isFinite(r.lagSeconds) ? String(r.lagSeconds) : '+Inf';
+      lines.push(`scout_off_db_replica_lag_seconds{replica="${escapeLabelValue(r.label)}"} ${lag}`);
+    }
+  }
 
   // Circuit breaker state gauges and transition counters (#1573).
   // scout_off_circuit_breaker_state: 0=closed, 1=half-open, 2=open
@@ -1184,6 +1355,17 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   );
   lines.push('# TYPE profile_view_record_failures_total counter');
   lines.push(`profile_view_record_failures_total ${getProfileViewRecordFailuresTotal()}`);
+
+  // Contract paused gauge (#2032) — 1 when paused on-chain, 0 when active.
+  lines.push(
+    '# HELP scout_off_contract_paused Whether a contract is paused on-chain (1=paused, 0=active)',
+  );
+  lines.push('# TYPE scout_off_contract_paused gauge');
+  for (const [contract, paused] of Object.entries(getContractPausedStates())) {
+    lines.push(
+      `scout_off_contract_paused{contract="${escapeLabelValue(contract)}"} ${paused ? 1 : 0}`,
+    );
+  }
 
   lines.push(...retentionMetrics());
   // ─── Runtime metrics (process CPU, RSS, heap, event-loop lag, GC, handles) ────
@@ -1283,6 +1465,15 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   lines.push('# TYPE scout_off_legacy_admin_calls_total counter');
   for (const [route, count] of Object.entries(legacyAdminCallsStore)) {
     lines.push(`scout_off_legacy_admin_calls_total{route="${escapeLabelValue(route)}"} ${count}`);
+  }
+  lines.push(
+    '# HELP scout_off_legacy_scout_notes_calls_total Calls to deprecated legacy scout-notes routes',
+  );
+  lines.push('# TYPE scout_off_legacy_scout_notes_calls_total counter');
+  for (const [route, count] of Object.entries(legacyScoutNotesCallsStore)) {
+    lines.push(
+      `scout_off_legacy_scout_notes_calls_total{route="${escapeLabelValue(route)}"} ${count}`,
+    );
   }
   lines.push('# HELP scout_off_webhook_dispatch_queue_depth Indexer webhook dispatch queue depth');
   lines.push('# TYPE scout_off_webhook_dispatch_queue_depth gauge');

@@ -42,8 +42,11 @@ import config from '../config';
 /** How often the retry job runs (ms). */
 export const DEAD_LETTER_JOB_INTERVAL_MS = 5 * 60 * 1000; // 5 min
 
-/** Dead letters must be at least this old before auto-retry (ms). */
-const MIN_AGE_BEFORE_RETRY_MS = 10 * 60 * 1000; // 10 min
+/** Default minimum age before a dead letter is eligible for auto-retry (ms). */
+export const DEFAULT_MIN_AGE_BEFORE_RETRY_MS = 10 * 60 * 1000; // 10 min
+
+/** Default stale lock threshold — locks older than this are assumed abandoned (ms). */
+export const DEFAULT_STALE_LOCK_THRESHOLD_MS = 15 * 60 * 1000; // 15 min
 
 /** Maximum number of auto-retries per dead-letter row. */
 export const MAX_AUTO_RETRIES = 5;
@@ -51,8 +54,38 @@ export const MAX_AUTO_RETRIES = 5;
 /** @deprecated Prefer config.webhookDeadLetterAlert.sizeThreshold. */
 export const OVERFLOW_THRESHOLD = (): number => config.webhookDeadLetterAlert.sizeThreshold;
 
-/** Stale lock threshold — locks older than this are assumed abandoned (ms). */
-const STALE_LOCK_THRESHOLD_MS = 15 * 60 * 1000; // 15 min
+/**
+ * Resolve the minimum age before auto-retry (ms) from config at call time so
+ * tests and operators can override it without reloading the module.
+ */
+export function getMinAgeBeforeRetryMs(): number {
+  const value = config.webhookDlqMinAgeMs;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : DEFAULT_MIN_AGE_BEFORE_RETRY_MS;
+}
+
+/**
+ * Resolve the stale lock threshold (ms) from config at call time.
+ *
+ * Validation: the threshold must be strictly greater than the job interval,
+ * otherwise a lock could be considered stale before the next sweep even runs
+ * (risking double processing). Invalid values fall back to the default.
+ */
+export function getStaleLockThresholdMs(): number {
+  const value = config.webhookDlqStaleLockMs;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_STALE_LOCK_THRESHOLD_MS;
+  }
+  if (value <= DEAD_LETTER_JOB_INTERVAL_MS) {
+    logger.warn(
+      `[webhooks] WEBHOOK_DLQ_STALE_LOCK_MS (${value}) must be greater than the job interval ` +
+        `(${DEAD_LETTER_JOB_INTERVAL_MS}); falling back to default ${DEFAULT_STALE_LOCK_THRESHOLD_MS}`,
+    );
+    return DEFAULT_STALE_LOCK_THRESHOLD_MS;
+  }
+  return value;
+}
 
 // ─── Core logic (exported for testing) ────────────────────────────────────────
 
@@ -67,6 +100,20 @@ export function generateWorkerId(): string {
 
 /** Cache the worker ID for the lifetime of a single sweep. */
 let _currentWorkerId: string | null = null;
+
+/**
+ * Returns true when a dead-letter row is eligible to be retried with respect
+ * to its persisted `not_before` timestamp (#2040).  Rows without a
+ * `not_before` value (or with an unparseable one) are treated as immediately
+ * eligible so legacy rows keep their existing behaviour.
+ */
+function isNotBeforeReached(row: WebhookDeadLetter, nowMs: number): boolean {
+  const notBefore = (row as WebhookDeadLetter & { not_before?: string | null }).not_before;
+  if (!notBefore) return true;
+  const ts = Date.parse(notBefore);
+  if (Number.isNaN(ts)) return true;
+  return ts <= nowMs;
+}
 
 /**
  * Run one iteration of the dead-letter retry sweep.
@@ -86,12 +133,18 @@ export async function runDeadLetterRetryJob(): Promise<number> {
   // Fetch a generous page (up to 200) and filter in-process so we don't need
   // a custom SQL query.  The queue is expected to stay small; if it grows very
   // large the overflow alert above fires long before we'd need batching here.
+  const now = Date.now();
   const rows = listWebhookDeadLetters(200, 0);
-  const cutoff = new Date(Date.now() - MIN_AGE_BEFORE_RETRY_MS).toISOString();
+  const minAgeMs = getMinAgeBeforeRetryMs();
+  const cutoff = new Date(now - minAgeMs).toISOString();
 
   const eligible = rows.filter(
     (r: WebhookDeadLetter) =>
-      r.status === 'pending' && r.attempts < MAX_AUTO_RETRIES && r.created_at <= cutoff,
+      r.status === 'pending' &&
+      !r.permanent &&
+      r.attempts < MAX_AUTO_RETRIES &&
+      r.created_at <= cutoff &&
+      isNotBeforeReached(r, now),
   );
 
   if (eligible.length === 0) {
@@ -102,7 +155,8 @@ export async function runDeadLetterRetryJob(): Promise<number> {
   const subscriptions = listWebhookSubscriptions();
 
   // ── Recover stale locks from crashed workers ──────────────────────────────────
-  const staleThreshold = new Date(Date.now() - STALE_LOCK_THRESHOLD_MS).toISOString();
+  const staleLockMs = getStaleLockThresholdMs();
+  const staleThreshold = new Date(Date.now() - staleLockMs).toISOString();
   for (const row of eligible) {
     if (row.status === 'pending') continue;
     if (row.locked_at && row.locked_at < staleThreshold) {
@@ -115,10 +169,15 @@ export async function runDeadLetterRetryJob(): Promise<number> {
   }
 
   // Re-fetch eligible rows after stale-lock recovery.
+  const refreshedNow = Date.now();
   const refreshedRows = listWebhookDeadLetters(200, 0);
   const refreshedEligible = refreshedRows.filter(
     (r: WebhookDeadLetter) =>
-      r.status === 'pending' && r.attempts < MAX_AUTO_RETRIES && r.created_at <= cutoff,
+      r.status === 'pending' &&
+      !r.permanent &&
+      r.attempts < MAX_AUTO_RETRIES &&
+      r.created_at <= cutoff &&
+      isNotBeforeReached(r, refreshedNow),
   );
 
   // ── Process each eligible row with atomic claim ──────────────────────────────
@@ -161,13 +220,15 @@ export async function runDeadLetterRetryJob(): Promise<number> {
     } catch (err) {
       const failureReason = err instanceof Error ? err.message : String(err);
       const newAttempts = claimed.attempts + 1;
-      updateWebhookDeadLetterAttempt(claimed.id, newAttempts, failureReason);
-      // Release the claim so a future sweep can retry.
+      const isPermanent = isPermanentWebhookFailure(err);
+      updateWebhookDeadLetterAttempt(claimed.id, newAttempts, failureReason, isPermanent);
+      // Release the claim so a future sweep can retry (permanent rows are
+      // filtered out of future sweeps, so releasing is harmless).
       releaseWebhookDeadLetterClaim(claimed.id);
 
       logger.warn(
         `[webhooks] dead-letter auto-retry failed — id=${claimed.id} url=${claimed.url} ` +
-          `attempts=${newAttempts} reason=${failureReason} delivery_id=${claimed.delivery_id}`,
+          `attempts=${newAttempts} permanent=${isPermanent} reason=${failureReason} delivery_id=${claimed.delivery_id}`,
       );
     }
   }
@@ -204,37 +265,20 @@ function scheduleNext(): void {
       scheduleNext();
     }
   }, DEAD_LETTER_JOB_INTERVAL_MS);
-
-  // Don't prevent graceful shutdown.
-  if (_nextTimeout.unref) _nextTimeout.unref();
 }
 
-/**
- * Start the background dead-letter retry job.
- * Safe to call multiple times — subsequent calls are no-ops if the job is
- * already running.
- */
+/** Start the dead-letter retry scheduler (idempotent). */
 export function startDeadLetterRetryJob(): void {
-  if (_nextTimeout !== null) return;
+  if (_running || _nextTimeout) return;
   _stopped = false;
-  logger.info('[webhooks] dead-letter retry job started');
   scheduleNext();
 }
 
-/**
- * Stop the background job.  Intended for graceful shutdown and test isolation.
- */
+/** Stop the dead-letter retry scheduler. */
 export function stopDeadLetterRetryJob(): void {
   _stopped = true;
-  if (_nextTimeout !== null) {
+  if (_nextTimeout) {
     clearTimeout(_nextTimeout);
     _nextTimeout = null;
   }
-}
-
-/**
- * Expose internal state for testing.
- */
-export function isDeadLetterJobRunning(): boolean {
-  return _nextTimeout !== null;
 }

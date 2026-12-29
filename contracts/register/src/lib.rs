@@ -406,8 +406,23 @@ impl RegisterContract {
     }
 
     /// Retrieve a player's full profile, including current progress tier.
+    ///
+    /// Returns [`Error::PlayerNotFound`] when no player is registered under
+    /// `player_id`. Safe to call cross-contract: the error is returned rather
+    /// than panicking, so callers (e.g. the subscription contract) can map it
+    /// to their own error type.
     pub fn get_player(env: Env, player_id: u64) -> Result<PlayerData, Error> {
         get_player_data(&env, player_id).ok_or(Error::PlayerNotFound)
+    }
+
+    /// Non-panicking existence check for a registered player.
+    ///
+    /// Returns `true` if a player record exists for `player_id`, `false`
+    /// otherwise. Intended for cross-contract pre-checks (e.g. before charging
+    /// a contact fee) where a missing player should be handled as a value
+    /// rather than an error.
+    pub fn player_exists(env: Env, player_id: u64) -> bool {
+        get_player_data(&env, player_id).is_some()
     }
 
     /// Return the sequential on-chain player ID assigned to `wallet`.
@@ -1099,7 +1114,27 @@ mod tests {
         client.initialize(&admin, &token, &100);
 
         let result = client.try_get_player(&999u64);
-        assert!(result.is_err());
+        assert_eq!(result, Err(Ok(Error::PlayerNotFound)));
+    }
+
+    #[test]
+    fn player_exists_reflects_registration_state() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &100);
+
+        assert!(!client.player_exists(&1u64));
+
+        let wallet = Address::generate(&env);
+        let pid = client.register_player(
+            &wallet,
+            &String::from_str(&env, "ipfs://meta"),
+            &String::from_str(&env, "forward"),
+            &String::from_str(&env, "europe"),
+        );
+
+        assert!(client.player_exists(&pid));
+        assert!(!client.player_exists(&(pid + 1)));
     }
 
     #[test]

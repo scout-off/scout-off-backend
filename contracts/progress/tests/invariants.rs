@@ -10,6 +10,7 @@
 ///   P4. Only registered (non-revoked) validators can submit or approve milestones.
 ///   P5. `"identity"` approval raises level to at least 1; `"performance"` to at least 2.
 ///   P6. Unknown milestone types are rejected at approval time.
+///   P7. A milestone is never both approved and rejected.
 ///
 /// Each proptest! block runs 10 000 cases (ProptestConfig::with_cases).
 #[cfg(test)]
@@ -210,153 +211,53 @@ mod progress_invariants {
         }
     }
 
-    // ── P4: unregistered validators cannot mutate state ───────────────────────
+    // ── P7: a milestone is never both approved and rejected ───────────────────
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
 
-        /// Calls from an address that was never registered as a validator must be
-        /// rejected for both submit_milestone and approve_milestone.
+        /// For any sequence of approve/reject decisions on freshly submitted
+        /// milestones, the first terminal decision wins: a milestone that was
+        /// approved can never be rejected and vice versa.
         #[test]
-        fn prop_unregistered_validator_cannot_mutate(_seed in 0u64..u64::MAX) {
-            let env = Env::default();
-            let (prog, reg, _, validator) = setup(&env);
-            let player_id = new_player(&env, &reg);
-
-            // Submit one legitimate milestone so we have a real milestone_id to try.
-            let real_mid = prog.submit_milestone(
-                &validator, &player_id,
-                &soroban_str(&env, "identity"),
-                &soroban_str(&env, "ipfs://ev"),
-            );
-
-            let imposter = Address::generate(&env);
-
-            let submit_result = prog.try_submit_milestone(
-                &imposter, &player_id,
-                &soroban_str(&env, "identity"),
-                &soroban_str(&env, "ipfs://evil"),
-            );
-            prop_assert!(submit_result.is_err(), "unregistered validator must not submit");
-
-            let approve_result = prog.try_approve_milestone(&imposter, &real_mid);
-            prop_assert!(approve_result.is_err(), "unregistered validator must not approve");
-
-            // History must be unchanged.
-            let history = prog.get_milestones(&player_id);
-            prop_assert_eq!(history.len(), 1, "history must not grow from rejected calls");
-            prop_assert!(!history.get(0).unwrap().approved, "milestone must remain unapproved");
-        }
-    }
-
-    // ── P5: type-to-level mapping is exact ────────────────────────────────────
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
-
-        /// identity approval raises level to ≥ 1; performance approval raises level to ≥ 2.
-        /// Verifying with a fresh player for each case guarantees starting from level 0.
-        #[test]
-        fn prop_milestone_type_determines_minimum_level(is_identity in any::<bool>()) {
-            let env = Env::default();
-            let (prog, reg, _, validator) = setup(&env);
-            let player_id = new_player(&env, &reg);
-
-            prop_assert_eq!(reg.get_player(&player_id).progress_level, 0);
-
-            let mtype = if is_identity { "identity" } else { "performance" };
-            let mid = prog.submit_milestone(
-                &validator, &player_id,
-                &soroban_str(&env, mtype),
-                &soroban_str(&env, "ipfs://ev"),
-            );
-            prog.approve_milestone(&validator, &mid);
-
-            let level = reg.get_player(&player_id).progress_level;
-            let expected_min: u32 = if is_identity { 1 } else { 2 };
-            prop_assert!(
-                level >= expected_min,
-                "{} approval must raise level to at least {}, got {}",
-                mtype, expected_min, level
-            );
-            prop_assert!(level <= 3, "level {} must not exceed 3", level);
-        }
-    }
-
-    // ── P6: unknown milestone type is rejected at approval ────────────────────
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
-
-        /// Submitting a milestone succeeds (type is stored as-is), but approving one
-        /// whose type is neither "identity" nor "performance" must fail.
-        #[test]
-        fn prop_unknown_milestone_type_rejected_at_approval(
-            bad_type in "[a-z]{4,16}".prop_filter(
-                "must not be a valid type",
-                |s| s != "identity" && s != "performance",
-            ),
+        fn prop_milestone_never_both_approved_and_rejected(
+            // true = approve, false = reject
+            decisions in proptest::collection::vec(any::<bool>(), 1..=20),
         ) {
             let env = Env::default();
             let (prog, reg, _, validator) = setup(&env);
             let player_id = new_player(&env, &reg);
 
-            let mid = prog.submit_milestone(
-                &validator, &player_id,
-                &soroban_str(&env, &bad_type),
-                &soroban_str(&env, "ipfs://ev"),
-            );
+            for approve in decisions {
+                let mid = prog.submit_milestone(
+                    &validator, &player_id,
+                    &soroban_str(&env, "identity"),
+                    &soroban_str(&env, "ipfs://ev"),
+                );
 
-            let result = prog.try_approve_milestone(&validator, &mid);
-            prop_assert!(result.is_err(), "unknown type '{}' must be rejected at approval", bad_type);
-
-            // Player level must remain 0.
-            let level = reg.get_player(&player_id).progress_level;
-            prop_assert_eq!(level, 0, "failed approval must not change progress_level");
-        }
-    }
-}
-
-#[cfg(test)]
-mod role_invariants {
-    use progress::{ProgressContract, ProgressContractClient};
-    use proptest::prelude::*;
-    use soroban_sdk::{testutils::Address as _, Address, Env, Symbol};
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(
-            std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(256)
-        ))]
-        #[test]
-        fn invariants_role_grants_are_isolated_and_last_admin_survives(operations in proptest::collection::vec(any::<bool>(), 1..20)) {
-            let env = Env::default();
-            // Up to 20 role operations per case exceed the default per-test budget.
-            env.budget().reset_unlimited();
-            env.mock_all_auths();
-            let id = env.register_contract(None, ProgressContract);
-            let client = ProgressContractClient::new(&env, &id);
-            let admin = Address::generate(&env);
-            let delegate = Address::generate(&env);
-            client.initialize(&admin, &Address::generate(&env));
-            let root = Symbol::new(&env, "DEFAULT_ADMIN");
-            let pauser = Symbol::new(&env, "PAUSER");
-            for name in scout_off_shared::access::ROLES {
-                prop_assert!(client.has_role(&Symbol::new(&env, name), &admin));
-            }
-            // Existing single-admin pause/unpause remains valid.
-            client.pause(&admin);
-            client.unpause(&admin);
-            for grant in operations {
-                if grant { client.grant_role(&admin, &pauser, &delegate); }
-                else { client.revoke_role(&admin, &pauser, &delegate); }
-                prop_assert_eq!(client.has_role(&pauser, &delegate), grant);
-                prop_assert_eq!(client.try_pause(&delegate).is_ok(), grant);
-                client.unpause(&admin);
-                prop_assert!(client.try_grant_role(&delegate, &root, &delegate).is_err());
-                prop_assert!(client.try_revoke_role(&admin, &root, &admin).is_err());
-                prop_assert!(client.try_renounce_role(&admin, &root).is_err());
-                prop_assert!(client.has_role(&root, &admin));
+                if approve {
+                    prog.approve_milestone(&validator, &mid);
+                    // A rejected milestone cannot be approved, so rejecting an
+                    // already-approved milestone must fail.
+                    let reject_res = prog.try_reject_milestone(&validator, &mid, &1u32);
+                    prop_assert!(
+                        reject_res.is_err(),
+                        "rejecting approved milestone {} must fail",
+                        mid
+                    );
+                } else {
+                    prog.reject_milestone(&validator, &mid, &1u32);
+                    // An approved milestone cannot be rejected, so approving a
+                    // rejected milestone must fail.
+                    let approve_res = prog.try_approve_milestone(&validator, &mid);
+                    prop_assert!(
+                        approve_res.is_err(),
+                        "approving rejected milestone {} must fail",
+                        mid
+                    );
+                }
             }
         }
     }
-}
+
+    // ── P4: unregistered validators 
