@@ -57,7 +57,7 @@ export interface WebhookEvent {
  *   - fees_withdrawn         (via admin webhook, not indexer)
  */
 export function broadcastIndexedEvent(event: NormalizedIndexerEvent): void {
-  const raw = event.raw as any;
+  const raw = event.raw;
   const type = raw.topic?.[0] ? (scValToNative(raw.topic[0]) as string) : '';
   const payload = normalizePayload(
     (raw.value ? (scValToNative(raw.value) as Record<string, unknown>) : {}) ?? {},
