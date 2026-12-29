@@ -1,5 +1,5 @@
-import { getSubscriptionRow, queryEvents } from '../db';
-import { isSubscribed } from '../services/stellar';
+import { getLatestSubscription, queryEvents } from '../db';
+import { getOnChainSubscription } from '../services/stellarCore';
 import { SubscriptionTier } from '../types';
 
 export interface ActiveSubscription {
@@ -40,6 +40,52 @@ export function extractStartedLedger(record: RawSubscriptionRecord | null | unde
   return Number.isFinite(ledger) ? ledger : null;
 }
 
+export interface ResolvedSubscription {
+  active: boolean;
+  tier: SubscriptionTier | null;
+  expiresAt: number | null;
+  remainingDays: number | null;
+  gracePeriodActive: boolean;
+}
+
+const EMPTY_SUBSCRIPTION: ResolvedSubscription = {
+  active: false,
+  tier: null,
+  expiresAt: null,
+  remainingDays: null,
+  gracePeriodActive: false,
+};
+
+function toTier(value: unknown): SubscriptionTier {
+  return ((value as string | undefined) ?? 'basic') as SubscriptionTier;
+}
+
+function toUnixSeconds(value: unknown): number | null {
+  if (value == null) return null;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function buildResolved(
+  tier: SubscriptionTier | null,
+  expiresAt: number | null,
+  now: number = Math.floor(Date.now() / 1000),
+): ResolvedSubscription {
+  if (expiresAt === null) {
+    return { ...EMPTY_SUBSCRIPTION, tier };
+  }
+  const active = expiresAt > now;
+  const gracePeriodActive = !active && isActive(expiresAt);
+  const remainingDays = active ? Math.ceil((expiresAt - now) / 86400) : 0;
+  return {
+    active,
+    tier: active ? tier : null,
+    expiresAt,
+    remainingDays,
+    gracePeriodActive,
+  };
+}
+
 /**
  * Canonical subscription projection for a scout wallet.
  *
@@ -47,21 +93,21 @@ export function extractStartedLedger(record: RawSubscriptionRecord | null | unde
  * by the indexer when it applies `scout_subscribed` events) and falls back to
  * the decoded `scout_subscribed` event projection when no row exists yet.
  *
- * This is the single source of truth for subscription state; consumers must
- * not read `payload.subscription_expiry` from raw events directly.
+ * Consumers must not read `payload.subscription_expiry` from raw events
+ * directly.
  */
 export async function getSubscriptionProjection(
   scoutWallet: string,
 ): Promise<ActiveSubscription> {
-  const row = await getSubscriptionRow(scoutWallet);
+  const now = Math.floor(Date.now() / 1000);
+
+  const row = await getLatestSubscription(scoutWallet);
   if (row) {
-    const expiresAt = row.expires_at != null ? Number(row.expires_at) : null;
-    const tier = (row.tier as SubscriptionTier | undefined) ?? 'basic';
-    const now = Math.floor(Date.now() / 1000);
+    const expiresAt = toUnixSeconds(row.expires_at);
     const active = expiresAt !== null && expiresAt > now;
     return {
       active,
-      tier: active ? tier : null,
+      tier: active ? toTier(row.tier) : null,
       expiresAt,
       startedLedger: extractStartedLedger(row as RawSubscriptionRecord),
     };
@@ -77,48 +123,55 @@ export async function getSubscriptionProjection(
     return { active: false, tier: null, expiresAt: null, startedLedger: null };
   }
 
-  const expiresAt = latest.payload.subscription_expiry as number;
-  const now = Math.floor(Date.now() / 1000);
-  const active = expiresAt > now;
-  const tier = ((latest.payload.tier as string | undefined) ?? 'basic') as SubscriptionTier;
-  // Event payloads may carry either the legacy `tx_hash` or the migrated
-  // `started_ledger`; both hold a ledger sequence.
-  const startedLedger = extractStartedLedger({
-    started_ledger: latest.payload.started_ledger as number | string | undefined,
-    tx_hash: latest.payload.tx_hash as number | string | undefined,
-  });
-
-  return { active, tier: active ? tier : null, expiresAt, startedLedger };
+  const expiresAt = toUnixSeconds(latest.payload.subscription_expiry);
+  const active = expiresAt !== null && expiresAt > now;
+  return {
+    active,
+    tier: active ? toTier(latest.payload.tier) : null,
+    expiresAt,
+    // Event payloads may carry either the legacy `tx_hash` or the migrated
+    // `started_ledger`; both hold a ledger sequence.
+    startedLedger: extractStartedLedger({
+      started_ledger: latest.payload.started_ledger as number | string | undefined,
+      tx_hash: latest.payload.tx_hash as number | string | undefined,
+    }),
+  };
 }
 
 /**
- * Resolves the current subscription state for a scout wallet using a two-step
- * fallback strategy:
+ * Resolves the current subscription state for a scout wallet:
  *
- * 1. Query the on-chain stub (`isSubscribed`). If the chain reports an active
- *    subscription, return it immediately.
- * 2. Fall back to the canonical subscription projection (see
- *    `getSubscriptionProjection`).
+ * 1. Query the on-chain `get_subscription` view (simulation only, behind the
+ *    circuit breaker). If it reports an active subscription, use its real tier
+ *    and expiry.
+ * 2. Fall back to the canonical projection (see `getSubscriptionProjection`).
  *
- * Returns `{ active: false, tier: null, expiresAt: null }` when neither source
- * indicates an active subscription.
+ * Returns `{ active: false, tier: null, expiresAt: null, startedLedger: null }`
+ * when neither source knows of a subscription.
  */
 export async function getActiveSubscription(scoutWallet: string): Promise<ActiveSubscription> {
-  // Step 1 — on-chain check
-  const onChain = await isSubscribed(scoutWallet);
-  if (onChain.active) {
-    return {
-      active: true,
-      // On-chain stub returns expiresAt as a string; coerce to a number if
-      // present so callers always receive a consistent type.
-      tier: 'basic',
-      expiresAt: onChain.expiresAt != null ? Number(onChain.expiresAt) : null,
-      startedLedger: extractStartedLedger(onChain as RawSubscriptionRecord),
-    };
+  const onChain = await getOnChainSubscription(scoutWallet);
+  if (onChain && onChain.active) {
+    const expiresAt = toUnixSeconds(onChain.expiresAt);
+    if (expiresAt !== null && expiresAt > Math.floor(Date.now() / 1000)) {
+      return {
+        active: true,
+        tier: toTier(onChain.tier),
+        expiresAt,
+        startedLedger: extractStartedLedger(onChain as RawSubscriptionRecord),
+      };
+    }
   }
-
-  // Step 2 — canonical projection fallback
   return getSubscriptionProjection(scoutWallet);
+}
+
+/**
+ * Single resolver for a scout's subscription state in API shape (remaining
+ * days and grace period included). Same source order as `getActiveSubscription`.
+ */
+export async function resolveSubscription(scoutWallet: string): Promise<ResolvedSubscription> {
+  const { tier, expiresAt } = await getActiveSubscription(scoutWallet);
+  return buildResolved(tier, expiresAt);
 }
 
 /** Default grace period in hours after subscription expiry before access is revoked. */

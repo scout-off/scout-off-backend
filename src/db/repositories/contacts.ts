@@ -29,9 +29,40 @@ export async function insertContactUnlock(p: {
   );
 }
 
-export async function getContactUnlocksByScout(scoutWallet: string): Promise<ContactUnlockRow[]> {
-  const sql = `SELECT * FROM contact_unlocks WHERE scout_wallet = ? ORDER BY unlocked_at DESC`;
-  return timedQueryAsync(sql, () => getDriver().all<ContactUnlockRow>(sql, [scoutWallet]));
+export async function getContactUnlocksByScout(
+  scoutWallet: string,
+  limit?: number,
+  offset?: number,
+): Promise<ContactUnlockRow[]> {
+  const hasLimit = typeof limit === 'number' && Number.isFinite(limit) && limit >= 0;
+  const hasOffset = typeof offset === 'number' && Number.isFinite(offset) && offset > 0;
+  if (!hasLimit && !hasOffset) {
+    const sql = `SELECT * FROM contact_unlocks WHERE scout_wallet = ? ORDER BY unlocked_at DESC, player_id ASC`;
+    return timedQueryAsync(sql, () => getDriver().all<ContactUnlockRow>(sql, [scoutWallet]));
+  }
+  const params: (string | number)[] = [scoutWallet];
+  let sql = `SELECT * FROM contact_unlocks WHERE scout_wallet = ? ORDER BY unlocked_at DESC, player_id ASC`;
+  if (hasLimit) {
+    sql += ` LIMIT ?`;
+    params.push(limit as number);
+  }
+  if (hasOffset) {
+    // SQLite requires LIMIT before OFFSET; Postgres accepts OFFSET with LIMIT -1.
+    if (!hasLimit) {
+      sql += ` LIMIT -1`;
+    }
+    sql += ` OFFSET ?`;
+    params.push(offset as number);
+  }
+  return timedQueryAsync(sql, () => getDriver().all<ContactUnlockRow>(sql, params));
+}
+
+export async function countContactUnlocksByScout(scoutWallet: string): Promise<number> {
+  const sql = `SELECT COUNT(*) AS count FROM contact_unlocks WHERE scout_wallet = ?`;
+  return timedQueryAsync(sql, async () => {
+    const row = await getDriver().get<{ count: number | string }>(sql, [scoutWallet]);
+    return Number(row?.count ?? 0);
+  });
 }
 
 /**
