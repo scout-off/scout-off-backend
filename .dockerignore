@@ -24,7 +24,9 @@ dist/
 
 # Docs and scripts (not needed at runtime)
 docs/
-scripts/
+scripts/*
+# Used by `npm run build` in the builder stage
+!scripts/copy-openapi-assets.cjs
 contracts/
 *.md
 
