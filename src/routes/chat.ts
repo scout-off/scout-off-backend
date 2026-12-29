@@ -4,6 +4,7 @@ import { requireAuth } from '../middleware/auth';
 import { walletRateLimit } from '../middleware/rateLimit';
 import { validateBody, validateQuery } from '../middleware/validate';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
+import { emptyBodySchema } from '../validators/emptyBody';
 import { createOrGetThread, sendMessage, getThreadMessages, markRead } from '../services/chat';
 import { ok, fail } from '../utils/response';
 
@@ -124,15 +125,20 @@ router
  */
 router
   .route('/:id/read')
-  .post(requireAuth, walletRateLimit(), async (req: Request, res: Response): Promise<void> => {
-    try {
-      await markRead(req.params.id as string, req.account!);
-      res.status(204).send();
-    } catch (err: unknown) {
-      const e = err as Error & { status?: number };
-      res.status(e.status ?? 500).json(fail(e.message));
-    }
-  })
+  .post(
+    requireAuth,
+    walletRateLimit(),
+    validateBody(emptyBodySchema),
+    async (req: Request, res: Response): Promise<void> => {
+      try {
+        await markRead(req.params.id as string, req.account!);
+        res.status(204).send();
+      } catch (err: unknown) {
+        const e = err as Error & { status?: number };
+        res.status(e.status ?? 500).json(fail(e.message));
+      }
+    },
+  )
   .all(methodNotAllowed(['POST']));
 
 export default router;

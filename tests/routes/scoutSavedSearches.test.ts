@@ -49,7 +49,7 @@ jest.mock('../../src/db', () => ({
   getSavedSearchById: jest.fn(),
   updateSavedSearch: jest.fn(),
   countSavedSearchesByScout: jest.fn().mockReturnValue(0),
-  queryPlayers: jest.fn().mockReturnValue([]),
+  searchPlayers: jest.fn().mockResolvedValue({ data: [], nextCursor: null }),
   countPlayers: jest.fn().mockReturnValue(0),
 }));
 
@@ -89,7 +89,7 @@ import {
   getSavedSearchById,
   updateSavedSearch,
   countSavedSearchesByScout,
-  queryPlayers,
+  searchPlayers,
   countPlayers,
 } from '../../src/db';
 import { isFeatureEnabled } from '../../src/services/featureFlags';
@@ -100,7 +100,7 @@ const mockDeleteSavedSearch = deleteSavedSearch as jest.Mock;
 const mockGetSavedSearchById = getSavedSearchById as jest.Mock;
 const mockUpdateSavedSearch = updateSavedSearch as jest.Mock;
 const mockCountSavedSearches = countSavedSearchesByScout as jest.Mock;
-const mockQueryPlayers = queryPlayers as jest.Mock;
+const mockSearchPlayers = searchPlayers as jest.Mock;
 const mockCountPlayers = countPlayers as jest.Mock;
 const mockIsFeatureEnabled = isFeatureEnabled as jest.Mock;
 
@@ -110,6 +110,8 @@ const SCOUT_A = 'GAAKO6EK5AIJWZH7ITXBFZTPASYKPY3YVMFVFVD5UDG2C6NUIXTT7BE3';
 const SCOUT_B = 'GAEZS7NMWCNTUFGDNXWVYVTKGGP47CESPEV5BVT5LNFHKXC5TGBZ4O5O';
 
 const VALID_FILTERS = { region: 'West Africa', position: 'Forward', minTier: 2 };
+// Positions are stored under their canonical name.
+const STORED_FILTERS = { ...VALID_FILTERS, position: 'forward' };
 
 const MOCK_ROW = {
   id: 1,
@@ -143,14 +145,14 @@ describe('POST /api/scouts/:wallet/saved-searches', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.data.id).toBe(1);
     expect(res.body.data.name).toBe('West Africa forwards');
-    expect(res.body.data.filters).toEqual(VALID_FILTERS);
+    expect(res.body.data.filters).toEqual(STORED_FILTERS);
     expect(res.body.data.scout_wallet).toBe(SCOUT_A);
     expect(mockInsertSavedSearch).toHaveBeenCalledTimes(1);
     expect(mockInsertSavedSearch).toHaveBeenCalledWith(
       expect.objectContaining({
         scout_wallet: SCOUT_A,
         name: 'West Africa forwards',
-        filters: JSON.stringify(VALID_FILTERS),
+        filters: JSON.stringify(STORED_FILTERS),
       }),
     );
   });
@@ -673,7 +675,7 @@ describe('GET /api/scouts/:wallet/saved-searches/:id/run', () => {
 
   it('runs a saved search and returns players', async () => {
     mockGetSavedSearchById.mockReturnValueOnce(MOCK_ROW);
-    mockQueryPlayers.mockReturnValueOnce([]);
+    mockSearchPlayers.mockResolvedValueOnce({ data: [], nextCursor: null });
     mockCountPlayers.mockReturnValueOnce(0);
 
     const res = await request(app)
@@ -688,27 +690,23 @@ describe('GET /api/scouts/:wallet/saved-searches/:id/run', () => {
     expect(res.body.data.pageSize).toBe(20);
   });
 
-  it('passes saved filters to queryPlayers', async () => {
+  it('passes saved filters to searchPlayers', async () => {
     mockGetSavedSearchById.mockReturnValueOnce(MOCK_ROW);
-    mockQueryPlayers.mockReturnValueOnce([]);
+    mockSearchPlayers.mockResolvedValueOnce({ data: [], nextCursor: null });
     mockCountPlayers.mockReturnValueOnce(0);
 
     await request(app)
       .get(`/api/scouts/${SCOUT_A}/saved-searches/1/run`)
       .set('Authorization', `Bearer ${scoutAToken}`);
 
-    expect(mockQueryPlayers).toHaveBeenCalledWith({
-      region: 'West Africa',
-      position: 'Forward',
-      minTier: 2,
-      limit: 20,
-      offset: 0,
-    });
+    expect(mockSearchPlayers).toHaveBeenCalledWith(
+      expect.objectContaining({ ...STORED_FILTERS, limit: 20, offset: 0 }),
+    );
   });
 
   it('supports pagination params', async () => {
     mockGetSavedSearchById.mockReturnValueOnce(MOCK_ROW);
-    mockQueryPlayers.mockReturnValueOnce([]);
+    mockSearchPlayers.mockResolvedValueOnce({ data: [], nextCursor: null });
     mockCountPlayers.mockReturnValueOnce(0);
 
     const res = await request(app)
@@ -718,7 +716,7 @@ describe('GET /api/scouts/:wallet/saved-searches/:id/run', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.page).toBe(2);
     expect(res.body.data.pageSize).toBe(50);
-    expect(mockQueryPlayers).toHaveBeenCalledWith(
+    expect(mockSearchPlayers).toHaveBeenCalledWith(
       expect.objectContaining({
         limit: 50,
         offset: 50,

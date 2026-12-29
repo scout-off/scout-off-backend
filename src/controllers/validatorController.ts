@@ -812,7 +812,7 @@ export async function getValidatorDashboardStats(
     //    be in milliseconds too.
     const cutoff = Date.now() - THIRTY_DAYS_MS;
 
-    const approvedLast30d = getEventsCountByValidator('milestone_approved', wallet, {
+    const approvedLast30d = await getEventsCountByValidator('milestone_approved', wallet, {
       createdAfter: cutoff,
     });
 

@@ -4,12 +4,12 @@
 
 import { resetTables } from '../helpers/db';
 import {
-  toCorrelationMemoText,
   recordTxCorrelation,
   lookupTxCorrelation,
   withRestoredCorrelation,
-  CORRELATION_MEMO_MAX_BYTES,
 } from '../../src/services/txCorrelation';
+import { Account, Contract, Keypair } from '@stellar/stellar-sdk';
+import { createTxBuilder } from '../../src/services/stellarCore';
 import { getCorrelationId, requestContext } from '../../src/utils/requestContext';
 
 describe('txCorrelation', () => {
@@ -17,11 +17,14 @@ describe('txCorrelation', () => {
     await resetTables(['tx_correlations']);
   });
 
-  it('truncates memo text to stellar limit without PII-like characters', () => {
-    const memo = toCorrelationMemoText('abc/def@ghi-1234567890ABCDEF');
-    expect(Buffer.byteLength(memo, 'utf8')).toBeLessThanOrEqual(CORRELATION_MEMO_MAX_BYTES);
-    expect(memo.startsWith('c:')).toBe(true);
-    expect(memo).not.toMatch(/[@/]/);
+  it('builds contract calls without a memo inside a request context', () => {
+    const source = new Account(Keypair.random().publicKey(), '0');
+    const contract = new Contract('CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM');
+    // Soroban rejects any memo, so build() throws if one is attached.
+    const tx = requestContext.run({ correlationId: 'corr-memo' }, () =>
+      createTxBuilder(source).addOperation(contract.call('ping')).setTimeout(30).build(),
+    );
+    expect(tx.memo.type).toBe('none');
   });
 
   it('records and looks up correlation by tx hash', async () => {

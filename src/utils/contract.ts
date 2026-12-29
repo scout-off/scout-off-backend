@@ -9,7 +9,7 @@ import {
   Keypair,
 } from '@stellar/stellar-sdk';
 import { server, networkPassphrase } from '../services/stellar';
-import { correlationMemoFromContext, recordTxCorrelation } from '../services/txCorrelation';
+import { recordTxCorrelation } from '../services/txCorrelation';
 import { ContractExecutionError } from './contractErrors';
 export { ContractExecutionError } from './contractErrors';
 import config from '../config';
@@ -62,13 +62,10 @@ export async function invokeContract(
   }
 
   const contract = new Contract(config.contractId);
-  const txOpts: ConstructorParameters<typeof TransactionBuilder>[1] = {
+  const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
     networkPassphrase: networkPassphrase(),
-  };
-  const memo = correlationMemoFromContext();
-  if (memo) txOpts.memo = memo;
-  const tx = new TransactionBuilder(account, txOpts)
+  })
     .addOperation(contract.call(method, ...args))
     .setTimeout(Math.ceil(timeoutMs / 1000))
     .build();

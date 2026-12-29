@@ -512,6 +512,8 @@ export async function testWebhook(req: Request, res: Response, next: NextFunctio
           'X-Webhook-Signature-V1': versioned,
         },
         timeoutMs: WEBHOOK_TEST_TIMEOUT_MS,
+        // Error statuses are reported to the scout below, not thrown.
+        throwOnHttpError: false,
       });
 
       if (!response.ok) {

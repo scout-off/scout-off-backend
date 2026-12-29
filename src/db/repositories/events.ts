@@ -183,12 +183,11 @@ export function normalizeEventValidator(payload: unknown): string | null {
  * Count events of a given type for a validator using the indexed
  * `(validator, created_at DESC)` index instead of JSON payload filters.
  */
-export function getEventsCountByValidator(
+export async function getEventsCountByValidator(
   type: ContractEventType,
   validator: string,
   opts?: { createdAfter?: number },
-): number {
-  const db = getDb();
+): Promise<number> {
   const clauses = ['type = ?', 'validator = ?'];
   const params: unknown[] = [type, validator];
   if (opts?.createdAfter !== undefined) {
@@ -197,11 +196,9 @@ export function getEventsCountByValidator(
   }
   // sql-injection-check-ignore: `clauses` holds hardcoded `col = ?` fragments; values are bound via params.
   const sql = `SELECT COUNT(*) AS count FROM events WHERE ${clauses.join(' AND ')}`;
-  const row = timedQuery(
-    sql,
-    () => db.prepare(sql).get(...params) as { count: number } | undefined,
-  );
-  return row?.count ?? 0;
+  const row = await timedQueryAsync(sql, () => getDriver().get<{ count: number }>(sql, params));
+  // Postgres returns COUNT(*) as a string.
+  return Number(row?.count ?? 0);
 }
 
 /** Filter accepted by {@link getEventsPage} — mirrors `adminDateRangeSchema` in adminController. */

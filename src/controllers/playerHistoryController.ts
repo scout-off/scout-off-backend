@@ -58,9 +58,6 @@ const REDACTED_FIELDS = new Set<string>([
   'internalNotes',
 ]);
 
-/** In-memory cache keyed by CID/URI. IPFS content is immutable, so no TTL is needed. */
-const metadataCache = new Map<string, ResolvedMetadata>();
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -123,9 +120,6 @@ function diffObjects(
  * `{ resolved: false, reason }` so callers can degrade gracefully.
  */
 async function resolveMetadata(metadataUri: string): Promise<ResolvedMetadata> {
-  const cached = metadataCache.get(metadataUri);
-  if (cached) return cached;
-
   // Never throws, and already enforces the size limit, timeout and JSON-object shape.
   const fetched = await resolveMetadataUri(metadataUri);
   if (!fetched.ok) {
@@ -137,7 +131,6 @@ async function resolveMetadata(metadataUri: string): Promise<ResolvedMetadata> {
     resolved: true,
     data: stripRedacted(fetched.data) as Record<string, unknown>,
   };
-  metadataCache.set(metadataUri, result);
   return result;
 }
 

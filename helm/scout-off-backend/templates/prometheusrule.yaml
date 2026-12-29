@@ -269,7 +269,7 @@ spec:
             summary: "Indexer freshness SLO is burning error budget fast ({{ $w.fastBurnRate }}x)"
             description: >-
               indexer_ledger_lag has exceeded {{ $slo.objectives.indexerFreshness.lagThreshold }}
-              for more than {{ $idxFast | humanizePercentage }} of the last
+              for more than {{ mulf $idxFast 100 }}% of the last
               {{ $w.fastLong }} and {{ $w.fastShort }} windows.
             runbook_url: {{ $pr.runbookUrl }}
         {{- end }}

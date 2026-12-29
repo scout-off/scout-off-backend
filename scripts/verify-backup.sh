@@ -253,7 +253,7 @@ verify_row_counts() {
   if [[ -n "${EXPECT_PLAYERS}" ]]; then
     actual_players="$(table_count "${db_path}" players)"
     if [[ "${actual_players}" != "${EXPECT_PLAYERS}" ]]; then
-      fail "Row count mismatch for players: expected ${EXPECT_PLAYERS}, got ${actual_players}"
+      fail "players row count mismatch: expected ${EXPECT_PLAYERS}, got ${actual_players}"
     fi
     log "players row count matches (${actual_players})."
   fi
@@ -261,7 +261,7 @@ verify_row_counts() {
   if [[ -n "${EXPECT_EVENTS}" ]]; then
     actual_events="$(table_count "${db_path}" events)"
     if [[ "${actual_events}" != "${EXPECT_EVENTS}" ]]; then
-      fail "Row count mismatch for events: expected ${EXPECT_EVENTS}, got ${actual_events}"
+      fail "events row count mismatch: expected ${EXPECT_EVENTS}, got ${actual_events}"
     fi
     log "events row count matches (${actual_events})."
   fi
@@ -269,7 +269,7 @@ verify_row_counts() {
   if [[ -n "${EXPECT_MIGRATIONS}" ]]; then
     actual_migrations="$(table_count "${db_path}" migrations)"
     if [[ "${actual_migrations}" != "${EXPECT_MIGRATIONS}" ]]; then
-      fail "Row count mismatch for migrations: expected ${EXPECT_MIGRATIONS}, got ${actual_migrations}"
+      fail "migrations row count mismatch: expected ${EXPECT_MIGRATIONS}, got ${actual_migrations}"
     fi
     log "migrations row count matches (${actual_migrations})."
   fi
@@ -360,15 +360,15 @@ verify_postgres_backup() {
 
   if [[ -n "${EXPECT_PLAYERS}" && "${actual_players}" != "${EXPECT_PLAYERS}" ]]; then
     pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true
-    fail "Row count mismatch for players: expected ${EXPECT_PLAYERS}, got ${actual_players}"
+    fail "players row count mismatch: expected ${EXPECT_PLAYERS}, got ${actual_players}"
   fi
   if [[ -n "${EXPECT_EVENTS}" && "${actual_events}" != "${EXPECT_EVENTS}" ]]; then
     pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true
-    fail "Row count mismatch for events: expected ${EXPECT_EVENTS}, got ${actual_events}"
+    fail "events row count mismatch: expected ${EXPECT_EVENTS}, got ${actual_events}"
   fi
   if [[ -n "${EXPECT_MIGRATIONS}" && "${actual_migrations}" != "${EXPECT_MIGRATIONS}" ]]; then
     pg_psql "${admin_url}" -c "DROP DATABASE IF EXISTS \"${throwaway_db}\";" >/dev/null 2>&1 || true
-    fail "Row count mismatch for migrations: expected ${EXPECT_MIGRATIONS}, got ${actual_migrations}"
+    fail "migrations row count mismatch: expected ${EXPECT_MIGRATIONS}, got ${actual_migrations}"
   fi
 
   # Integrity: migration checksum table.
@@ -419,7 +419,7 @@ main() {
   verify_integrity "${scratch_backup}"
   verify_row_counts "${scratch_backup}"
 
-  log "Backup verified successfully: ${BACKUP_FILE}"
+  log "Backup verification succeeded: ${BACKUP_FILE}"
 }
 
 main "$@"

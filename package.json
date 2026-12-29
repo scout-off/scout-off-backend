@@ -29,7 +29,7 @@
     "prepare": "husky",
     "predev": "node scripts/validate-env.js --runtime",
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
-    "build": "tsc",
+    "build": "tsc && node scripts/copy-openapi-assets.cjs",
     "rebuild:better-sqlite3": "npm rebuild better-sqlite3",
     "typecheck": "tsc --noEmit",
     "typecheck:scripts": "tsc --noEmit --project tsconfig.scripts.json",

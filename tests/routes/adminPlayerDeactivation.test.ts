@@ -93,6 +93,7 @@ jest.mock('../../src/services/cache', () => ({
   cacheGet: jest.fn().mockResolvedValue(null),
   cacheSet: jest.fn(),
   invalidatePlayerCache: jest.fn().mockResolvedValue(undefined),
+  invalidateAllRecommendations: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('../../src/services/eventBroadcaster', () => ({
