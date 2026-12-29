@@ -431,7 +431,10 @@ impl SubscriptionContract {
 
     /// Return the scout's subscription record, if any.
     ///
-    /// View-only (no auth required). Lazily migrates a legacy v1 record.
+    /// View-only (no auth required). Lazily migrates a legacy v1 record and
+    /// exposes the real tier and expiry ledger so the backend can report
+    /// accurate subscription details. Returns `None` when the scout has never
+    /// subscribed.
     pub fn get_subscription(env: Env, scout: Address) -> Option<SubscriptionRecordV2> {
         Self::load_subscription(&env, &scout)
     }
@@ -1282,15 +1285,15 @@ mod tests {
         assert_eq!(major, 0);
     }
 
-    // ── tier / duration validation ───────────────────────────────────────────
+    // ── get_subscription ─────────────────────────────────────────────────────
 
     #[test]
-    fn subscribe_rejects_invalid_tiers() {
+    fn get_subscription_returns_none_for_unknown_scout() {
         let env = Env::default();
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
         let scout = Address::generate(&env);
-        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+        assert_eq!(client.get_subscription(&scout), None);
     }
 
     // ── legacy record migration ──────────────────────────────────────────────
@@ -1324,6 +1327,15 @@ mod tests {
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
         let scout = Address::generate(&env);
+        assert!(client.get_subscription(&scout).is_none());
+    }
+
+    #[test]
+    fn get_subscription_lazily_migrates_legacy_record() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
 
         let start = env.ledger().sequence();
         let expires_at = start + LEDGERS_PER_DAY * 30;
@@ -1351,6 +1363,23 @@ mod tests {
 
     #[test]
     fn legacy_record_can_be_renewed_after_upgrade() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+        let expiry = client.subscribe(&scout, &1u32, &30u32);
+
+        let record = client
+            .get_subscription(&scout)
+            .expect("subscription record must exist");
+        assert_eq!(record.tier, 1u32);
+        assert_eq!(record.expires_at, expiry);
+        assert!(record.expires_at > env.ledger().sequence());
+    }
+
+    #[test]
+    fn get_subscription_returns_premium_record() {
         let env = Env::default();
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
@@ -1478,6 +1507,15 @@ mod tests {
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
         let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+        let expiry = client.subscribe(&scout, &2u32, &30u32);
+
+        let record = client
+            .get_subscription(&scout)
+            .expect("subscription record must exist");
+        assert_eq!(record.tier, 2u32);
+        assert_eq!(record.expires_at, expiry);
+        assert!(record.expires_at > env.ledger().sequence());
 
         let start = env.ledger().sequence();
         let expires_at = start + LEDGERS_PER_DAY * 30;

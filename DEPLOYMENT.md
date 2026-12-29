@@ -8,7 +8,7 @@
 - **Data inconsistency**: each replica maintains its own independent database file, so writes on replica A are invisible to replica B
 - **Unpredictable SSE behaviour**: SSE streams are scoped to a single process, so clients connected to different replicas see different state
 
-The Helm chart defaults to autoscaling with `replicaCount ≥ 2` (see `charts/scout-off-backend/values.yaml`), which is incompatible with the default `DB_DRIVER=sqlite` setting.
+The Helm chart (`helm/scout-off-backend/values.yaml`) defaults to a single replica (`replicaCount: 1`, `hpa.enabled: false`) with `DB_DRIVER=sqlite`, renders `strategy.type: Recreate` and a chart-managed PVC for SQLite, and **fails templating** if you set `replicaCount > 1` or `hpa.enabled=true` while on SQLite. See [Kubernetes / Helm Deployment](#kubernetes--helm-deployment) for details.
 
 ### Fix
 
@@ -42,7 +42,7 @@ Audit retention (`RETENTION_ENABLED=true` with an `audit_log` policy) prunes row
 RETENTION_ARCHIVE_DIR=/data/audit-archives
 ```
 
-- **Helm**: the chart sets `RETENTION_ARCHIVE_DIR=/data/audit-archives`, a path on the `dataVolume` mount (`/data`). For multi-replica deployments, point `dataVolume.persistentVolumeClaim` at a **ReadWriteMany** PVC so all replicas share the archives. The chart's `NOTES.txt` prints a warning when `replicaCount > 1` (or the HPA can scale beyond one replica).
+- **Helm**: the chart sets `RETENTION_ARCHIVE_DIR=/data/audit-archives`, a path on the `dataVolume` mount (`/data`). For SQLite deployments the chart templates a `ReadWriteOnce` PVC (`persistence.*`) that holds both the database and the archives; if you disable persistence, `NOTES.txt` prints a prominent warning that the database and archives will be lost on restart. For multi-replica (PostgreSQL) deployments, point `dataVolume.persistentVolumeClaim` at a **ReadWriteMany** PVC so all replicas share the archives.
 - **Bare metal / Docker**: mount a durable volume (e.g. a host path or named Docker volume) at the configured directory and back it up together with the database.
 - The directory is created with mode `0700` and archive files with `0600`; run the process as a user that owns the volume.
 
@@ -492,8 +492,49 @@ The chart's defaults deploy a **single replica backed by SQLite**:
 `env.DB_DRIVER: sqlite`. This is the only topology that is internally
 consistent out of the box — SQLite is a single-process, single-file database
 with no support for concurrent access from multiple processes, so scaling to
-multiple pods while on SQLite would give every pod its own unshared, ephemeral
-database file (writes invisible across pods, data lost on restart).
+multiple pods while on SQLite would give every pod its own unshared database
+file (writes invisible across pods).
+
+The chart makes SQLite deployments safe **by construction**:
+
+- **`strategy.type: Recreate`** is rendered whenever `env.DB_DRIVER=sqlite`,
+  regardless of any `strategy` values you set. A `RollingUpdate` with
+  `maxSurge: 1` would start a second pod before stopping the first; with a
+  ReadWriteOnce PVC the new pod cannot mount the volume (the rollout hangs),
+  and on node-local storage both pods would open the same SQLite file and run
+  the indexer concurrently. `Recreate` guarantees the old pod is terminated
+  before the new one starts, so two pods never touch the same database file.
+- **A PersistentVolumeClaim is templated by the chart** (see
+  `persistence.*` below), so the database survives pod restarts. With the
+  legacy `emptyDir` default every restart silently discarded the database.
+- **`replicaCount > 1` or `hpa.enabled=true` with SQLite fails templating**
+  with a clear error message, rather than rendering a broken deployment:
+
+  ```
+  Error: execution error at (scout-off-backend/templates/deployment.yaml:...):
+  env.DB_DRIVER=sqlite does not support replicaCount > 1 ...
+  ```
+
+  The same applies to `hpa.enabled=true` (the HPA could scale beyond one
+  replica). `helm template`, `helm install` and `helm upgrade` all refuse to
+  proceed until you either set `replicaCount=1` / `hpa.enabled=false` or switch
+  to PostgreSQL.
+
+#### Persistence values (SQLite)
+
+| Key                          | Default (SQLite) | Description                                                                                     |
+| ---------------------------- | ---------------- | ----------------------------------------------------------------------------------------------- |
+| `persistence.enabled`        | `true`           | Template a PVC for the `dataVolume` mount (`/data`, holding the SQLite DB and audit archives)   |
+| `persistence.size`           | `10Gi`           | Requested storage size                                                                          |
+| `persistence.storageClass`   | `""`             | StorageClass name; empty uses the cluster default                                               |
+| `persistence.accessModes`    | `[ReadWriteOnce]`| Access modes for the PVC (SQLite is single-pod, so `ReadWriteOnce` is correct)                  |
+| `persistence.existingClaim`  | `""`             | Use a pre-created PVC instead of templating one (the chart then skips PVC creation)             |
+
+If you disable persistence while on SQLite (`persistence.enabled=false` and no
+`existingClaim`), the chart still renders, but `NOTES.txt` prints a prominent
+warning that the database will be lost on every pod restart.
+
+#### Horizontal scaling (PostgreSQL)
 
 To scale horizontally you **must** switch to PostgreSQL first. Add `DATABASE_URL`
 to the Kubernetes Secret (it contains credentials and must never live in the
@@ -513,12 +554,13 @@ helm upgrade --install scout-off-backend ./helm/scout-off-backend \
   --set hpa.enabled=true
 ```
 
+With `env.DB_DRIVER=postgres` the chart keeps the normal `RollingUpdate`
+strategy (honouring your `strategy` values) and renders the HPA when
+`hpa.enabled=true`, so zero-downtime rollouts and autoscaling work as before.
+
 See [docs/postgres-migration.md](docs/postgres-migration.md) for the migration
-procedure. If you override the defaults into the broken combination
-(SQLite + more than one replica, or SQLite + HPA enabled), the chart prints a
-loud warning in its NOTES.txt output instead of silently deploying it; the
-`scripts/validate-helm-chart.sh` CI check enforces this invariant on every
-push.
+procedure. The `scripts/validate-helm-chart.sh` CI check renders the chart in
+both modes and asserts the strategy, PVC and failure behaviour on every push.
 
 ### Prerequisites
 
@@ -658,8 +700,13 @@ Common overrides:
 | Key                                     | Default             | Description                                                                                                                 |
 | --------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `image.tag`                             | chart appVersion    | Docker image tag to deploy                                                                                                  |
-| `replicaCount`                          | `1`                 | Pod count. Keep at `1` while `env.DB_DRIVER=sqlite` (SQLite is single-process); raise it only after switching to PostgreSQL |
-| `hpa.enabled`                           | `false`             | Enable autoscaling. Requires `env.DB_DRIVER=postgres` + `env.DATABASE_URL`                                                  |
+| `replicaCount`                          | `1`                 | Pod count. Keep at `1` while `env.DB_DRIVER=sqlite` (templating fails if > 1); raise it only after switching to PostgreSQL  |
+| `hpa.enabled`                           | `false`             | Enable autoscaling. Requires `env.DB_DRIVER=postgres` + `env.DATABASE_URL` (templating fails with SQLite)                   |
+| `persistence.enabled`                   | `true`              | Template a PVC for the SQLite database / audit archives. Defaults to enabled for SQLite                                     |
+| `persistence.size`                      | `10Gi`              | Size of the chart-managed PVC                                                                                               |
+| `persistence.storageClass`              | `""`                | StorageClass for the chart-managed PVC (empty = cluster default)                                                            |
+| `persistence.accessModes`               | `[ReadWriteOnce]`   | Access modes for the chart-managed PVC                                                                                      |
+| `persistence.existingClaim`             | `""`                | Use an existing PVC instead of creating one                                                                                 |
 | `hpa.maxReplicas`                       | `10`                | Maximum pods under autoscaling (only when `hpa.enabled=true`)                                                               |
 | `hpa.targetCPUUtilizationPercentage`    | `70`                | CPU threshold to trigger scale-up                                                                                           |
 | `hpa.targetMemoryUtilizationPercentage` | `80`                | Memory threshold to trigger scale-up                                                                                        |
@@ -688,10 +735,14 @@ helm template scout-off-backend ./helm/scout-off-backend \
   --set image.tag=local-test
 ```
 
-This produces a Deployment, Service, ConfigMap, and (when `ingress.enabled=true`)
-an Ingress resource. The HPA and PodDisruptionBudget are only rendered when
-`hpa.enabled=true` / `pdb.enabled=true` respectively. The ServiceMonitor and
-PrometheusRule are only rendered when `metrics.*.enabled=true` (see below).
+This produces a Deployment, Service, ConfigMap, a PersistentVolumeClaim (when
+`persistence.enabled=true` and no `persistence.existingClaim` is set), and (when
+`ingress.enabled=true`) an Ingress resource. With the default
+`env.DB_DRIVER=sqlite` the Deployment uses `strategy.type: Recreate`; the HPA
+and PodDisruptionBudget are only rendered when `hpa.enabled=true` /
+`pdb.enabled=true` respectively (and `hpa.enabled=true` is rejected for
+SQLite). The ServiceMonitor and PrometheusRule are only rendered when
+`metrics.*.enabled=true` (see below).
 
 ### 6a. Monitoring (Prometheus Operator)
 
@@ -801,6 +852,9 @@ helm uninstall scout-off-backend --namespace <your-namespace>
 
 > **Note:** Uninstalling the chart does **not** delete the `scout-off-secrets`
 > Secret. Delete it manually if you are tearing down the environment entirely.
+> A chart-managed PVC (`persistence.enabled=true`) is also retained by default
+> (Helm's `keep` policy for PVCs); delete it manually if you want to discard the
+> SQLite database.
 
 ## Cache Configuration
 

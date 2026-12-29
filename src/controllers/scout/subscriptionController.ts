@@ -1,7 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import {
-  queryEvents,
   getLatestSubscription,
   insertSubscription,
   dbRenewSubscription,
@@ -18,6 +17,7 @@ import {
 import { logger } from '../../utils/logger';
 import { checkWalletOwnership } from '../../middleware/requireOwner';
 import { broadcaster } from '../../services/eventBroadcaster';
+import { getSubscriptionProjection } from '../../utils/subscription';
 import { paymentErrorStatus, gracePeriodSeconds } from './helpers';
 
 // ─── Validation schemas ────────────────────────────────────────────────────────
@@ -77,10 +77,9 @@ export async function getSubscription(
     return;
   }
 
-  // Fall back to indexed events
-  const subs = queryEvents('scout_subscribed', { payloadFilter: { scout: wallet } });
-  const latest = subs.at(-1);
-  if (!latest) {
+  // Fall back to the canonical subscription projection (event-derived state)
+  const projection = await getSubscriptionProjection(wallet);
+  if (!projection) {
     res.json({
       success: true,
       data: {
@@ -93,7 +92,7 @@ export async function getSubscription(
     });
     return;
   }
-  const expiresAt = latest.payload.subscription_expiry as number;
+  const expiresAt = projection.expiresAt;
   const active = expiresAt > now;
   const gracePeriodActive = !active && expiresAt > now - graceSeconds;
   const remainingDays = active ? Math.ceil((expiresAt - now) / 86400) : 0;
@@ -101,7 +100,7 @@ export async function getSubscription(
     success: true,
     data: {
       active: active || gracePeriodActive,
-      tier: (latest.payload.tier as string) ?? 'basic',
+      tier: projection.tier ?? 'basic',
       expiresAt,
       remainingDays,
       gracePeriodActive,

@@ -3,6 +3,19 @@ import type { paths } from './schema.js';
 
 export type { paths } from './schema.js';
 
+export type {
+  EventEnvelope,
+  EventType,
+  EventPayload,
+  EventPayloadMap,
+  EventSchemaVersion,
+  WebhookDelivery,
+  WebhookDeliveryEnvelope,
+  SseEvent,
+  SseEventEnvelope,
+  ContractEventType,
+} from './events.js';
+
 export interface ScoutOffClientOptions extends Omit<ClientOptions, 'baseUrl' | 'headers'> {
   baseUrl: string;
   accessToken?: string;

@@ -26,6 +26,7 @@ import {
   recordDeliverySuccess,
   suspendSubscription,
 } from './webhookHealth';
+import { getEventSchemaVersion, normalizeEventPayload } from '../schemas/eventSchemas';
 import { auditLog } from '../utils/auditLog';
 
 /**
@@ -384,6 +385,38 @@ function getRetryOptions(): Required<
 }
 
 /**
+ * Webhook event types emitted when a contract's paused state changes (#2032).
+ */
+export const CONTRACT_PAUSED_EVENT = 'contract_paused';
+export const CONTRACT_UNPAUSED_EVENT = 'contract_unpaused';
+
+/**
+ * Dispatches a `contract_paused` / `contract_unpaused` webhook event for the
+ * given contract. Best-effort: never rejects, so callers (event indexer,
+ * admin pause endpoints) are unaffected by subscriber failures.
+ */
+export async function dispatchContractPauseWebhook(
+  contractId: string,
+  paused: boolean,
+  details: Record<string, unknown> = {},
+): Promise<void> {
+  const eventType = paused ? CONTRACT_PAUSED_EVENT : CONTRACT_UNPAUSED_EVENT;
+  try {
+    await dispatchEventWebhook(eventType, {
+      contractId,
+      paused,
+      ...details,
+    });
+  } catch (err) {
+    logger.warn(
+      `[webhooks] failed to dispatch ${eventType} — contractId=${contractId} err=${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+}
+
+/**
  * Dispatches an event to every registered webhook subscriber, signing each
  * delivery with that subscriber's own secret. If a delivery exhausts its
  * retries, it is persisted to the dead-letter queue (webhook_dead_letters)
@@ -400,10 +433,12 @@ export async function dispatchEventWebhook(eventType: string, payload: unknown):
   // replays reuse the ID from the original delivery (stored in the payload).
   const deliveryId = generateDeliveryId();
   const correlationId = getCorrelationId();
+  const schemaVersion = getEventSchemaVersion(eventType);
   const body = {
     deliveryId,
     eventType,
-    payload,
+    schemaVersion,
+    payload: normalizeEventPayload(eventType, payload),
     ...(correlationId ? { correlationId } : {}),
   };
 

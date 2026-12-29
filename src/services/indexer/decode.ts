@@ -119,6 +119,29 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
     };
   }
 
+  if (rawType === 'pause') {
+    // emit_paused(env, paused) emits data as a tuple `(bool)`.
+    const pausedValue = tuple.length >= 1 ? tuple[0] : nativeValue;
+    return {
+      type: 'pause',
+      payload: { paused: Boolean(pausedValue) },
+    };
+  }
+
+  if (rawType === 'scout_subscribed') {
+    // emit_scout_subscribed emits data as a tuple
+    // `(scout, tier, duration_ledgers, expiry_ledger)`.
+    return {
+      type: 'scout_subscribed',
+      payload: {
+        scout: nativeText(tuple[0]),
+        tier: nativeText(tuple[1]),
+        duration_ledgers: tuple.length >= 3 ? tuple[2] : undefined,
+        expiry_ledger: tuple.length >= 4 ? tuple[3] : undefined,
+      },
+    };
+  }
+
   if (nativeValue && typeof nativeValue === 'object' && !Array.isArray(nativeValue)) {
     payload = normalizePayload(jsonSafe(nativeValue) as Record<string, unknown>);
   } else if (Array.isArray(nativeValue)) {

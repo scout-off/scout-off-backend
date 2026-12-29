@@ -109,6 +109,53 @@ export const metricsStore: Record<string, RouteMetric> = {};
 /** Tracks http_errors_total counter, labelled by status code range (4xx / 5xx). */
 export const errorCountsStore: Record<ErrorRange, number> = { '4xx': 0, '5xx': 0 };
 
+// ─── Per-route-template latency histogram (SLO recording rules, #2031) ────────
+//
+// `http_request_duration_seconds` is exported with a `route` label so SLO
+// recording rules (e.g. `slo:http_requests:rate5m`) can aggregate by stable
+// route template rather than raw paths. The label value is the matched Express
+// route pattern (e.g. `/api/players/:id`) or UNMATCHED_ROUTE_LABEL, never the
+// raw request path.
+
+export interface RouteLatencyHistogram {
+  bucketCounts: number[];
+  sum: number;
+  count: number;
+}
+
+/** Per-route-template cumulative histogram, keyed by `${method} ${routeLabel}`. */
+const routeLatencyHistograms: Record<string, RouteLatencyHistogram> = {};
+
+function observeRouteLatencySeconds(routeKey: string, latencySeconds: number): void {
+  let hist = routeLatencyHistograms[routeKey];
+  if (!hist) {
+    hist = {
+      bucketCounts: HTTP_SECONDS_BUCKETS.map(() => 0),
+      sum: 0,
+      count: 0,
+    };
+    routeLatencyHistograms[routeKey] = hist;
+  }
+  for (let i = 0; i < HTTP_SECONDS_BUCKETS.length; i++) {
+    if (latencySeconds <= HTTP_SECONDS_BUCKETS[i]) hist.bucketCounts[i] += 1;
+  }
+  hist.sum += latencySeconds;
+  hist.count += 1;
+}
+
+/** Returns a snapshot of the per-route-template latency histograms. */
+export function getRouteLatencyHistograms(): Record<string, RouteLatencyHistogram> {
+  const out: Record<string, RouteLatencyHistogram> = {};
+  for (const [key, hist] of Object.entries(routeLatencyHistograms)) {
+    out[key] = {
+      bucketCounts: [...hist.bucketCounts],
+      sum: hist.sum,
+      count: hist.count,
+    };
+  }
+  return out;
+}
+
 /** Whether metrics collection is enabled. Controlled by METRICS_ENABLED env var. */
 export function isMetricsEnabled(): boolean {
   return config.metrics.enabled;
@@ -153,6 +200,7 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
     metricsStore[key].totalLatencyMs += latency;
     observeLatency(latency);
     observeHttpLatencySeconds(latency / 1000);
+    observeRouteLatencySeconds(key, latency / 1000);
 
     const status = res.statusCode;
     if (status >= 400 && status < 500) {
@@ -591,6 +639,35 @@ export function resetCircuitBreakerMetrics(): void {
   _circuitBreakerTransitions.clear();
 }
 
+// ─── Contract paused gauge (#2032) ────────────────────────────────────────────
+//
+// scout_off_contract_paused{contract} — 1 when the contract is paused on-chain
+// (as observed via `pause` events or seeded at startup), 0 when active.
+
+const contractPausedStore: Record<string, boolean> = {};
+
+/** Set the paused state for a contract (1 = paused, 0 = active). */
+export function setContractPaused(contract: string, paused: boolean): void {
+  contractPausedStore[contract] = paused;
+}
+
+/** Returns the cached paused state for a contract, or undefined if unknown. */
+export function getContractPaused(contract: string): boolean | undefined {
+  return contractPausedStore[contract];
+}
+
+/** Returns a snapshot of all known contract paused states. */
+export function getContractPausedStates(): Record<string, boolean> {
+  return { ...contractPausedStore };
+}
+
+/** Test helper — clear all cached contract paused states. */
+export function resetContractPausedMetrics(): void {
+  for (const key of Object.keys(contractPausedStore)) {
+    delete contractPausedStore[key];
+  }
+}
+
 /** Resets every metric store. Intended for test isolation. */
 export function resetMetrics(): void {
   Object.keys(metricsStore).forEach((k) => delete metricsStore[k]);
@@ -602,6 +679,9 @@ export function resetMetrics(): void {
   httpSecondsHistogram.bucketCounts = HTTP_SECONDS_BUCKETS.map(() => 0);
   httpSecondsHistogram.sum = 0;
   httpSecondsHistogram.count = 0;
+  for (const key of Object.keys(routeLatencyHistograms)) {
+    delete routeLatencyHistograms[key];
+  }
   cacheCountsStore.hits = 0;
   cacheCountsStore.misses = 0;
   cacheCountsStore.evictions = 0;
@@ -969,8 +1049,28 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
 
   // Request duration (histogram) — cumulative buckets plus _sum and _count.
   // NEW: http_request_duration_seconds (standard Prometheus metric)
+  // Exported per route template (`route` label) so SLO recording rules can
+  // aggregate by stable route pattern (see docs/slo.md).
   lines.push('# HELP http_request_duration_seconds HTTP request latency in seconds');
   lines.push('# TYPE http_request_duration_seconds histogram');
+  const routeHistograms = getRouteLatencyHistograms();
+  for (const [routeKey, hist] of Object.entries(routeHistograms)) {
+    for (let i = 0; i < HTTP_SECONDS_BUCKETS.length; i++) {
+      lines.push(
+        `http_request_duration_seconds_bucket{route="${escapeLabelValue(routeKey)}",le="${HTTP_SECONDS_BUCKETS[i]}"} ${hist.bucketCounts[i]}`,
+      );
+    }
+    lines.push(
+      `http_request_duration_seconds_bucket{route="${escapeLabelValue(routeKey)}",le="+Inf"} ${hist.count}`,
+    );
+    lines.push(
+      `http_request_duration_seconds_sum{route="${escapeLabelValue(routeKey)}"} ${hist.sum}`,
+    );
+    lines.push(
+      `http_request_duration_seconds_count{route="${escapeLabelValue(routeKey)}"} ${hist.count}`,
+    );
+  }
+  // Aggregate series (no route label) retained for backwards compatibility.
   for (let i = 0; i < HTTP_SECONDS_BUCKETS.length; i++) {
     lines.push(
       `http_request_duration_seconds_bucket{le="${HTTP_SECONDS_BUCKETS[i]}"} ${httpSecondsHist.bucketCounts[i]}`,
@@ -1255,6 +1355,17 @@ export function serializeMetrics(extras: SerializeMetricsExtras = {}): string {
   );
   lines.push('# TYPE profile_view_record_failures_total counter');
   lines.push(`profile_view_record_failures_total ${getProfileViewRecordFailuresTotal()}`);
+
+  // Contract paused gauge (#2032) — 1 when paused on-chain, 0 when active.
+  lines.push(
+    '# HELP scout_off_contract_paused Whether a contract is paused on-chain (1=paused, 0=active)',
+  );
+  lines.push('# TYPE scout_off_contract_paused gauge');
+  for (const [contract, paused] of Object.entries(getContractPausedStates())) {
+    lines.push(
+      `scout_off_contract_paused{contract="${escapeLabelValue(contract)}"} ${paused ? 1 : 0}`,
+    );
+  }
 
   lines.push(...retentionMetrics());
   // ─── Runtime metrics (process CPU, RSS, heap, event-loop lag, GC, handles) ────

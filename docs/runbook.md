@@ -87,6 +87,58 @@ To silence or retune an alert during an incident, change its `enabled`,
 `threshold`, `for` or `severity` under `metrics.prometheusRule.rules` and run
 `helm upgrade` — do not edit the generated PrometheusRule directly.
 
+### SLO burn-rate alerts (#2031)
+
+The service-level objectives, their rationale and owners are defined in
+[docs/slo.md](slo.md). The chart ships Google-SRE-style multi-window,
+multi-burn-rate alerts for each SLO, gated by
+`metrics.prometheusRule.sloAlerts.enabled` (default `false`). They consume the
+recording rules (`scout_off:slo_*`) that the same chart installs; the recording
+rules are required for the alerts to evaluate.
+
+| Burn rate | Long window | Short window | Severity | Meaning                                                       |
+| --------- | ----------- | ------------ | -------- | ------------------------------------------------------------- |
+| 14.4x     | 1h          | 5m           | critical | 2 % of the 30-day error budget consumed in one hour — page.   |
+| 6x        | 6h          | 30m          | warning  | 5 % of the error budget consumed in six hours — ticket.       |
+| 1x        | 3d          | 6h           | info     | Budget is being consumed at the sustainable rate — review.    |
+
+The short window is required so the alert clears quickly once the burn stops.
+Alert names follow `ScoutOffSlo<Objective>BurnRate<Severity>` (for example
+`ScoutOffSloPlayersAvailabilityBurnRateCritical`).
+
+**Superseded threshold alerts:** once the SLO alerts are enabled and have been
+observed for a full budget window, the following threshold alerts are
+superseded and can be disabled under `metrics.prometheusRule.rules.<name>`:
+
+| Threshold alert          | Superseded by SLO alert(s)                                   |
+| ------------------------ | ------------------------------------------------------------ |
+| `ScoutOffHigh5xxRate`    | Availability burn-rate alerts for the API surfaces.          |
+| `ScoutOffIndexerLagHigh` | Indexer freshness burn-rate alerts (lag SLO).                |
+
+`ScoutOffWebhookDLQGrowing`, `ScoutOffTierDivergence`, `ScoutOffStuckPins` and
+`ScoutOffNotReady` are **not** superseded — they detect conditions that are not
+captured by an SLO and must stay enabled.
+
+**Grafana dashboard:** the chart ships a Grafana dashboard
+(`helm/scout-off/dashboards/*.json`) and, when
+`metrics.grafanaDashboard.enabled=true`, a ConfigMap labelled
+`grafana_dashboard: "1"` so the Grafana sidecar imports it automatically. The
+dashboard shows error-budget remaining, burn rate per SLO and the recording
+rule series. Import it manually via *Dashboards → Import* if you do not run the
+sidecar.
+
+**Validating rule changes:** `promtool check rules` and `promtool test rules`
+run in CI against the rendered chart output and the unit-test file under
+`helm/scout-off/tests/`. Run them locally before opening a PR:
+
+```bash
+helm template scout-off helm/scout-off \
+  --set metrics.prometheusRule.enabled=true \
+  --set metrics.prometheusRule.sloAlerts.enabled=true \
+  | promtool check rules /dev/stdin
+promtool test rules helm/scout-off/tests/prometheusrule_test.yaml
+```
+
 **Metrics authentication:** if `/metrics` is protected by a bearer token,
 create the token Secret in the release namespace and set
 `metrics.serviceMonitor.bearerTokenSecret.name` / `.key`. Without it the
@@ -179,6 +231,27 @@ node scripts/backfill.js --backfill 4520000
 > player's `milestone_approved` transactions is enough — the indexer recomputes
 > tiers from the (deduplicated) approval count on every poll. A full reindex
 > from genesis is almost never needed.
+
+### Re-applying parked `scout_subscribed` events (#2033)
+
+Before #2033, `scout_subscribed` events were decoded with an empty payload and
+parked as `unknown_type`, so event-derived subscription state was never
+written. After upgrading, existing parked/ingested rows must be re-applied so
+the `subscriptions` projection converges with the chain:
+
+1. Confirm the fix is deployed (the decoder now maps the tuple to
+   `{ scout, tier, duration_ledgers, expiry_ledger }` and the indexer stores
+   both `expiry_ledger` and the converted Unix `subscription_expiry`).
+2. Replay the ledger range covering the affected subscriptions with a
+   [targeted replay](#targeted-replay-vs-full-reindex) or the background reindex
+   job. Replayed events are deduplicated on `tx_hash`, so re-running is safe.
+3. Verify a known subscriber now reports an active subscription via the
+   subscription status endpoint and that the dashboard/trial-offer gating agree.
+
+The ledger→timestamp conversion uses
+`ledgerCloseTime + (expiry_ledger - event.ledger) * averageLedgerSeconds`,
+where the average comes from config (default 5 s) or recent ledger timestamps.
+No consumer reads `payload.subscription_expiry` from raw events anymore.
 
 ## Draining the dead-letter queue
 
@@ -285,6 +358,113 @@ curl -X POST -H "Authorization: Bearer $ADMIN_JWT" \
 > "paused", on-chain calls from the backend that hit the contract's
 > paused-state guard return error code 10 (`ContractPaused`). Re-run the
 > health checks after unpausing and watch `indexer_ledger_lag` for a few polls.
+
+## SQLite deployments in Kubernetes (#2021)
+
+The Helm chart defaults to `env.DB_DRIVER: sqlite`, which means the database is
+a single file on a volume that **only one pod may open at a time**. The chart
+enforces this by construction:
+
+- `strategy.type` is rendered as `Recreate` for SQLite regardless of the
+  `strategy` values in `values.yaml` (Postgres keeps `RollingUpdate`/HPA).
+- `helm template`/`helm install` **fails** if `replicaCount > 1` or
+  `hpa.enabled` is true while `env.DB_DRIVER` is `sqlite`.
+- `persistence.enabled` defaults to `true` for SQLite and templates a PVC
+  (`persistence.size`, `persistence.storageClass`, `persistence.accessModes`).
+  Set `dataVolume.persistentVolumeClaim` to reuse an existing claim instead.
+
+### Inspecting the PVC
+
+```bash
+# Which claim does the release use?
+kubectl get deploy -l app.kubernetes.io/instance=<release> \
+  -o jsonpath='{.items[0].spec.template.spec.volumes[?(@.name=="data")].persistentVolumeClaim.claimName}{"\n"}'
+
+# Claim status, capacity and storage class
+kubectl get pvc -l app.kubernetes.io/instance=<release>
+
+# Confirm the pod actually mounted it (not an emptyDir)
+kubectl describe pod -l app.kubernetes.io/instance=<release> | grep -A3 'Mounts:'
+```
+
+A `Pending` PVC usually means the `storageClass` does not exist or the cluster
+has no dynamic provisioner; check `kubectl describe pvc <name>` events. A
+`ReadWriteOnce` claim is fine — `Recreate` guarantees the old pod releases it
+before the new one starts.
+
+### Persistence disabled — data loss warning
+
+If `persistence.enabled=false` and no existing claim is supplied, the chart
+falls back to an `emptyDir` and `NOTES.txt` prints a prominent warning. Every
+pod restart, reschedule or upgrade **silently discards the SQLite database**
+(players, milestones, indexed events, audit log). Only use this for throwaway
+test environments. To recover from an accidental `emptyDir` deployment, the
+data is gone — re-index from `INDEXER_BACKFILL_FROM_LEDGER` and re-run
+migrations; there is nothing to restore from the volume.
+
+### Upgrades under `Recreate`
+
+With `Recreate`, `helm upgrade` terminates the existing pod completely before
+creating the new one, so there is a short window where the API is unavailable
+(typically the image pull + startup time). Expect:
+
+- `/ready` returns `503` (or connection refused) during the gap — this is
+  normal, not an incident.
+- The indexer resumes from its stored `last_ledger`; no events are lost, but
+  `indexer_ledger_lag` may spike briefly and then drain.
+- Do **not** override the strategy back to `RollingUpdate` for SQLite: two pods
+  would open the same file and the indexer would run concurrently, corrupting
+  state. If you need zero-downtime upgrades, migrate to Postgres first.
+
+### Migrating to Postgres when scaling
+
+SQLite cannot serve more than one replica. When you need `replicaCount > 1`,
+an HPA, or zero-downtime rollouts:
+
+1. Provision Postgres and follow [docs/postgres-migration.md](postgres-migration.md)
+   to copy the data (stop the SQLite pod first so the file is quiescent).
+2. Set `env.DB_DRIVER: postgres` and the connection settings in your values
+   file, then `helm upgrade`. The chart now renders `RollingUpdate` and allows
+   `hpa.enabled: true`.
+3. Scale: `helm upgrade <release> . --set replicaCount=3` (or enable the HPA).
+4. Keep the old PVC until you have verified the Postgres deployment; delete it
+   afterwards.
+
+### Contract pause state tracking (#2032)
+
+The backend tracks each contract's paused state in the `contract_state` table
+(`contract_id`, `paused`, `changed_ledger`, `changed_at`). The state is derived
+from the on-chain `pause` event, so a pause issued by another operator, a
+multisig or another backend instance is picked up within one indexer poll
+interval — no admin call required.
+
+- **Startup seeding:** on boot the backend simulates a read of each contract to
+  seed `contract_state`, so a fresh database is correct before any event
+  arrives.
+- **Fail-fast writes:** write paths (subscribe, unlock, milestone
+  submit/approve, player register/profile update, token buy, fee withdrawal)
+  check the cached state and return `503` with error code `CONTRACT_PAUSED` and
+  a `Retry-After` header instead of submitting a transaction. Reads continue to
+  work.
+- **Observability:** `GET /api/health/dependencies` and
+  `GET /api/admin/contract/state` expose the cached state; the gauge
+  `scout_off_contract_paused{contract}` is `1` while paused. SSE and webhook
+  consumers receive `contract_paused` / `contract_unpaused` events.
+- **Admin endpoints:** pause/unpause update `contract_state` optimistically and
+  are confirmed by the `pause` event on the next poll.
+
+To inspect or correct the cached state:
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_JWT" \
+  http://localhost:4000/api/admin/contract/state | jq
+curl -s http://localhost:4000/metrics | grep scout_off_contract_paused
+```
+
+If the cached state disagrees with the chain, [replay](#targeted-replay-vs-full-reindex)
+the ledger range containing the `pause` event; the event re-applies the correct
+state. See [docs/contract-errors.md](contract-errors.md) and
+[docs/events.md](events.md) for the error code and event payloads.
 
 ## Post-incident checklist
 

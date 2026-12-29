@@ -1,5 +1,15 @@
 use soroban_sdk::{symbol_short, Address, Env, Symbol};
 
+/// Canonical list of contract event type names emitted by the contracts.
+/// Indexers should treat any event whose type is not in this list as
+/// `unknown_type` and park it for manual review.
+pub const CONTRACT_EVENT_TYPES: &[&str] = &[
+    "init",
+    "pause",
+    "scout_subscribed",
+    "contact_unlocked",
+];
+
 pub fn emit_initialized(env: &Env, admin: &Address) {
     env.events()
         .publish((symbol_short!("init"),), (admin.clone(),));

@@ -6,6 +6,39 @@ import { PostgresDriver } from './postgres-driver';
 
 const MIGRATIONS_DIR = path.resolve(__dirname, '../../db');
 
+/**
+ * Marker that opts a migration file out of the per-file transaction wrapper.
+ *
+ * Every migration is normally applied inside `driver.transaction(...)` so the
+ * schema change and its `migrations` bookkeeping row commit atomically. Some
+ * statements, however, are illegal inside a transaction block in PostgreSQL —
+ * most notably `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY` /
+ * `REINDEX CONCURRENTLY` (Postgres rejects them with "CREATE INDEX
+ * CONCURRENTLY cannot run inside a transaction block"). For those files the
+ * author adds a comment line:
+ *
+ *   -- migration-lint: no-transaction
+ *
+ * The migration linter (scripts/lint-migrations.js) requires this marker for
+ * any file containing a CONCURRENTLY statement, and this runner honours it by
+ * executing the file's SQL outside a transaction. The trade-off is that such a
+ * migration is not atomic: if the SQL fails partway through, the file is not
+ * recorded in `migrations` and will be retried on the next run, so the SQL
+ * must be written to be idempotent (`IF NOT EXISTS` / `IF EXISTS`).
+ */
+export const NO_TRANSACTION_MARKER = '-- migration-lint: no-transaction';
+
+const NO_TRANSACTION_PATTERN = /^\s*--\s*migration-lint:\s*no-transaction\b/im;
+
+/**
+ * Returns true when the migration SQL carries the `no-transaction` marker
+ * (see NO_TRANSACTION_MARKER). Shared with the migration linter so both agree
+ * on the exact marker syntax.
+ */
+export function requiresNoTransaction(sql: string): boolean {
+  return NO_TRANSACTION_PATTERN.test(sql);
+}
+
 export type MigrationDirection = 'up' | 'down';
 
 export interface MigrationResult {
@@ -168,13 +201,25 @@ async function processUpMigrations(
     }
 
     try {
-      await driver.transaction(async (tx: DbTxHandle) => {
-        await tx.exec(finalSql);
-        await tx.run('INSERT INTO migrations (id, applied_at) VALUES (?, ?)', [
+      if (requiresNoTransaction(sql)) {
+        // Opted out of the transaction wrapper (e.g. CREATE INDEX
+        // CONCURRENTLY, which Postgres refuses to run inside a transaction
+        // block). Not atomic: the SQL must be idempotent because a partial
+        // failure leaves the file unrecorded and it will be retried.
+        await driver.exec(finalSql);
+        await driver.run('INSERT INTO migrations (id, applied_at) VALUES (?, ?)', [
           filename,
           Date.now(),
         ]);
-      });
+      } else {
+        await driver.transaction(async (tx: DbTxHandle) => {
+          await tx.exec(finalSql);
+          await tx.run('INSERT INTO migrations (id, applied_at) VALUES (?, ?)', [
+            filename,
+            Date.now(),
+          ]);
+        });
+      }
 
       results.push({
         filename,
@@ -270,10 +315,17 @@ async function processDownMigrations(
     }
 
     try {
-      await driver.transaction(async (tx: DbTxHandle) => {
-        await tx.exec(finalSql);
-        await tx.run('DELETE FROM migrations WHERE id = ?', [filename]);
-      });
+      if (requiresNoTransaction(sql)) {
+        // Mirror of the up path: a down migration that drops a concurrently
+        // created index must also run outside a transaction block.
+        await driver.exec(finalSql);
+        await driver.run('DELETE FROM migrations WHERE id = ?', [filename]);
+      } else {
+        await driver.transaction(async (tx: DbTxHandle) => {
+          await tx.exec(finalSql);
+          await tx.run('DELETE FROM migrations WHERE id = ?', [filename]);
+        });
+      }
 
       results.push({
         filename: downFile,

@@ -9,6 +9,7 @@
 import { getDriver, timedQueryAsync } from '../query';
 import { getPlayerById } from './players';
 import type { PlayerRow } from './players';
+import type { UnixSeconds } from '../../utils/time';
 
 // ─── Scout bookmarks helpers (#487) ──────────────────────────────────────────
 
@@ -18,14 +19,16 @@ export interface ScoutBookmarkRow {
   player_id: string;
   folder_id: number | null;
   note: string | null;
-  created_at: number;
+  /** Unix timestamp in **seconds**. */
+  created_at: UnixSeconds;
 }
 
 export interface ScoutBookmarkFolderRow {
   id: number;
   scout_wallet: string;
   name: string;
-  created_at: number;
+  /** Unix timestamp in **seconds**. */
+  created_at: UnixSeconds;
 }
 
 export interface InsertBookmarkResult {
@@ -61,8 +64,9 @@ export async function insertBookmark(p: {
   player_id: string;
   folder_id?: number | null;
   note?: string | null;
-  created_at: number;
-}): Promise<InsertBookmarkResult> {
+  /** Unix timestamp in **seconds** (use `nowSeconds()`). */
+  created_at: UnixSeconds;
+}): Promise<boolean> {
   const sql = `
     INSERT INTO scout_bookmarks (scout_wallet, player_id, folder_id, note, created_at)
     VALUES (?, ?, ?, ?, ?)
@@ -149,13 +153,15 @@ export async function updateBookmark(
 }
 
 /**
- * List all bookmarks for a scout, ordered by creation time (newest first).
- * Optionally filter by folder_id. Pass `null` to list only unfiled bookmarks
- * (`folder_id IS NULL`); pass `undefined` to list all bookmarks.
+ * List bookmarks for a scout, ordered by creation time (newest first).
+ * Optionally filter by folder_id and paginate with limit/offset. Pass `null` to
+ * list only unfiled bookmarks (`folder_id IS NULL`); pass `undefined` to list
+ * all bookmarks.
  */
 export async function getBookmarksByScout(
   scoutWallet: string,
   folderId?: number | null,
+  opts?: { limit?: number; offset?: number },
 ): Promise<ScoutBookmarkRow[]> {
   let sql: string;
   let params: (string | number | null)[];
@@ -171,19 +177,49 @@ export async function getBookmarksByScout(
     sql = `
       SELECT * FROM scout_bookmarks
       WHERE scout_wallet = ? AND folder_id = ?
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
     `;
     params = [scoutWallet, folderId];
   } else {
     sql = `
       SELECT * FROM scout_bookmarks
       WHERE scout_wallet = ?
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
     `;
     params = [scoutWallet];
   }
 
+  if (opts?.limit !== undefined) {
+    sql += ` LIMIT ? OFFSET ?`;
+    params.push(opts.limit, opts.offset ?? 0);
+  }
+
   return timedQueryAsync(sql, () => getDriver().all<ScoutBookmarkRow>(sql, params));
+}
+
+/**
+ * Count bookmarks for a scout, optionally filtered by folder_id.
+ * Used for pagination metadata without transferring rows.
+ */
+export async function countBookmarksByScout(
+  scoutWallet: string,
+  folderId?: number | null,
+): Promise<number> {
+  let sql: string;
+  let params: (string | number | null)[];
+
+  if (folderId !== undefined) {
+    sql = `SELECT COUNT(*) AS cnt FROM scout_bookmarks WHERE scout_wallet = ? AND folder_id = ?`;
+    params = [scoutWallet, folderId];
+  } else {
+    sql = `SELECT COUNT(*) AS cnt FROM scout_bookmarks WHERE scout_wallet = ?`;
+    params = [scoutWallet];
+  }
+
+  return timedQueryAsync(sql, async () => {
+    const row = await getDriver().get<{ cnt: number | string }>(sql, params);
+    return Number(row?.cnt ?? 0);
+  });
 }
 
 /**
@@ -192,7 +228,8 @@ export async function getBookmarksByScout(
 export async function insertBookmarkFolder(p: {
   scout_wallet: string;
   name: string;
-  created_at: number;
+  /** Unix timestamp in **seconds** (use `nowSeconds()`). */
+  created_at: UnixSeconds;
 }): Promise<number> {
   const sql = `
     INSERT INTO scout_bookmark_folders (scout_wallet, name, created_at)
@@ -412,7 +449,8 @@ export async function countBookmarksInFolder(folderId: number): Promise<number> 
  * Combines bookmark metadata with the bookmarked player's full profile.
  */
 export interface BookmarkedPlayerRow extends PlayerRow {
-  bookmarked_at: number;
+  /** Unix timestamp in **seconds** (alias of `scout_bookmarks.created_at`). */
+  bookmarked_at: UnixSeconds;
   bookmark_folder_id: number | null;
   bookmark_note: string | null;
 }

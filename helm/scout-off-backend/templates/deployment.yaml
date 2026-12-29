@@ -5,6 +5,15 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "scout-off-backend.labels" . | nindent 4 }}
+{{- $isSqlite := eq (default "" .Values.env.DB_DRIVER) "sqlite" }}
+{{- if $isSqlite }}
+{{- if gt (int .Values.replicaCount) 1 }}
+{{- fail (printf "env.DB_DRIVER=sqlite requires replicaCount=1 (got %d): SQLite cannot be shared by multiple pods. Use env.DB_DRIVER=postgres for horizontal scaling." (int .Values.replicaCount)) }}
+{{- end }}
+{{- if .Values.hpa.enabled }}
+{{- fail "env.DB_DRIVER=sqlite is incompatible with hpa.enabled=true: SQLite cannot be shared by multiple pods. Use env.DB_DRIVER=postgres for horizontal scaling." }}
+{{- end }}
+{{- end }}
 spec:
   # replicas is managed by the HPA when hpa.enabled=true.
   # We still set it here so `helm template` produces a valid manifest and the
@@ -14,11 +23,17 @@ spec:
     matchLabels:
       {{- include "scout-off-backend.selectorLabels" . | nindent 6 }}
   strategy:
+    {{- if $isSqlite }}
+    # SQLite mode: Recreate guarantees the old pod is terminated before the
+    # new one starts, so two pods never open the same database file (#2021).
+    type: Recreate
+    {{- else }}
     type: {{ .Values.strategy.type }}
     {{- if eq .Values.strategy.type "RollingUpdate" }}
     rollingUpdate:
       maxSurge: {{ .Values.strategy.rollingUpdate.maxSurge }}
       maxUnavailable: {{ .Values.strategy.rollingUpdate.maxUnavailable }}
+    {{- end }}
     {{- end }}
   template:
     metadata:
@@ -322,6 +337,12 @@ spec:
           {{- if .Values.dataVolume.persistentVolumeClaim }}
           persistentVolumeClaim:
             claimName: {{ .Values.dataVolume.persistentVolumeClaim | quote }}
+          {{- else if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+          persistentVolumeClaim:
+            claimName: {{ include "scout-off-backend.fullname" . }}-data
+          {{- else if and .Values.persistence.enabled .Values.persistence.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | quote }}
           {{- else }}
           emptyDir: {}
           {{- end }}
