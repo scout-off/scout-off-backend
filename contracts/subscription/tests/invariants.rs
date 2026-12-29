@@ -335,11 +335,11 @@ mod subscription_invariants {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
 
-        /// For any `duration_ledgers` that would not overflow the current sequence,
+        /// For any accepted duration (1..=365 days),
         /// the stored expiry is always strictly greater than the starting sequence.
         #[test]
         fn prop_subscription_expiry_is_strictly_after_start(
-            duration in 1u32..=100_000u32,
+            duration in 1u32..=365u32,
         ) {
             let env = Env::default();
             let (client, _, token) = setup(&env);

@@ -179,6 +179,31 @@ describe('GraphQL query-cost — boundary accounting', () => {
     expect(String(costError.message)).toContain(`Query cost ${expectedCost(count)}`);
   });
 
+  // players (5) + nodes (1) + pages × ten player_id aliases (10); milestones add 5 each.
+  const costOf = async (args: string, variables?: Record<string, unknown>) => {
+    const fields = Array.from({ length: 10 }, (_, i) => `a${i}: player_id`).join(' ');
+    const milestones = Array.from({ length: 4 }, (_, i) => `m${i}: milestones { playerId }`);
+    const res = await request(app)
+      .post('/graphql')
+      .send({
+        query: `query${variables ? '($n: Int)' : ''} {
+          players${args} { nodes { ${fields} ${milestones.join(' ')} } }
+        }`,
+        variables,
+      });
+    return res.body.errors?.[0]?.extensions?.cost as number | undefined;
+  };
+
+  it('charges the nodes of a large connection page once per default-size page', async () => {
+    expect(await costOf('')).toBeUndefined();
+    expect(await costOf('(first: 20)')).toBeUndefined();
+    expect(await costOf('(first: 100)')).toBe(6 + 5 * 34);
+  });
+
+  it('charges a page size passed as a variable as the largest page', async () => {
+    expect(await costOf('(first: $n)', { n: 100 })).toBe(6 + 5 * 34);
+  });
+
   it('allows queries below the cost limit', async () => {
     // 19 aliased milestones → 19 × 7 = 133 < 135 → allowed by validation.
     const res = await request(app)

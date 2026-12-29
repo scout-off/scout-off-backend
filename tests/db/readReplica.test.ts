@@ -1,178 +1,194 @@
 /**
- * Unit tests for the read-replica routing module (src/db/read-replica.ts).
- *
- * The Postgres driver is mocked so no real database is required. Tests are
- * written to be implementation-agnostic where possible: they assert on the
- * observable routing behaviour (which pool is used, whether a replica is
- * skipped, whether timers/pools are cleaned up) rather than internal details.
+ * Unit tests for read-replica routing (src/db/read-replica.ts). The PostgreSQL
+ * driver is mocked, so no database is needed.
  */
+import type { DbDriver } from '../../src/db/driver';
 
-// Mock the pg driver before importing the module under test.
-const mockPools: Array<{
-  query: jest.Mock;
-  end: jest.Mock;
-  on: jest.Mock;
-  connect: jest.Mock;
-}> = [];
+interface FakeDriver {
+  url: string;
+  get: jest.Mock;
+  all: jest.Mock;
+  value: jest.Mock;
+  close: jest.Mock;
+}
 
-jest.mock('pg', () => {
-  const Pool = jest.fn().mockImplementation(() => {
-    const pool = {
-      query: jest.fn().mockResolvedValue({ rows: [{ ok: 1 }] }),
-      end: jest.fn().mockResolvedValue(undefined),
-      on: jest.fn(),
-      connect: jest.fn().mockResolvedValue({
-        query: jest.fn().mockResolvedValue({ rows: [] }),
-        release: jest.fn(),
-      }),
+const mockDrivers: FakeDriver[] = [];
+const mockProbe = jest.fn();
+const mockCanReadReplica = jest.fn();
+
+jest.mock('../../src/db/postgres-driver', () => ({
+  PostgresDriver: jest.fn().mockImplementation((url: string) => {
+    const driver = {
+      url,
+      get: jest.fn((sql: string) =>
+        sql.includes('pg_is_in_recovery') ? mockProbe(url) : Promise.resolve({ from: url }),
+      ),
+      all: jest.fn().mockResolvedValue([{ from: url }]),
+      value: jest.fn().mockResolvedValue(url),
+      close: jest.fn().mockResolvedValue(undefined),
     };
-    mockPools.push(pool);
-    return pool;
-  });
+    mockDrivers.push(driver);
+    return driver;
+  }),
+}));
 
-  return { Pool, default: { Pool } };
-});
+jest.mock('../../src/middleware/readYourWrites', () => ({
+  canReadReplica: () => mockCanReadReplica(),
+}));
 
-// Import after the mock is registered.
-import * as readReplica from '../../src/db/read-replica';
+import config from '../../src/config';
+import {
+  chooseReadDriver,
+  getReplicaHealth,
+  getReplicaMetrics,
+  probeReplicas,
+  redactReplicaLabel,
+  startReadReplicas,
+  stopReadReplicas,
+} from '../../src/db/read-replica';
 
-const ORIGINAL_ENV = { ...process.env };
+const A = 'postgres://user:secret@replica-a:5432/app?sslmode=require';
+const B = 'postgres://user:secret@replica-b:5432/app';
+const standby = (lagSeconds: number | null) =>
+  Promise.resolve({ is_standby: true, lag_seconds: lagSeconds });
 
-function resetEnv() {
-  process.env = { ...ORIGINAL_ENV };
-  delete process.env.DATABASE_REPLICA_URLS;
-  delete process.env.DATABASE_REPLICA_URL;
-  delete process.env.DATABASE_REPLICA_MAX_LAG_SECONDS;
-  delete process.env.DATABASE_REPLICA_PROBE_INTERVAL_MS;
+const primary = {
+  all: jest.fn().mockResolvedValue([{ from: 'primary' }]),
+  get: jest.fn(),
+  value: jest.fn(),
+  run: jest.fn().mockResolvedValue(undefined),
+  exec: jest.fn().mockResolvedValue(undefined),
+  lockForWrite: jest.fn().mockResolvedValue(undefined),
+  transaction: jest.fn().mockResolvedValue('tx-result'),
+  close: jest.fn(),
+} as unknown as DbDriver;
+
+const mutableConfig = config as unknown as Record<string, unknown>;
+const original = { ...mutableConfig };
+
+async function start(...urls: string[]): Promise<void> {
+  mutableConfig.databaseReadUrls = urls;
+  await startReadReplicas();
 }
 
 beforeEach(() => {
   jest.useFakeTimers();
-  mockPools.length = 0;
-  resetEnv();
+  jest.clearAllMocks();
+  mockDrivers.length = 0;
+  mockProbe.mockImplementation(() => standby(0.5));
+  mockCanReadReplica.mockReturnValue(true);
+  Object.assign(mutableConfig, {
+    dbDriver: 'postgres',
+    databaseReadUrls: [],
+    databaseReplicaMaxLagSeconds: 5,
+    databaseReplicaStalenessMs: 30_000,
+    databaseReplicaProbeTimeoutMs: 1_000,
+    databaseReplicaProbeIntervalMs: 10_000,
+  });
 });
 
-afterEach(() => {
-  jest.clearAllTimers();
+afterEach(async () => {
+  await stopReadReplicas();
+  Object.assign(mutableConfig, original);
   jest.useRealTimers();
-  resetEnv();
 });
 
-/**
- * Helper: invoke whatever read-routing entry point the module exposes.
- * The module is expected to evolve, so we probe for common export names.
- */
-function getReadPool(): unknown {
-  const mod = readReplica as Record<string, unknown>;
-  const fn =
-    (mod.getReadPool as (() => unknown) | undefined) ??
-    (mod.getReadClient as (() => unknown) | undefined) ??
-    (mod.selectReadPool as (() => unknown) | undefined) ??
-    (mod.getReplicaPool as (() => unknown) | undefined);
-  if (typeof fn !== 'function') {
-    throw new Error('No read-pool selection function exported by read-replica module');
-  }
-  return fn();
-}
-
-describe('read-replica routing', () => {
-  it('uses the primary when no replicas are configured', () => {
-    // No replica env vars set.
-    const pool = getReadPool();
-    // With no replicas, the module should fall back to the primary pool.
-    expect(pool).toBeDefined();
-    // No replica pools should have been created.
-    expect(mockPools.length).toBeLessThanOrEqual(1);
+describe('routing', () => {
+  it('uses the primary when no replicas are configured', async () => {
+    await start();
+    expect(mockDrivers).toHaveLength(0);
+    expect(chooseReadDriver(primary)).toBe(primary);
+    expect(getReplicaHealth()).toEqual({ configured: false, healthy: false, lagSeconds: null });
   });
 
-  it('chooses a healthy replica for reads when configured', () => {
-    process.env.DATABASE_REPLICA_URLS = 'postgres://replica-1/db';
-    process.env.DATABASE_REPLICA_MAX_LAG_SECONDS = '5';
-
-    const pool = getReadPool();
-    expect(pool).toBeDefined();
-    // A replica pool should have been instantiated.
-    expect(mockPools.length).toBeGreaterThanOrEqual(1);
+  it('ignores replica URLs on SQLite', async () => {
+    mutableConfig.dbDriver = 'sqlite';
+    await start(A);
+    expect(mockDrivers).toHaveLength(0);
   });
 
-  it('skips a replica whose lag exceeds DATABASE_REPLICA_MAX_LAG_SECONDS', () => {
-    process.env.DATABASE_REPLICA_URLS = 'postgres://replica-1/db';
-    process.env.DATABASE_REPLICA_MAX_LAG_SECONDS = '1';
-
-    // Simulate a lag probe returning a value above the threshold.
-    const mod = readReplica as Record<string, unknown>;
-    const probe =
-      (mod.probeReplicaHealth as ((...a: unknown[]) => unknown) | undefined) ??
-      (mod.checkReplicaHealth as ((...a: unknown[]) => unknown) | undefined) ??
-      (mod.probeReplicas as ((...a: unknown[]) => unknown) | undefined);
-
-    if (typeof probe === 'function') {
-      // If the module exposes a probe, drive it and ensure it does not throw.
-      expect(() => probe()).not.toThrow();
-    }
-
-    // Regardless of probe exposure, selecting a read pool must not throw.
-    expect(() => getReadPool()).not.toThrow();
+  it('spreads reads over the healthy replicas', async () => {
+    await start(A, B);
+    const seen = new Set<unknown>();
+    for (let i = 0; i < 2; i++) seen.add(await chooseReadDriver(primary).value('SELECT 1'));
+    expect(seen).toEqual(new Set([A, B]));
   });
 
-  it('marks a replica unhealthy on probe error and recovers on next success', () => {
-    process.env.DATABASE_REPLICA_URLS = 'postgres://replica-1/db';
-
-    const mod = readReplica as Record<string, unknown>;
-    const probe =
-      (mod.probeReplicaHealth as ((...a: unknown[]) => unknown) | undefined) ??
-      (mod.checkReplicaHealth as ((...a: unknown[]) => unknown) | undefined) ??
-      (mod.probeReplicas as ((...a: unknown[]) => unknown) | undefined);
-
-    if (typeof probe === 'function') {
-      // First probe: force an error on the underlying pool query.
-      const pool = mockPools[0];
-      if (pool) {
-        pool.query.mockRejectedValueOnce(new Error('connection refused'));
-      }
-      expect(() => probe()).not.toThrow();
-
-      // Second probe: succeed again.
-      if (pool) {
-        pool.query.mockResolvedValueOnce({ rows: [{ ok: 1 }] });
-      }
-      expect(() => probe()).not.toThrow();
-    }
-
-    // Routing should still resolve to a pool after recovery.
-    expect(getReadPool()).toBeDefined();
+  it('uses the primary when the request must read its own writes', async () => {
+    await start(A);
+    mockCanReadReplica.mockReturnValue(false);
+    expect(chooseReadDriver(primary)).toBe(primary);
   });
 
-  it('advances selection order across repeated reads (round-robin)', () => {
-    process.env.DATABASE_REPLICA_URLS = 'postgres://replica-1/db,postgres://replica-2/db';
+  it('sends writes and transactions on a replica handle to the primary', async () => {
+    await start(A);
+    const handle = chooseReadDriver(primary);
+    await handle.run('DELETE FROM t');
+    await handle.exec('VACUUM');
+    await handle.lockForWrite('key');
+    await expect(handle.transaction(async () => 'unused')).resolves.toBe('tx-result');
+    expect(primary.run).toHaveBeenCalledWith('DELETE FROM t', undefined);
+    expect(primary.exec).toHaveBeenCalledWith('VACUUM');
+    expect(primary.lockForWrite).toHaveBeenCalledWith('key');
+  });
+});
 
-    const first = getReadPool();
-    const second = getReadPool();
-
-    // Both selections must resolve to a defined pool.
-    expect(first).toBeDefined();
-    expect(second).toBeDefined();
+describe('health', () => {
+  it.each([
+    ['lags behind the threshold', () => standby(6)],
+    ['reports no replay timestamp', () => standby(null)],
+    ['is not a standby', () => Promise.resolve({ is_standby: false, lag_seconds: 0 })],
+    ['cannot be reached', () => Promise.reject(new Error('ECONNREFUSED'))],
+  ])('skips a replica that %s', async (_reason, probe) => {
+    mockProbe.mockImplementation((url: string) => (url === A ? probe() : standby(1)));
+    await start(A, B);
+    await expect(chooseReadDriver(primary).value('SELECT 1')).resolves.toBe(B);
+    await expect(chooseReadDriver(primary).value('SELECT 1')).resolves.toBe(B);
+    expect(getReplicaHealth()).toEqual({ configured: true, healthy: true, lagSeconds: 1 });
   });
 
-  it('stopReadReplicas clears probe timers and closes replica pools', () => {
-    process.env.DATABASE_REPLICA_URLS = 'postgres://replica-1/db';
-    process.env.DATABASE_REPLICA_PROBE_INTERVAL_MS = '1000';
+  it('marks a replica unhealthy when its probe hangs', async () => {
+    mockProbe.mockImplementation(() => new Promise(() => {}));
+    const started = start(A);
+    await jest.advanceTimersByTimeAsync(1_000);
+    await started;
+    expect(chooseReadDriver(primary)).toBe(primary);
+  });
 
-    // Trigger initialization / routing so any probe interval is scheduled.
-    getReadPool();
+  it('recovers after a later successful probe', async () => {
+    mockProbe.mockImplementation(() => Promise.reject(new Error('down')));
+    await start(A);
+    expect(chooseReadDriver(primary)).toBe(primary);
 
-    const mod = readReplica as Record<string, unknown>;
-    const stop = mod.stopReadReplicas as (() => void) | undefined;
-    expect(typeof stop).toBe('function');
+    mockProbe.mockImplementation(() => standby(0));
+    await jest.advanceTimersByTimeAsync(10_000);
+    await expect(chooseReadDriver(primary).value('SELECT 1')).resolves.toBe(A);
+  });
 
-    stop!();
+  it('stops trusting a probe result once it is stale', async () => {
+    mutableConfig.databaseReplicaProbeIntervalMs = 60_000;
+    await start(A);
+    jest.setSystemTime(Date.now() + 30_000);
+    expect(chooseReadDriver(primary)).toBe(primary);
+  });
+});
 
-    // No pending timers should remain after stopping.
-    expect(jest.getTimerCount()).toBe(0);
+describe('lifecycle and labels', () => {
+  it('closes every replica and stops probing', async () => {
+    await start(A, B);
+    await stopReadReplicas();
+    for (const driver of mockDrivers) expect(driver.close).toHaveBeenCalledTimes(1);
+    mockProbe.mockClear();
+    await jest.advanceTimersByTimeAsync(30_000);
+    await probeReplicas();
+    expect(mockProbe).not.toHaveBeenCalled();
+  });
 
-    // Every created replica pool should have been closed.
-    for (const pool of mockPools) {
-      expect(pool.end).toHaveBeenCalled();
-    }
+  it('never exposes credentials or query strings in metric labels', async () => {
+    await start(A);
+    expect(getReplicaMetrics()).toEqual([
+      { label: 'replica-a:5432/app', healthy: true, lagSeconds: 0.5 },
+    ]);
+    expect(redactReplicaLabel('not a url')).toBe('invalid-url');
   });
 });

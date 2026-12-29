@@ -103,8 +103,9 @@ describe('auditCheckpoint', () => {
     });
 
     it('fails closed when the signing key is missing', async () => {
+      const row = signed();
       Object.assign(config.retention, { ...original, checkpointKey: '' });
-      await expect(latestAuditCheckpoint(fakeTx(signed()))).rejects.toThrow(
+      await expect(latestAuditCheckpoint(fakeTx(row))).rejects.toThrow(
         'Missing retention checkpoint signing key',
       );
     });

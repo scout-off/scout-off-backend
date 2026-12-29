@@ -232,7 +232,7 @@ impl SubscriptionContract {
     /// Returns [`Error::InvalidInput`] when `duration_days` is outside
     /// `MIN_DURATION_DAYS..=MAX_DURATION_DAYS`.
     fn validate_duration(duration_days: u32) -> Result<(), Error> {
-        if duration_days < MIN_DURATION_DAYS || duration_days > MAX_DURATION_DAYS {
+        if !(MIN_DURATION_DAYS..=MAX_DURATION_DAYS).contains(&duration_days) {
             return Err(Error::InvalidInput);
         }
         Ok(())
@@ -1355,7 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_record_can_be_renewed_after_upgrade() {
+    fn get_subscription_returns_basic_record() {
         let env = Env::default();
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
@@ -1373,6 +1373,22 @@ mod tests {
 
     #[test]
     fn get_subscription_returns_premium_record() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+        let expiry = client.subscribe(&scout, &TIER_PREMIUM, &30u32);
+
+        let record = client
+            .get_subscription(&scout)
+            .expect("subscription record must exist");
+        assert_eq!(record.tier, TIER_PREMIUM);
+        assert_eq!(record.expires_at, expiry);
+    }
+
+    #[test]
+    fn subscribe_rejects_invalid_tiers() {
         let env = Env::default();
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);

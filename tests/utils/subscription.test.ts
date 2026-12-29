@@ -5,45 +5,46 @@ import {
 } from '../../src/utils/subscription';
 
 jest.mock('../../src/db', () => ({
+  getLatestSubscription: jest.fn(),
   queryEvents: jest.fn(),
 }));
 
-jest.mock('../../src/services/stellar', () => ({
-  isSubscribed: jest.fn(),
+jest.mock('../../src/services/stellarCore', () => ({
+  getOnChainSubscription: jest.fn(),
 }));
 
 import { queryEvents } from '../../src/db';
-import { isSubscribed } from '../../src/services/stellar';
+import { getOnChainSubscription } from '../../src/services/stellarCore';
 
 const mockGetEvents = queryEvents as jest.Mock;
-const mockIsSubscribed = isSubscribed as jest.Mock;
+const mockOnChain = getOnChainSubscription as jest.Mock;
 
 const WALLET = 'GSCOUTWALLET1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 beforeEach(() => {
   mockGetEvents.mockReset().mockReturnValue([]);
-  mockIsSubscribed.mockReset().mockResolvedValue({ active: false, expiresAt: null });
+  mockOnChain.mockReset().mockResolvedValue({ active: false, expiresAt: null });
 });
 
 // ─── On-chain (step 1) ────────────────────────────────────────────────────────
 
 describe('getActiveSubscription — on-chain path', () => {
-  it('returns active=true when on-chain reports active', async () => {
-    mockIsSubscribed.mockResolvedValue({ active: true, expiresAt: '9999999999' });
+  it('returns active=true when on-chain reports active, defaulting the tier to basic', async () => {
+    mockOnChain.mockResolvedValue({ active: true, expiresAt: '9999999999' });
     const result = await getActiveSubscription(WALLET);
     expect(result.active).toBe(true);
     expect(result.tier).toBe('basic');
   });
 
   it('coerces expiresAt to a number when on-chain returns it as a string', async () => {
-    mockIsSubscribed.mockResolvedValue({ active: true, expiresAt: '1234567890' });
+    mockOnChain.mockResolvedValue({ active: true, expiresAt: '9999999999' });
     const result = await getActiveSubscription(WALLET);
-    expect(result.expiresAt).toBe(1234567890);
+    expect(result.expiresAt).toBe(9999999999);
     expect(typeof result.expiresAt).toBe('number');
   });
 
   it('skips indexed events lookup when on-chain returns active', async () => {
-    mockIsSubscribed.mockResolvedValue({ active: true, expiresAt: null });
+    mockOnChain.mockResolvedValue({ active: true, expiresAt: '9999999999' });
     await getActiveSubscription(WALLET);
     expect(mockGetEvents).not.toHaveBeenCalled();
   });
@@ -55,7 +56,12 @@ describe('getActiveSubscription — indexed events fallback', () => {
   it('returns active=false with nulls when no events exist', async () => {
     mockGetEvents.mockReturnValue([]);
     const result = await getActiveSubscription(WALLET);
-    expect(result).toEqual({ active: false, tier: null, expiresAt: null });
+    expect(result).toEqual({
+      active: false,
+      tier: null,
+      expiresAt: null,
+      startedLedger: null,
+    });
   });
 
   it('returns active=true for a non-expired subscription event', async () => {

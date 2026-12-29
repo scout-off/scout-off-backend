@@ -8,7 +8,6 @@ import {
   getSavedSearchesByScout,
 } from '../db';
 import { buildRecommendations } from '../controllers/scoutRecommendationsController';
-import { MAX_PAGE_SIZE } from '../utils/pagination';
 import { nowSeconds } from '../utils/time';
 
 export async function getBookmarkedPlayersWithDetails(
@@ -34,7 +33,7 @@ export async function getSavedSearchesForScout(wallet: string) {
 }
 
 export async function getRecommendationsForScout(wallet: string) {
-  const { ranked } = await buildRecommendations(wallet, MAX_PAGE_SIZE);
+  const { ranked } = await buildRecommendations(wallet);
   const createdAt = nowSeconds();
   return ranked.map((player) => ({
     id: player.player_id,

@@ -105,11 +105,11 @@ describe('distributed tracing boundaries', () => {
       expect(handler).toHaveBeenCalledWith({ wallet: 'legacy' });
     });
 
-    it('consumeTracedMessage handles malformed JSON without throwing', async () => {
+    it('consumeTracedMessage rejects malformed JSON without calling the handler', async () => {
       const handler = jest.fn();
-      await expect(
-        consumeTracedMessage('{not-json', 'malformed.consume', handler),
-      ).resolves.toBeUndefined();
+      await expect(consumeTracedMessage('{not-json', 'malformed.consume', handler)).rejects.toThrow(
+        SyntaxError,
+      );
       expect(handler).not.toHaveBeenCalled();
     });
 

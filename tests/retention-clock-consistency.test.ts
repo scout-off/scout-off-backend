@@ -1,9 +1,9 @@
-import { getDb } from '../src/db';
 import { insertAuditLog } from '../src/db/repositories/audit';
 import { insertWebhookDeadLetter } from '../src/db/repositories/webhookDeadLetters';
 import { insertWebhookDelivery } from '../src/db/repositories/webhookDeliveries';
 import { recordProfileView } from '../src/db/repositories/profileViews';
 import { nowSeconds } from '../src/utils/time';
+import { dbGet, dbRun } from './helpers/db';
 import {
   detectClockUnit,
   getRetentionClock,
@@ -51,12 +51,11 @@ describe('retention clock consistency', () => {
   it.each(Object.keys(WRITERS) as RetentionTable[])(
     'stores %s timestamps in the declared unit',
     async (table) => {
+      await dbRun(`DELETE FROM ${table}`);
       await WRITERS[table]!();
       const { column } = retentionTargets[table];
-      const row = getDb()
-        .prepare(`SELECT ${column} AS ts FROM ${table} ORDER BY rowid DESC LIMIT 1`)
-        .get() as { ts: unknown };
-      expect(detectClockUnit(row.ts)).toBe(getRetentionClock(table));
+      const row = await dbGet<{ ts: unknown }>(`SELECT ${column} AS ts FROM ${table}`);
+      expect(detectClockUnit(row!.ts)).toBe(getRetentionClock(table));
     },
   );
 });
