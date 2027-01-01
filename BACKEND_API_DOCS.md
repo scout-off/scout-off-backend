@@ -732,11 +732,11 @@ Bookmarks are stored per scout and may optionally belong to a bookmark folder.
 
 Lists the scout's bookmarks.
 
-| Parameter  | In    | Type    | Required | Description                                                                                   |
-| ---------- | ----- | ------- | -------- | --------------------------------------------------------------------------------------------- |
-| `wallet`   | path  | string  | ✓        | Scout's Stellar public key                                                                    |
+| Parameter  | In    | Type    | Required | Description                                                                                              |
+| ---------- | ----- | ------- | -------- | -------------------------------------------------------------------------------------------------------- |
+| `wallet`   | path  | string  | ✓        | Scout's Stellar public key                                                                               |
 | `folderId` | query | string  | —        | Numeric folder ID to filter by, or `none` to list only bookmarks not in any folder (`folder_id IS NULL`) |
-| `unfiled`  | query | boolean | —        | When `true`, lists only bookmarks not in any folder (equivalent to `folderId=none`)           |
+| `unfiled`  | query | boolean | —        | When `true`, lists only bookmarks not in any folder (equivalent to `folderId=none`)                      |
 
 A non-numeric `folderId` (other than `none`) returns `400` with `VALIDATION_ERROR`.
 
@@ -756,10 +756,10 @@ Moves a bookmark between folders (or to the root) and/or edits its note. `create
 
 **Request body** (strict schema — unknown fields are rejected):
 
-| Field      | Type           | Required | Description                                                                 |
-| ---------- | -------------- | -------- | --------------------------------------------------------------------------- |
-| `folderId` | integer \| null | —        | Target folder ID; `null` moves the bookmark to the root (no folder)         |
-| `note`     | string \| null  | —        | New note; `null` clears the note                                            |
+| Field      | Type            | Required | Description                                                         |
+| ---------- | --------------- | -------- | ------------------------------------------------------------------- |
+| `folderId` | integer \| null | —        | Target folder ID; `null` moves the bookmark to the root (no folder) |
+| `note`     | string \| null  | —        | New note; `null` clears the note                                    |
 
 At least one of `folderId` / `note` must be supplied.
 
@@ -779,11 +779,11 @@ At least one of `folderId` / `note` must be supplied.
 
 **Error responses**
 
-| Status | Condition                                                                 |
-| ------ | ------------------------------------------------------------------------- |
-| `400`  | Invalid body (`VALIDATION_ERROR`)                                         |
+| Status | Condition                                                                          |
+| ------ | ---------------------------------------------------------------------------------- |
+| `400`  | Invalid body (`VALIDATION_ERROR`)                                                  |
 | `403`  | Wallet mismatch, missing `write:bookmarks` scope, or folder owned by another scout |
-| `404`  | Bookmark does not exist for this scout                                    |
+| `404`  | Bookmark does not exist for this scout                                             |
 
 **Middleware:** Bearer JWT or `X-API-Key` with `write:bookmarks` scope, wallet-ownership check, and an audit log entry on success.
 
@@ -811,9 +811,9 @@ Saved searches store a named filter preset per scout. Each saved search exposes 
 
 ### Fields
 
-| Field           | Type    | Description                                                                 |
-| --------------- | ------- | --------------------------------------------------------------------------- |
-| `notifyEnabled` | boolean | Whether alerts are enabled for this saved search (default `true`)           |
+| Field           | Type    | Description                                                                  |
+| --------------- | ------- | ---------------------------------------------------------------------------- |
+| `notifyEnabled` | boolean | Whether alerts are enabled for this saved search (default `true`)            |
 | `updatedAt`     | integer | Unix timestamp (seconds) of the last update; equals `createdAt` until edited |
 
 ### `POST /api/scouts/:wallet/saved-searches`
@@ -890,18 +890,16 @@ Returns aggregate statistics for a validator wallet.
     "wallet": "GVALIDATOR...",
     "approvedTotal": 12,
     "approvedLast30d": 3,
-    "recent": [
-      { "type": "milestone_approved", "created_at": "2024-01-15T10:30:00.000Z" }
-    ]
+    "recent": [{ "type": "milestone_approved", "created_at": "2024-01-15T10:30:00.000Z" }]
   }
 }
 ```
 
-| Field            | Type    | Description                                                                                                                               |
-| ---------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `approvedTotal`  | integer | All-time count of `milestone_approved` events for this validator (from `validator_stats`).                                               |
-| `approvedLast30d`| integer | Count of `milestone_approved` events whose `events.created_at` falls within the last 30 days. `created_at` is stored in **epoch milliseconds**, so the 30-day cutoff is computed in milliseconds. |
-| `recent`         | array   | Most recent activity items. Each item's `created_at` is an **ISO-8601 UTC timestamp** (converted from the stored epoch-millisecond value). |
+| Field             | Type    | Description                                                                                                                                                                                       |
+| ----------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `approvedTotal`   | integer | All-time count of `milestone_approved` events for this validator (from `validator_stats`).                                                                                                        |
+| `approvedLast30d` | integer | Count of `milestone_approved` events whose `events.created_at` falls within the last 30 days. `created_at` is stored in **epoch milliseconds**, so the 30-day cutoff is computed in milliseconds. |
+| `recent`          | array   | Most recent activity items. Each item's `created_at` is an **ISO-8601 UTC timestamp** (converted from the stored epoch-millisecond value).                                                        |
 
 ---
 

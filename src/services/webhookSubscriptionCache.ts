@@ -156,7 +156,10 @@ export async function invalidateWebhookSubscriptionCache(): Promise<void> {
 }
 
 /** Handler applied when an `invalidate:webhooks` message arrives. */
-export function createWebhookInvalidationHandler(): (channel: string, message: string) => Promise<void> {
+export function createWebhookInvalidationHandler(): (
+  channel: string,
+  message: string,
+) => Promise<void> {
   return async (channel: string, message: string): Promise<void> => {
     if (channel !== WEBHOOK_INVALIDATION_CHANNEL) return;
     try {

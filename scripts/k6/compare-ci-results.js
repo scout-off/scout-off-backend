@@ -170,8 +170,7 @@ function compareResults(baseline, candidate, budgets) {
         'http_req_duration',
         scenario,
       );
-      const p99Percent =
-        scenarioBudget.maxP99RegressionPercent ?? budgets.maxP99RegressionPercent;
+      const p99Percent = scenarioBudget.maxP99RegressionPercent ?? budgets.maxP99RegressionPercent;
       const p99Ms = scenarioBudget.maxP99RegressionMs ?? budgets.maxP99RegressionMs ?? 0;
       const p99Limit = Math.max(baselineP99 * (1 + p99Percent / 100), baselineP99 + p99Ms);
       console.log(

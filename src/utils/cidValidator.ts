@@ -35,11 +35,7 @@ export interface CidVerificationResult {
   /** True when the CID parses and its multihash digest matches the content. */
   valid: boolean;
   /** Machine-readable reason when `valid` is false. */
-  reason?:
-    | 'invalid_cid'
-    | 'unsupported_hash'
-    | 'digest_mismatch'
-    | 'invalid_content';
+  reason?: 'invalid_cid' | 'unsupported_hash' | 'digest_mismatch' | 'invalid_content';
   /** Human-readable explanation suitable for logs and API errors. */
   message?: string;
   /** Hex-encoded digest extracted from the CID, when available. */

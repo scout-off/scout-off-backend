@@ -151,7 +151,7 @@ describe('webhookDeadLetterJob — runDeadLetterRetryJob', () => {
 
     expect(result).toBe(0);
     expect(mockMarkReplayed).not.toHaveBeenCalled();
-    expect(mockUpdateAttempt).toHaveBeenCalledWith(letter.id, 3, 'timeout');
+    expect(mockUpdateAttempt).toHaveBeenCalledWith(letter.id, 3, 'timeout', false);
     expect(mockReleaseClaim).toHaveBeenCalledWith(letter.id);
     expect(mockIncrSuccess).not.toHaveBeenCalled();
   });

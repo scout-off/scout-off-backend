@@ -24,10 +24,10 @@ import {
   isSuspended,
   recordDeliveryFailure,
   recordDeliverySuccess,
-  suspendSubscription,
+  suspendForReceiverGone,
 } from './webhookHealth';
-import { getEventSchemaVersion, normalizeEventPayload } from '../schemas/eventSchemas';
-import { auditLog } from '../utils/auditLog';
+import { getEventSchemaVersion } from '../schemas/eventSchemas';
+import { nowSeconds } from '../utils/time';
 
 /**
  * Generate a unique, stable delivery identifier for a webhook event.
@@ -44,9 +44,6 @@ const tracer = trace.getTracer('scout-off-backend');
 
 /** Default set of HTTP statuses that are worth retrying (#2039). */
 export const DEFAULT_RETRYABLE_STATUSES: readonly number[] = [408, 425, 429];
-
-/** Reason recorded when a receiver answers 410 Gone and the subscription is suspended. */
-export const RECEIVER_GONE_REASON = 'receiver_gone';
 
 /**
  * Classification of a webhook delivery outcome:
@@ -96,7 +93,10 @@ export function getRetryableStatuses(): ReadonlySet<number> {
 }
 
 /** Whether an HTTP status from a webhook receiver is retryable. */
-export function isRetryableStatus(status: number, retryable: ReadonlySet<number> = getRetryableStatuses()): boolean {
+export function isRetryableStatus(
+  status: number,
+  retryable: ReadonlySet<number> = getRetryableStatuses(),
+): boolean {
   if (status >= 500 && status <= 599) return true;
   return retryable.has(status);
 }
@@ -288,7 +288,7 @@ export async function postWebhookWithRetry(
         const requestHeaders = { ...headers };
         propagation.inject(trace.setSpan(context.active(), span), requestHeaders);
         if (options.secret) {
-          const timestamp = String(Math.floor(Date.now() / 1000));
+          const timestamp = String(nowSeconds());
           requestHeaders['X-Webhook-Timestamp'] = timestamp;
           // Use subscription's secret and any active previous_secret during rotation
           const subscription = options.subscription;
@@ -438,7 +438,7 @@ export async function dispatchEventWebhook(eventType: string, payload: unknown):
     deliveryId,
     eventType,
     schemaVersion,
-    payload: normalizeEventPayload(eventType, payload),
+    payload,
     ...(correlationId ? { correlationId } : {}),
   };
 
@@ -543,24 +543,10 @@ async function deliverToSubscription(
         ? err.message
         : String(err);
     if (circuitOpen) incrementWebhookCircuitOpenTotal();
-    else if (!retryAfterExceeded) await recordDeliveryFailure(subscription);
-    if (permanent && statusCode === 410) {
-      // 410 Gone: the receiver is telling us to stop sending — suspend the
-      // subscription via the existing health mechanism and audit it (#2039).
-      suspendSubscription(subscription.id, RECEIVER_GONE_REASON);
-      auditLog({
-        action: 'webhook.subscription.suspended',
-        actor: 'system',
-        targetType: 'webhook_subscription',
-        targetId: String(subscription.id),
-        metadata: {
-          reason: RECEIVER_GONE_REASON,
-          statusCode,
-          url: subscription.url,
-          deliveryId,
-        },
-      });
-    }
+    else if (permanent && statusCode === 410) {
+      // 410 Gone: the receiver is telling us to stop sending (#2039).
+      await suspendForReceiverGone(subscription);
+    } else if (!retryAfterExceeded) await recordDeliveryFailure(subscription);
     logger.warn(
       `[webhooks] delivery failed (${responseClass}) — subscriptionId=${subscription.id} url=${subscription.url} eventType=${eventType} reason=${failureReason} delivery_id=${deliveryId}`,
     );
@@ -575,7 +561,7 @@ async function deliverToSubscription(
       permanent,
       ...(retryAfterExceeded ? { notBefore: err.notBefore } : {}),
     });
-    incrementWebhookDeadLettersTotal(permanent ? 'permanent' : 'transient');
+    incrementWebhookDeadLettersTotal();
     recordWebhookDelivery('dead_letter');
     recordDeliveryHistory(subscription, eventType, deliveryId, {
       status: 'failure',

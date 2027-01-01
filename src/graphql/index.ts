@@ -74,6 +74,7 @@ export function createBlockIntrospectionPlugin(): Plugin {
  * Call this from `src/app.ts` after all other middleware is set up.
  */
 export function mountGraphQL(app: Application): void {
+  // eslint-disable-next-line no-restricted-properties -- read at call time so tests can switch environments
   const isProduction = process.env.NODE_ENV === 'production';
   const graphqlIpRateLimit = rateLimit({ name: 'graphql' });
   const graphqlWalletRateLimit = walletRateLimit({ name: 'graphql' });

@@ -1,411 +1,191 @@
 import fc from 'fast-check';
-import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
-
-// ---------------------------------------------------------------------------
-// Module under test
-// ---------------------------------------------------------------------------
 import {
-  scorePlayer,
+  applyPagination,
+  buildRecommendations,
+  compareScoredPlayers,
   derivePreferences,
-  rankPlayers,
-  paginateRecommendations,
-  getScoutRecommendations,
-  invalidateRecommendations,
-  CACHE_TTL_MS,
+  MAX_SCORE,
+  scorePlayer,
+  type ScoredPlayer,
+  type ScoutPreferences,
 } from '../../src/controllers/scoutRecommendationsController';
+import type { PlayerRow, SavedSearchRow } from '../../src/db';
+import * as db from '../../src/db';
 
-// ---------------------------------------------------------------------------
-// Cache stores
-// ---------------------------------------------------------------------------
-import { cacheSet, cacheGet, cacheDel } from '../../src/services/cache';
-import { redisCacheStore } from '../../src/services/redisCacheStore';
+jest.mock('../../src/db', () => ({
+  getSavedSearchesByScout: jest.fn(),
+  getBookmarkedPlayerAttributes: jest.fn(),
+  getContactUnlocksByScout: jest.fn(),
+  queryPlayers: jest.fn(),
+  queryEvents: jest.fn(() => []),
+}));
 
-// ---------------------------------------------------------------------------
-// Types (kept local so the test file is self-contained)
-// ---------------------------------------------------------------------------
-type Region = 'EU' | 'NA' | 'SA' | 'AF' | 'AS' | 'OC';
-type Position = 'GK' | 'DF' | 'MF' | 'FW';
+const REGIONS = ['EU', 'NA', 'SA', 'AF', 'AS', 'OC'];
+const POSITIONS = ['GK', 'DF', 'MF', 'FW'];
+const regionArb = fc.constantFrom(...REGIONS);
+const positionArb = fc.constantFrom(...POSITIONS);
 
-interface PlayerSignals {
-  id: string;
-  region: Region;
-  position: Position;
-  goals: number;
-  assists: number;
-  minutes: number;
-  rating: number;
-  contacted?: boolean;
-}
+const playerArb = fc
+  .record({
+    player_id: fc.uuid(),
+    region: regionArb,
+    position: positionArb,
+    progress_level: fc.integer({ min: 0, max: 3 }),
+    created_at: fc.option(fc.integer({ min: 0, max: 5 })),
+  })
+  .map((p) => ({ wallet: `W-${p.player_id}`, metadata_uri: null, is_active: 1, ...p }))
+  .map((p) => p as unknown as PlayerRow);
 
-interface Preferences {
-  region: Region;
-  position: Position;
-}
+const playersArb = fc.uniqueArray(playerArb, { maxLength: 40, selector: (p) => p.player_id });
 
-interface RankedPlayer extends PlayerSignals {
-  score: number;
-}
-
-// ---------------------------------------------------------------------------
-// Arbitraries
-// ---------------------------------------------------------------------------
-const REGIONS: Region[] = ['EU', 'NA', 'SA', 'AF', 'AS', 'OC'];
-const POSITIONS: Position[] = ['GK', 'DF', 'MF', 'FW'];
-
-const regionArb = fc.constantFrom<Region>(...REGIONS);
-const positionArb = fc.constantFrom<Position>(...POSITIONS);
-
-const playerArb: fc.Arbitrary<PlayerSignals> = fc.record({
-  id: fc.uuid(),
-  region: regionArb,
-  position: positionArb,
-  goals: fc.integer({ min: 0, max: 100 }),
-  assists: fc.integer({ min: 0, max: 100 }),
-  minutes: fc.integer({ min: 0, max: 5000 }),
-  rating: fc.float({ min: 0, max: 10, noNaN: true }),
-  contacted: fc.boolean(),
+const prefsArb: fc.Arbitrary<ScoutPreferences> = fc.record({
+  region: fc.option(regionArb),
+  position: fc.option(positionArb),
+  minTier: fc.integer({ min: 0, max: 3 }),
+  contactedIds: fc.constant(new Set<string>()),
+  hasHistory: fc.boolean(),
 });
 
-const playersArb = fc.array(playerArb, { minLength: 0, maxLength: 40 });
+const scoredArb = fc
+  .array(fc.integer({ min: 0, max: MAX_SCORE }), { minLength: 40, maxLength: 40 })
+  .chain((scores) =>
+    playersArb.map((players) =>
+      players.map((p, i) => ({ ...p, _score: scores[i] }) as ScoredPlayer),
+    ),
+  );
 
-const preferencesArb: fc.Arbitrary<Preferences> = fc.record({
-  region: regionArb,
-  position: positionArb,
-});
-
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-const MAX_SCORE = 3 + 2 + 2 + 1 + 1; // 9
-const NUM_RUNS = 100;
-
-// ---------------------------------------------------------------------------
-// scorePlayer invariants
-// ---------------------------------------------------------------------------
-describe('scorePlayer invariants', () => {
-  it('is bounded between 0 and 3+2+2+1+1', () => {
+describe('scorePlayer', () => {
+  it('stays between 0 and MAX_SCORE', () => {
     fc.assert(
-      fc.property(playerArb, preferencesArb, (player, prefs) => {
-        const score = scorePlayer(player, prefs);
+      fc.property(playerArb, prefsArb, fc.boolean(), fc.boolean(), (p, prefs, seen, recent) => {
+        const score = scorePlayer(
+          p,
+          { ...prefs, contactedIds: new Set(seen ? [p.player_id] : []) },
+          new Set(recent ? [p.player_id] : []),
+        );
         expect(score).toBeGreaterThanOrEqual(0);
         expect(score).toBeLessThanOrEqual(MAX_SCORE);
       }),
-      { numRuns: NUM_RUNS },
     );
   });
 
-  it('is monotonic in goals', () => {
+  it('never drops when a player gains a signal', () => {
     fc.assert(
-      fc.property(
-        playerArb,
-        preferencesArb,
-        fc.integer({ min: 0, max: 100 }),
-        (player, prefs, delta) => {
-          const lower = scorePlayer({ ...player, goals: player.goals }, prefs);
-          const higher = scorePlayer(
-            { ...player, goals: player.goals + delta },
-            prefs,
-          );
-          expect(higher).toBeGreaterThanOrEqual(lower);
-        },
-      ),
-      { numRuns: NUM_RUNS },
-    );
-  });
-
-  it('is monotonic in assists', () => {
-    fc.assert(
-      fc.property(
-        playerArb,
-        preferencesArb,
-        fc.integer({ min: 0, max: 100 }),
-        (player, prefs, delta) => {
-          const lower = scorePlayer({ ...player, assists: player.assists }, prefs);
-          const higher = scorePlayer(
-            { ...player, assists: player.assists + delta },
-            prefs,
-          );
-          expect(higher).toBeGreaterThanOrEqual(lower);
-        },
-      ),
-      { numRuns: NUM_RUNS },
-    );
-  });
-
-  it('is monotonic in minutes', () => {
-    fc.assert(
-      fc.property(
-        playerArb,
-        preferencesArb,
-        fc.integer({ min: 0, max: 5000 }),
-        (player, prefs, delta) => {
-          const lower = scorePlayer({ ...player, minutes: player.minutes }, prefs);
-          const higher = scorePlayer(
-            { ...player, minutes: player.minutes + delta },
-            prefs,
-          );
-          expect(higher).toBeGreaterThanOrEqual(lower);
-        },
-      ),
-      { numRuns: NUM_RUNS },
-    );
-  });
-
-  it('is monotonic in rating', () => {
-    fc.assert(
-      fc.property(
-        playerArb,
-        preferencesArb,
-        fc.float({ min: 0, max: 10, noNaN: true }),
-        (player, prefs, delta) => {
-          const lower = scorePlayer({ ...player, rating: player.rating }, prefs);
-          const higher = scorePlayer(
-            { ...player, rating: Math.min(10, player.rating + delta) },
-            prefs,
-          );
-          expect(higher).toBeGreaterThanOrEqual(lower);
-        },
-      ),
-      { numRuns: NUM_RUNS },
+      fc.property(playerArb, prefsArb, (p, prefs) => {
+        const base = scorePlayer(p, prefs, new Set());
+        const improved = [
+          scorePlayer(p, prefs, new Set([p.player_id])),
+          scorePlayer({ ...p, progress_level: p.progress_level + 1 }, prefs, new Set()),
+          scorePlayer({ ...p, region: prefs.region ?? p.region }, prefs, new Set()),
+          scorePlayer({ ...p, position: prefs.position ?? p.position }, prefs, new Set()),
+        ];
+        for (const score of improved) expect(score).toBeGreaterThanOrEqual(base);
+      }),
     );
   });
 });
 
-// ---------------------------------------------------------------------------
-// derivePreferences invariants
-// ---------------------------------------------------------------------------
-describe('derivePreferences invariants', () => {
-  it('selects the maximum-weight region and position', () => {
+describe('derivePreferences', () => {
+  const signalArb = fc.record({ region: regionArb, position: positionArb });
+  const toSearches = (signals: Array<{ region: string; position: string }>) =>
+    signals.map((s) => ({ filters: JSON.stringify(s) }) as SavedSearchRow);
+  const toBookmarks = (signals: Array<{ region: string; position: string }>) =>
+    signals.map((s, i) => ({ player_id: `b${i}`, ...s }));
+
+  it('picks a region and position with the highest weight', () => {
     fc.assert(
       fc.property(
-        fc.array(
-          fc.record({
-            region: regionArb,
-            position: positionArb,
-            weight: fc.integer({ min: 1, max: 5 }),
-          }),
-          { minLength: 1, maxLength: 30 },
-        ),
-        (entries) => {
-          const prefs = derivePreferences(entries);
-
-          const regionWeights = new Map<Region, number>();
-          const positionWeights = new Map<Position, number>();
-
-          for (const e of entries) {
-            regionWeights.set(
-              e.region,
-              (regionWeights.get(e.region) ?? 0) + e.weight,
-            );
-            positionWeights.set(
-              e.position,
-              (positionWeights.get(e.position) ?? 0) + e.weight,
-            );
+        fc.array(signalArb, { minLength: 1, maxLength: 20 }),
+        fc.array(signalArb, { maxLength: 20 }),
+        (searches, bookmarks) => {
+          const prefs = derivePreferences(toSearches(searches), toBookmarks(bookmarks), new Set());
+          for (const key of ['region', 'position'] as const) {
+            const weights = new Map<string, number>();
+            for (const s of searches) weights.set(s[key], (weights.get(s[key]) ?? 0) + 2);
+            for (const b of bookmarks) weights.set(b[key], (weights.get(b[key]) ?? 0) + 1);
+            expect(weights.get(prefs[key]!)).toBe(Math.max(...weights.values()));
           }
-
-          const maxRegionWeight = Math.max(...regionWeights.values());
-          const maxPositionWeight = Math.max(...positionWeights.values());
-
-          expect(regionWeights.get(prefs.region)).toBe(maxRegionWeight);
-          expect(positionWeights.get(prefs.position)).toBe(maxPositionWeight);
         },
       ),
-      { numRuns: NUM_RUNS },
     );
   });
 
-  it('resolves ties deterministically', () => {
+  it('does not depend on the order of the signals', () => {
     fc.assert(
-      fc.property(
-        fc.array(
-          fc.record({
-            region: regionArb,
-            position: positionArb,
-            weight: fc.integer({ min: 1, max: 5 }),
-          }),
-          { minLength: 1, maxLength: 30 },
-        ),
-        (entries) => {
-          const first = derivePreferences(entries);
-          const second = derivePreferences(entries);
-          expect(second).toEqual(first);
-        },
-      ),
-      { numRuns: NUM_RUNS },
-    );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Ranking total-order invariants
-// ---------------------------------------------------------------------------
-describe('rankPlayers total-order invariants', () => {
-  it('sorting the same input twice yields identical order', () => {
-    fc.assert(
-      fc.property(playersArb, preferencesArb, (players, prefs) => {
-        const first = rankPlayers(players, prefs).map((p) => p.id);
-        const second = rankPlayers(players, prefs).map((p) => p.id);
-        expect(second).toEqual(first);
+      fc.property(fc.array(signalArb, { maxLength: 20 }), (signals) => {
+        const forward = derivePreferences(toSearches(signals), toBookmarks(signals), new Set());
+        const reversed = [...signals].reverse();
+        const backward = derivePreferences(toSearches(reversed), toBookmarks(reversed), new Set());
+        expect(backward).toEqual(forward);
       }),
-      { numRuns: NUM_RUNS },
     );
   });
+});
 
-  it('no two adjacent items violate the comparator', () => {
+describe('compareScoredPlayers', () => {
+  it('orders any permutation of the same players identically', () => {
     fc.assert(
-      fc.property(playersArb, preferencesArb, (players, prefs) => {
-        const ranked = rankPlayers(players, prefs);
-        for (let i = 1; i < ranked.length; i++) {
-          const prev = ranked[i - 1];
-          const curr = ranked[i];
-          // Higher score first; ties broken by id ascending.
-          const ordered =
-            prev.score > curr.score ||
-            (prev.score === curr.score && prev.id <= curr.id);
-          expect(ordered).toBe(true);
-        }
+      fc.property(scoredArb, (players) => {
+        const forward = [...players].sort(compareScoredPlayers).map((p) => p.player_id);
+        const backward = [...players]
+          .reverse()
+          .sort(compareScoredPlayers)
+          .map((p) => p.player_id);
+        expect(backward).toEqual(forward);
       }),
-      { numRuns: NUM_RUNS },
     );
   });
-});
 
-// ---------------------------------------------------------------------------
-// Pagination invariants
-// ---------------------------------------------------------------------------
-describe('paginateRecommendations invariants', () => {
-  it('iterating pages returns every ranked player exactly once', () => {
+  it('puts higher scores first', () => {
     fc.assert(
-      fc.property(
-        playersArb,
-        preferencesArb,
-        fc.integer({ min: 1, max: 100 }),
-        (players, prefs, pageSize) => {
-          const ranked = rankPlayers(players, prefs);
-          const seen: string[] = [];
-          let cursor: string | null = null;
-          let guard = 0;
-
-          do {
-            const page = paginateRecommendations(ranked, cursor, pageSize);
-            seen.push(...page.items.map((p) => p.id));
-            cursor = page.nextCursor;
-            guard++;
-            if (guard > ranked.length + 2) {
-              throw new Error('pagination did not terminate');
-            }
-          } while (cursor !== null);
-
-          expect(seen.length).toBe(ranked.length);
-          expect(new Set(seen).size).toBe(ranked.length);
-          expect(seen).toEqual(ranked.map((p) => p.id));
-        },
-      ),
-      { numRuns: NUM_RUNS },
-    );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Contacted players never appear
-// ---------------------------------------------------------------------------
-describe('contacted players exclusion', () => {
-  it('never includes contacted players in ranked results', () => {
-    fc.assert(
-      fc.property(playersArb, preferencesArb, (players, prefs) => {
-        const ranked = rankPlayers(players, prefs);
-        for (const p of ranked) {
-          expect(p.contacted).not.toBe(true);
-        }
+      fc.property(scoredArb, (players) => {
+        const scores = [...players].sort(compareScoredPlayers).map((p) => p._score);
+        expect(scores).toEqual([...scores].sort((a, b) => b - a));
       }),
-      { numRuns: NUM_RUNS },
     );
   });
 });
 
-// ---------------------------------------------------------------------------
-// Cache invalidation within TTL (in-memory and Redis stores)
-// ---------------------------------------------------------------------------
-describe('recommendation cache invalidation within TTL', () => {
-  const wallet = 'test-wallet-0001';
-
-  beforeEach(async () => {
-    jest.useFakeTimers();
-    await cacheDel(`recommendations:${wallet}`);
-  });
-
-  afterEach(async () => {
-    jest.useRealTimers();
-    await cacheDel(`recommendations:${wallet}`);
-  });
-
-  it('reflects a contact unlock on the next call within the TTL (in-memory)', async () => {
-    const first = await getScoutRecommendations(wallet);
-    expect(first).toBeDefined();
-
-    // Simulate a contact unlock write that invalidates the cache.
-    await invalidateRecommendations(wallet);
-
-    // Advance less than the TTL to prove the cache was invalidated, not expired.
-    jest.advanceTimersByTime(Math.floor(CACHE_TTL_MS / 2));
-
-    const second = await getScoutRecommendations(wallet);
-    expect(second).toBeDefined();
-    // The unlocked player must not be present after invalidation.
-    const unlockedId = first[0]?.id;
-    if (unlockedId) {
-      expect(second.some((p: RankedPlayer) => p.id === unlockedId)).toBe(false);
-    }
-  });
-
-  it('reflects a bookmark write on the next call within the TTL (in-memory)', async () => {
-    await getScoutRecommendations(wallet);
-    await invalidateRecommendations(wallet);
-    jest.advanceTimersByTime(Math.floor(CACHE_TTL_MS / 2));
-
-    const refreshed = await getScoutRecommendations(wallet);
-    expect(refreshed).toBeDefined();
-  });
-
-  it('reflects a saved-search write on the next call within the TTL (in-memory)', async () => {
-    await getScoutRecommendations(wallet);
-    await invalidateRecommendations(wallet);
-    jest.advanceTimersByTime(Math.floor(CACHE_TTL_MS / 2));
-
-    const refreshed = await getScoutRecommendations(wallet);
-    expect(refreshed).toBeDefined();
-  });
-
-  it('reflects a contact unlock on the next call within the TTL (Redis store)', async () => {
-    // Ensure the Redis-backed store is active for this test.
-    const originalStore = (cacheSet as unknown as { store?: unknown }).store;
-    try {
-      (cacheSet as unknown as { store?: unknown }).store = redisCacheStore;
-
-      const first = await getScoutRecommendations(wallet);
-      expect(first).toBeDefined();
-
-      await invalidateRecommendations(wallet);
-      jest.advanceTimersByTime(Math.floor(CACHE_TTL_MS / 2));
-
-      const second = await getScoutRecommendations(wallet);
-      expect(second).toBeDefined();
-      const unlockedId = first[0]?.id;
-      if (unlockedId) {
-        expect(second.some((p: RankedPlayer) => p.id === unlockedId)).toBe(false);
-      }
-    } finally {
-      (cacheSet as unknown as { store?: unknown }).store = originalStore;
-    }
-  });
-
-  it('does not perform a global cache flush on invalidation', async () => {
-    const flushSpy = jest.spyOn(
-      redisCacheStore as unknown as { flushAll: () => Promise<void> },
-      'flushAll',
+describe('applyPagination', () => {
+  it('returns every player exactly once across pages', () => {
+    fc.assert(
+      fc.property(playersArb, fc.integer({ min: 1, max: 100 }), (players, pageSize) => {
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        do {
+          const { page, nextCursor } = applyPagination(players, cursor, pageSize);
+          expect(page.length).toBeLessThanOrEqual(pageSize);
+          seen.push(...page.map((p) => p.player_id));
+          cursor = nextCursor ?? undefined;
+        } while (cursor && seen.length <= players.length);
+        expect(seen).toEqual(players.map((p) => p.player_id));
+      }),
     );
-    await invalidateRecommendations(wallet);
-    expect(flushSpy).not.toHaveBeenCalled();
-    flushSpy.mockRestore();
+  });
+});
+
+describe('buildRecommendations', () => {
+  it('never recommends a player the scout has already contacted', async () => {
+    await fc.assert(
+      fc.asyncProperty(playersArb, fc.array(fc.boolean()), async (players, flags) => {
+        const contacted = players.filter((_, i) => flags[i]).map((p) => p.player_id);
+        (db.getSavedSearchesByScout as jest.Mock).mockResolvedValue([
+          { filters: JSON.stringify({ region: 'EU' }) },
+        ]);
+        (db.getBookmarkedPlayerAttributes as jest.Mock).mockResolvedValue([]);
+        (db.getContactUnlocksByScout as jest.Mock).mockResolvedValue(
+          contacted.map((player_id) => ({ player_id })),
+        );
+        (db.queryPlayers as jest.Mock).mockResolvedValue(players);
+
+        const { ranked } = await buildRecommendations('GSCOUT');
+        expect(ranked.map((p) => p.player_id).sort()).toEqual(
+          players
+            .map((p) => p.player_id)
+            .filter((id) => !contacted.includes(id))
+            .sort(),
+        );
+      }),
+    );
   });
 });

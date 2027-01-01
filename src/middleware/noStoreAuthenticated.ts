@@ -12,11 +12,9 @@ import type { RequestHandler } from 'express';
  */
 export const noStoreAuthenticated: RequestHandler = (req, res, next) => {
   const authHeader = req.headers?.authorization;
-  const hasBearer =
-    typeof authHeader === 'string' && /^Bearer\s+\S+/i.test(authHeader);
+  const hasBearer = typeof authHeader === 'string' && /^Bearer\s+\S+/i.test(authHeader);
   const hasApiKey =
-    typeof req.headers?.['x-api-key'] === 'string' &&
-    req.headers['x-api-key'].trim().length > 0;
+    typeof req.headers?.['x-api-key'] === 'string' && req.headers['x-api-key'].trim().length > 0;
 
   const reqAny = req as unknown as {
     account?: unknown;

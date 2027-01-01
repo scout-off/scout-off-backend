@@ -38,10 +38,19 @@ import {
 const DELAY_MS = 500;
 const BLOCKED_RETRY_AFTER_SEC = 60;
 
+function createRestrictedStore(): RateLimitStore {
+  const redis = getRedisClient();
+  return redis ? new RedisRateLimitStore(redis) : new InMemoryRateLimitStore();
+}
+
+const restrictedRateLimitStore: RateLimitStore = createRestrictedStore();
+
 /** Paths exempt from the restricted-tier rate limit (liveness + metrics). */
 function isExemptFromRestrictedLimit(req: Request): boolean {
   const path = (req.originalUrl || req.url || '').split('?')[0];
-  return /^\/(health|metrics)(\/|$)/.test(path) || /^\/api\/v\d+\/(health|metrics)(\/|$)/.test(path);
+  return (
+    /^\/(health|metrics)(\/|$)/.test(path) || /^\/api\/v\d+\/(health|metrics)(\/|$)/.test(path)
+  );
 }
 
 function sleep(ms: number): Promise<void> {

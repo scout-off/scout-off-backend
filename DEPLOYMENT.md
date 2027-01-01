@@ -522,13 +522,13 @@ The chart makes SQLite deployments safe **by construction**:
 
 #### Persistence values (SQLite)
 
-| Key                          | Default (SQLite) | Description                                                                                     |
-| ---------------------------- | ---------------- | ----------------------------------------------------------------------------------------------- |
-| `persistence.enabled`        | `true`           | Template a PVC for the `dataVolume` mount (`/data`, holding the SQLite DB and audit archives)   |
-| `persistence.size`           | `10Gi`           | Requested storage size                                                                          |
-| `persistence.storageClass`   | `""`             | StorageClass name; empty uses the cluster default                                               |
-| `persistence.accessModes`    | `[ReadWriteOnce]`| Access modes for the PVC (SQLite is single-pod, so `ReadWriteOnce` is correct)                  |
-| `persistence.existingClaim`  | `""`             | Use a pre-created PVC instead of templating one (the chart then skips PVC creation)             |
+| Key                         | Default (SQLite)  | Description                                                                                   |
+| --------------------------- | ----------------- | --------------------------------------------------------------------------------------------- |
+| `persistence.enabled`       | `true`            | Template a PVC for the `dataVolume` mount (`/data`, holding the SQLite DB and audit archives) |
+| `persistence.size`          | `10Gi`            | Requested storage size                                                                        |
+| `persistence.storageClass`  | `""`              | StorageClass name; empty uses the cluster default                                             |
+| `persistence.accessModes`   | `[ReadWriteOnce]` | Access modes for the PVC (SQLite is single-pod, so `ReadWriteOnce` is correct)                |
+| `persistence.existingClaim` | `""`              | Use a pre-created PVC instead of templating one (the chart then skips PVC creation)           |
 
 If you disable persistence while on SQLite (`persistence.enabled=false` and no
 `existingClaim`), the chart still renders, but `NOTES.txt` prints a prominent
@@ -697,30 +697,30 @@ helm upgrade --install scout-off-backend ./helm/scout-off-backend \
 
 Common overrides:
 
-| Key                                     | Default             | Description                                                                                                                 |
-| --------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `image.tag`                             | chart appVersion    | Docker image tag to deploy                                                                                                  |
-| `replicaCount`                          | `1`                 | Pod count. Keep at `1` while `env.DB_DRIVER=sqlite` (templating fails if > 1); raise it only after switching to PostgreSQL  |
-| `hpa.enabled`                           | `false`             | Enable autoscaling. Requires `env.DB_DRIVER=postgres` + `env.DATABASE_URL` (templating fails with SQLite)                   |
-| `persistence.enabled`                   | `true`              | Template a PVC for the SQLite database / audit archives. Defaults to enabled for SQLite                                     |
-| `persistence.size`                      | `10Gi`              | Size of the chart-managed PVC                                                                                               |
-| `persistence.storageClass`              | `""`                | StorageClass for the chart-managed PVC (empty = cluster default)                                                            |
-| `persistence.accessModes`               | `[ReadWriteOnce]`   | Access modes for the chart-managed PVC                                                                                      |
-| `persistence.existingClaim`             | `""`                | Use an existing PVC instead of creating one                                                                                 |
-| `hpa.maxReplicas`                       | `10`                | Maximum pods under autoscaling (only when `hpa.enabled=true`)                                                               |
-| `hpa.targetCPUUtilizationPercentage`    | `70`                | CPU threshold to trigger scale-up                                                                                           |
-| `hpa.targetMemoryUtilizationPercentage` | `80`                | Memory threshold to trigger scale-up                                                                                        |
-| `pdb.enabled`                           | `false`             | Enable a PodDisruptionBudget. Enable for multi-replica (PostgreSQL-backed) deployments                                      |
-| `ingress.enabled`                       | `false`             | Expose the service via an Ingress                                                                                           |
-| `ingress.hosts[0].host`                 | `api.scoutoff.io`   | Public hostname                                                                                                             |
-| `ingress.tls[0].secretName`             | `scout-off-tls`     | TLS certificate Secret name                                                                                                 |
-| `resources.requests.cpu`                | `100m`              | CPU request                                                                                                                 |
-| `resources.limits.cpu`                  | `500m`              | CPU limit                                                                                                                   |
-| `resources.requests.memory`             | `256Mi`             | Memory request                                                                                                              |
-| `resources.limits.memory`               | `512Mi`             | Memory limit                                                                                                                |
-| `secretName`                            | `scout-off-secrets` | Name of the Kubernetes Secret                                                                                               |
-| `env.NODE_ENV`                          | `production`        | Node environment                                                                                                            |
-| `env.DB_DRIVER`                         | `sqlite`            | `sqlite` or `postgres`                                                                                                      |
+| Key                                     | Default             | Description                                                                                                                |
+| --------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `image.tag`                             | chart appVersion    | Docker image tag to deploy                                                                                                 |
+| `replicaCount`                          | `1`                 | Pod count. Keep at `1` while `env.DB_DRIVER=sqlite` (templating fails if > 1); raise it only after switching to PostgreSQL |
+| `hpa.enabled`                           | `false`             | Enable autoscaling. Requires `env.DB_DRIVER=postgres` + `env.DATABASE_URL` (templating fails with SQLite)                  |
+| `persistence.enabled`                   | `true`              | Template a PVC for the SQLite database / audit archives. Defaults to enabled for SQLite                                    |
+| `persistence.size`                      | `10Gi`              | Size of the chart-managed PVC                                                                                              |
+| `persistence.storageClass`              | `""`                | StorageClass for the chart-managed PVC (empty = cluster default)                                                           |
+| `persistence.accessModes`               | `[ReadWriteOnce]`   | Access modes for the chart-managed PVC                                                                                     |
+| `persistence.existingClaim`             | `""`                | Use an existing PVC instead of creating one                                                                                |
+| `hpa.maxReplicas`                       | `10`                | Maximum pods under autoscaling (only when `hpa.enabled=true`)                                                              |
+| `hpa.targetCPUUtilizationPercentage`    | `70`                | CPU threshold to trigger scale-up                                                                                          |
+| `hpa.targetMemoryUtilizationPercentage` | `80`                | Memory threshold to trigger scale-up                                                                                       |
+| `pdb.enabled`                           | `false`             | Enable a PodDisruptionBudget. Enable for multi-replica (PostgreSQL-backed) deployments                                     |
+| `ingress.enabled`                       | `false`             | Expose the service via an Ingress                                                                                          |
+| `ingress.hosts[0].host`                 | `api.scoutoff.io`   | Public hostname                                                                                                            |
+| `ingress.tls[0].secretName`             | `scout-off-tls`     | TLS certificate Secret name                                                                                                |
+| `resources.requests.cpu`                | `100m`              | CPU request                                                                                                                |
+| `resources.limits.cpu`                  | `500m`              | CPU limit                                                                                                                  |
+| `resources.requests.memory`             | `256Mi`             | Memory request                                                                                                             |
+| `resources.limits.memory`               | `512Mi`             | Memory limit                                                                                                               |
+| `secretName`                            | `scout-off-secrets` | Name of the Kubernetes Secret                                                                                              |
+| `env.NODE_ENV`                          | `production`        | Node environment                                                                                                           |
+| `env.DB_DRIVER`                         | `sqlite`            | `sqlite` or `postgres`                                                                                                     |
 
 ### 5. Lint the chart
 

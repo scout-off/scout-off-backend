@@ -285,7 +285,13 @@ export function recordWebhookSubscriptionSuccess(id: number, now = Date.now()): 
  */
 export function recordWebhookSubscriptionFailure(
   id: number,
-  limits: { maxFailures: number; maxSpanMs: number; minFailuresForSpan: number },
+  limits: {
+    maxFailures: number;
+    maxSpanMs: number;
+    minFailuresForSpan: number;
+    /** Suspension reason to record instead of the generated streak description. */
+    reason?: string;
+  },
   now = Date.now(),
 ): { row: WebhookSubscription; justSuspended: boolean } | undefined {
   return timedQuery('webhook_subscriptions health failure', () => {
@@ -305,8 +311,9 @@ export function recordWebhookSubscriptionFailure(
       const streak = row.consecutive_failures ?? 0;
       const spanMs = now - (row.failing_since ?? now);
       let reason: string | null = null;
-      if (streak >= limits.maxFailures) reason = `${streak} consecutive failures`;
-      else if (streak >= limits.minFailuresForSpan && spanMs > limits.maxSpanMs) {
+      if (streak >= limits.maxFailures) {
+        reason = limits.reason ?? `${streak} consecutive failures`;
+      } else if (streak >= limits.minFailuresForSpan && spanMs > limits.maxSpanMs) {
         reason = `failing for ${Math.round(spanMs / 3_600_000)}h (${streak} consecutive failures)`;
       }
       if (reason && row.status !== 'suspended') {

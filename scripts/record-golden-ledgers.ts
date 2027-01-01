@@ -22,25 +22,16 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '..');
 
 const DEFAULT_OUT_DIR = join(REPO_ROOT, 'tests', 'fixtures', 'golden');
 const DEFAULT_SANDBOX_DIR = join(REPO_ROOT, 'scripts', 'soroban-sandbox');
 
 /** Contract names in the order they are exercised. */
-const CONTRACTS = [
-  'registry',
-  'progress',
-  'milestones',
-  'validators',
-  'subscriptions',
-] as const;
+const CONTRACTS = ['registry', 'progress', 'milestones', 'validators', 'subscriptions'] as const;
 
 type ContractName = (typeof CONTRACTS)[number];
 
@@ -165,30 +156,6 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
-/** Wait for a TCP port to accept connections. */
-async function waitForPort(host: string, port: number, timeoutMs: number): Promise<void> {
-  const net = await import('node:net');
-  const deadline = Date.now() + timeoutMs;
-
-  while (Date.now() < deadline) {
-    const ok = await new Promise<boolean>((resolvePort) => {
-      const socket = net.connect({ host, port });
-      socket.once('connect', () => {
-        socket.destroy();
-        resolvePort(true);
-      });
-      socket.once('error', () => {
-        socket.destroy();
-        resolvePort(false);
-      });
-    });
-    if (ok) return;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-
-  throw new Error(`Timed out waiting for ${host}:${port}`);
-}
-
 /** Poll the RPC health endpoint until it responds. */
 async function waitForRpc(rpcUrl: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -266,7 +233,9 @@ async function startSandbox(sandboxDir: string): Promise<{
 
   const info = await new Promise<SandboxInfo>((resolveInfo, rejectInfo) => {
     const timer = setTimeout(() => {
-      rejectInfo(new Error(`Sandbox did not report SANDBOX_INFO within 120s.\nstderr:\n${stderrBuf}`));
+      rejectInfo(
+        new Error(`Sandbox did not report SANDBOX_INFO within 120s.\nstderr:\n${stderrBuf}`),
+      );
     }, 120_000);
 
     proc.stdout?.on('data', (chunk: Buffer) => {
@@ -439,7 +408,9 @@ async function main(): Promise<void> {
       allEvents.push(...events);
       endLedger = Math.max(endLedger, ...pages.map((p) => p.latestLedger));
 
-      log(`  ${contract}: ${events.length} events across ${pages.length} page(s), symbols: ${[...symbols].join(', ') || '(none)'}`);
+      log(
+        `  ${contract}: ${events.length} events across ${pages.length} page(s), symbols: ${[...symbols].join(', ') || '(none)'}`,
+      );
 
       // Coverage assertion: every event-emitting entrypoint must have produced
       // at least one event.
@@ -473,7 +444,10 @@ async function main(): Promise<void> {
       startLedger: info.startLedger,
       endLedger,
       contracts: Object.fromEntries(
-        CONTRACTS.map((c) => [c, { contractId: info.contractIds[c], entrypoints: EVENT_ENTRYPOINTS[c] }]),
+        CONTRACTS.map((c) => [
+          c,
+          { contractId: info.contractIds[c], entrypoints: EVENT_ENTRYPOINTS[c] },
+        ]),
       ) as GoldenFixture['contracts'],
       streams,
       events: allEvents,
@@ -494,7 +468,10 @@ async function main(): Promise<void> {
       totalEvents: allEvents.length,
       symbols: fixture.symbols,
       contracts: Object.fromEntries(
-        streams.map((s) => [s.contract, { contractId: s.contractId, eventCount: s.eventCount, symbols: s.symbols }]),
+        streams.map((s) => [
+          s.contract,
+          { contractId: s.contractId, eventCount: s.eventCount, symbols: s.symbols },
+        ]),
       ),
     };
     const manifestFile = join(opts.outDir, 'manifest.json');

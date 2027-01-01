@@ -30,6 +30,16 @@ beforeAll(async () => {
 
 const TOTAL_EVENTS = 5001;
 
+const EXPORT_COLUMNS = [
+  'event_type',
+  'ledger',
+  'timestamp',
+  'payload',
+  'tx_hash',
+  'contract_id',
+  'timestamp_iso',
+];
+
 /**
  * Minimal RFC 4180-aware CSV parser, good enough to round-trip the fields
  * this module produces (quoted fields with doubled internal quotes).
@@ -189,7 +199,7 @@ describe('GET /api/admin/events/export — streaming (#471)', () => {
     expect(reportedCount).toBe(dataRowCount);
 
     const [header, ...dataRows] = allRows.slice(0, -1);
-    expect(header).toEqual(['event_type', 'ledger', 'timestamp', 'payload']);
+    expect(header).toEqual(EXPORT_COLUMNS);
     expect(dataRows.length).toBe(dataRowCount);
 
     // Order: ledgers strictly ascending
@@ -249,7 +259,7 @@ describe('GET /api/admin/events/export — streaming (#471)', () => {
     expect(isEnded()).toBe(true);
     const rows = parseCsv(getBody()).filter((r) => r.length > 1 || r[0] !== '');
     const [header, footer, ...extra] = rows;
-    expect(header).toEqual(['event_type', 'ledger', 'timestamp', 'payload']);
+    expect(header).toEqual(EXPORT_COLUMNS);
     expect(footer[0]).toBe('__EOF__');
     expect(Number(footer[1])).toBe(0);
     expect(extra.length).toBe(0);
@@ -459,7 +469,7 @@ describe('GET /api/admin/events/export — CSV escaping', () => {
     // Parse it back
     const parsed = parseCsv(line);
     expect(parsed.length).toBe(1);
-    expect(parsed[0].length).toBe(4);
+    expect(parsed[0]).toHaveLength(EXPORT_COLUMNS.length);
     expect(parsed[0][0]).toBe('player_registered');
     expect(parsed[0][1]).toBe('999');
     expect(parsed[0][2]).toBe('1700000000');
@@ -540,7 +550,7 @@ describe('GET /api/admin/events/export — CSV formula injection prevention (OWA
     const parsed = parseCsv(line);
 
     expect(parsed.length).toBe(1);
-    expect(parsed[0].length).toBe(4);
+    expect(parsed[0]).toHaveLength(EXPORT_COLUMNS.length);
 
     // event_type field — starts with = but neutralized; the parsed value
     // should not begin with = (it is prefixed by a tab by the sanitizer)
@@ -649,8 +659,7 @@ describe('GET /api/admin/events/export — disconnect check without backpressure
     const originalWrite = res.write as jest.Mock;
     let dataRowsWritten = 0;
     (res as unknown as { write: jest.Mock }).write = jest.fn((chunk: string) => {
-      const isDataRow =
-        chunk !== 'event_type,ledger,timestamp,payload\n' && !chunk.startsWith('__EOF__');
+      const isDataRow = chunk !== `${EXPORT_COLUMNS.join(',')}\n` && !chunk.startsWith('__EOF__');
       if (isDataRow) {
         dataRowsWritten++;
         if (dataRowsWritten === DISCONNECT_AFTER_ROW) {

@@ -12,6 +12,7 @@
  */
 
 import { getDriver } from '../../db';
+import { nowSeconds } from '../../utils/time';
 
 // ─── Trial offer event log (#285) ──────────────────────────────────────────────
 
@@ -74,7 +75,7 @@ export async function insertValidator(wallet: string, txHash?: string): Promise<
        registered_at = excluded.registered_at,
        revoked_at = NULL,
        tx_hash = excluded.tx_hash`,
-    [wallet, Math.floor(Date.now() / 1000), txHash ?? null],
+    [wallet, nowSeconds(), txHash ?? null],
   );
 }
 
@@ -84,7 +85,7 @@ export async function insertValidator(wallet: string, txHash?: string): Promise<
  */
 export async function revokeValidatorRow(wallet: string, txHash?: string): Promise<void> {
   await getDriver().run(`UPDATE validators SET revoked_at = ?, tx_hash = ? WHERE wallet = ?`, [
-    Math.floor(Date.now() / 1000),
+    nowSeconds(),
     txHash ?? null,
     wallet,
   ]);

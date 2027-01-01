@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { requireAuth, requireRole } from '../middleware/auth';
+import { walletRateLimit } from '../middleware/rateLimit';
 import { validateBody, validateQuery } from '../middleware/validate';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
 import {
@@ -28,7 +29,7 @@ const fileReportSchema = z.object({
 
 const updateReportSchema = z.object({
   status: z.enum(['pending', 'reviewed', 'resolved', 'dismissed'], {
-    errorMap: () => ({ message: 'status must be one of: pending, reviewed, resolved, dismissed' }),
+    message: 'status must be one of: pending, reviewed, resolved, dismissed',
   }),
 });
 
@@ -41,24 +42,35 @@ const listReportsQuerySchema = z.object({
 });
 
 /**
- * GET  /api/moderation/blocks         - list caller's active blocks
- * POST /api/moderation/blocks         - block a user { targetWallet }
+ * GET /api/moderation/blocks
+ *
+ * List the wallets the caller has blocked.
+ *
+ * @response 200 { success: true, data: ChatBlock[] }
+ * @auth Bearer (any authenticated wallet)
+ *
+ * POST /api/moderation/blocks
+ *
+ * Block a wallet.
+ *
+ * @body { targetWallet: string }
+ * @response 201 { success: true, data: ChatBlock }
+ * @auth Bearer (any authenticated wallet)
  */
-router.route('/blocks')
-  .get(
-    requireAuth,
-    async (req: Request, res: Response): Promise<void> => {
-      try {
-        const blocks = await listBlocks(req.account!);
-        res.json(ok(blocks));
-      } catch (err: unknown) {
-        const e = err as Error & { status?: number };
-        res.status(e.status ?? 500).json(fail(e.message));
-      }
-    },
-  )
+router
+  .route('/blocks')
+  .get(requireAuth, walletRateLimit(), async (req: Request, res: Response): Promise<void> => {
+    try {
+      const blocks = await listBlocks(req.account!);
+      res.json(ok(blocks));
+    } catch (err: unknown) {
+      const e = err as Error & { status?: number };
+      res.status(e.status ?? 500).json(fail(e.message));
+    }
+  })
   .post(
     requireAuth,
+    walletRateLimit(),
     validateBody(blockUserSchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -74,13 +86,19 @@ router.route('/blocks')
   .all(methodNotAllowed(['GET', 'POST', 'HEAD']));
 
 /**
- * GET /api/moderation/blocks/status?target=<wallet>
+ * GET /api/moderation/blocks/status
  *
  * Check whether the caller has blocked or is blocked by a given wallet.
+ *
+ * @query target {string} - Wallet to check
+ * @response 200 { success: true, data: BlockStatus }
+ * @auth Bearer (any authenticated wallet)
  */
-router.route('/blocks/status')
+router
+  .route('/blocks/status')
   .get(
     requireAuth,
+    walletRateLimit(),
     validateQuery(blockStatusQuerySchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -96,30 +114,48 @@ router.route('/blocks/status')
   .all(methodNotAllowed(['GET', 'HEAD']));
 
 /**
- * DELETE /api/moderation/blocks/:id  - remove a block (must be the blocker)
+ * DELETE /api/moderation/blocks/:id
+ *
+ * Remove a block. Only the wallet that created it may do so.
+ *
+ * @response 204 Block removed
+ * @auth Bearer (any authenticated wallet)
  */
-router.route('/blocks/:id')
-  .delete(
-    requireAuth,
-    async (req: Request, res: Response): Promise<void> => {
-      try {
-        await unblockUser(req.params.id, req.account!);
-        res.status(204).send();
-      } catch (err: unknown) {
-        const e = err as Error & { status?: number };
-        res.status(e.status ?? 500).json(fail(e.message));
-      }
-    },
-  )
+router
+  .route('/blocks/:id')
+  .delete(requireAuth, walletRateLimit(), async (req: Request, res: Response): Promise<void> => {
+    try {
+      await unblockUser(req.params.id as string, req.account!);
+      res.status(204).send();
+    } catch (err: unknown) {
+      const e = err as Error & { status?: number };
+      res.status(e.status ?? 500).json(fail(e.message));
+    }
+  })
   .all(methodNotAllowed(['DELETE']));
 
 /**
- * GET  /api/moderation/reports        - admin: list all reports
- * POST /api/moderation/reports        - file a report
+ * GET /api/moderation/reports
+ *
+ * List filed reports, optionally filtered by status.
+ *
+ * @query status {string} - pending, reviewed, resolved or dismissed
+ * @response 200 { success: true, data: ChatReport[] }
+ * @auth Bearer (admin role required)
+ *
+ * POST /api/moderation/reports
+ *
+ * Report a wallet for its behaviour in a thread.
+ *
+ * @body { reportedWallet: string, threadId: string, reason: string }
+ * @response 201 { success: true, data: ChatReport }
+ * @auth Bearer (any authenticated wallet)
  */
-router.route('/reports')
+router
+  .route('/reports')
   .get(
     requireRole('admin'),
+    walletRateLimit(),
     validateQuery(listReportsQuerySchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -134,6 +170,7 @@ router.route('/reports')
   )
   .post(
     requireAuth,
+    walletRateLimit(),
     validateBody(fileReportSchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -149,16 +186,24 @@ router.route('/reports')
   .all(methodNotAllowed(['GET', 'POST', 'HEAD']));
 
 /**
- * PATCH /api/moderation/reports/:id   - admin: update report status
+ * PATCH /api/moderation/reports/:id
+ *
+ * Update the status of a report.
+ *
+ * @body { status: 'pending' | 'reviewed' | 'resolved' | 'dismissed' }
+ * @response 204 Report updated
+ * @auth Bearer (admin role required)
  */
-router.route('/reports/:id')
+router
+  .route('/reports/:id')
   .patch(
     requireRole('admin'),
+    walletRateLimit(),
     validateBody(updateReportSchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
         const { status } = req.body as z.infer<typeof updateReportSchema>;
-        await resolveReport(req.params.id, status);
+        await resolveReport(req.params.id as string, status);
         res.status(204).send();
       } catch (err: unknown) {
         const e = err as Error & { status?: number };

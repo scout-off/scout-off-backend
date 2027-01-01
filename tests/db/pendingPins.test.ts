@@ -1,4 +1,3 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { getDriver } from '../../src/db/query';
 import {
   insertPendingPin,
@@ -20,7 +19,7 @@ describe('pendingPins repository', () => {
   });
 
   afterEach(() => {
-    vi.useRealTimers();
+    jest.useRealTimers();
   });
 
   it('inserts a pending pin and lists it', async () => {
@@ -106,8 +105,11 @@ describe('pendingPins repository', () => {
   });
 
   it('increments attempts and updates last_tried', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2024-05-01T12:00:00.000Z'));
+    // Only the clock is faked: the Postgres driver needs real timers to answer.
+    jest.useFakeTimers({
+      now: new Date('2024-05-01T12:00:00.000Z'),
+      doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'],
+    });
     await insertPendingPin({
       payload: 'p',
       created_at: '2024-01-01T00:00:00.000Z',

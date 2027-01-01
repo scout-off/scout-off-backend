@@ -215,10 +215,10 @@ evidence and compares it against the stored `evidence_hash` (and, for IPFS, the
 CID multihash). If the content no longer matches, approval is refused with a
 dedicated error code:
 
-| Condition                                   | Error code                |
-| ------------------------------------------- | ------------------------- |
-| Evidence bytes no longer match stored hash  | `EVIDENCE_HASH_MISMATCH`  |
-| IPFS CID multihash does not match content   | `EVIDENCE_CID_MISMATCH`   |
+| Condition                                  | Error code               |
+| ------------------------------------------ | ------------------------ |
+| Evidence bytes no longer match stored hash | `EVIDENCE_HASH_MISMATCH` |
+| IPFS CID multihash does not match content  | `EVIDENCE_CID_MISMATCH`  |
 
 This prevents approval of evidence that was swapped after review, and ensures
 that the on-chain anchor always corresponds to the bytes that were approved.

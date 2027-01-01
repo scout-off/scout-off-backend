@@ -17,6 +17,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+// These tests use SQLite files, also when the suite itself runs on PostgreSQL.
+process.env.DB_DRIVER = 'sqlite';
+
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const VERIFY_SCRIPT = path.join(REPO_ROOT, 'scripts/verify-backup.sh');
 const BACKUP_SCRIPT = path.join(REPO_ROOT, 'scripts/backup-db.sh');

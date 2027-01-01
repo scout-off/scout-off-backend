@@ -13,6 +13,7 @@ import { ErrorCode } from '../utils/errorCodes';
 import { isValidCid } from '../utils/cidValidator';
 import config from '../config';
 import { withConcurrencyLimit } from '../utils/concurrency';
+import { nowSeconds } from '../utils/time';
 
 /**
  * Envelope schema for the JSON body variant of POST /api/admin/players/import.
@@ -203,7 +204,7 @@ export async function processPlayerImportBatch(
   entries: unknown[],
   allowPartial = true,
 ): Promise<ImportPlayerResult[]> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
 
   // ── Phase 1: validate + IPFS (outside DB transaction) ───────────────────
   const phaseOne = await prepareEntries(entries, allowPartial);

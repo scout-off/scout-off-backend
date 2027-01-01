@@ -66,7 +66,7 @@ export async function insertBookmark(p: {
   note?: string | null;
   /** Unix timestamp in **seconds** (use `nowSeconds()`). */
   created_at: UnixSeconds;
-}): Promise<boolean> {
+}): Promise<InsertBookmarkResult> {
   const sql = `
     INSERT INTO scout_bookmarks (scout_wallet, player_id, folder_id, note, created_at)
     VALUES (?, ?, ?, ?, ?)
@@ -130,11 +130,11 @@ export async function updateBookmark(
     const sql = `SELECT * FROM scout_bookmarks WHERE scout_wallet = ? AND player_id = ?`;
     return timedQueryAsync(
       sql,
-      async () =>
-        (await getDriver().get<ScoutBookmarkRow>(sql, [scoutWallet, playerId])) ?? null,
+      async () => (await getDriver().get<ScoutBookmarkRow>(sql, [scoutWallet, playerId])) ?? null,
     );
   }
 
+  // sql-injection-check-ignore: `sets` holds hardcoded `col = ?` fragments; values are bound via params.
   const sql = `
     UPDATE scout_bookmarks
     SET ${sets.join(', ')}
@@ -146,9 +146,7 @@ export async function updateBookmark(
     const info = await getDriver().run(sql, params);
     if (info.changes === 0) return null;
     const selectSql = `SELECT * FROM scout_bookmarks WHERE scout_wallet = ? AND player_id = ?`;
-    return (
-      (await getDriver().get<ScoutBookmarkRow>(selectSql, [scoutWallet, playerId])) ?? null
-    );
+    return (await getDriver().get<ScoutBookmarkRow>(selectSql, [scoutWallet, playerId])) ?? null;
   });
 }
 
@@ -208,7 +206,10 @@ export async function countBookmarksByScout(
   let sql: string;
   let params: (string | number | null)[];
 
-  if (folderId !== undefined) {
+  if (folderId === null) {
+    sql = `SELECT COUNT(*) AS cnt FROM scout_bookmarks WHERE scout_wallet = ? AND folder_id IS NULL`;
+    params = [scoutWallet];
+  } else if (folderId !== undefined) {
     sql = `SELECT COUNT(*) AS cnt FROM scout_bookmarks WHERE scout_wallet = ? AND folder_id = ?`;
     params = [scoutWallet, folderId];
   } else {

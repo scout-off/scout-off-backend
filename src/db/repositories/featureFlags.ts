@@ -15,6 +15,8 @@ export interface FeatureFlagRow {
   enabled: number;
   updated_at: number;
   updated_by: string;
+  /** JSON array of targeting rules, or null when the flag has none. */
+  rules?: string | null;
 }
 
 export async function getAllFeatureFlags(): Promise<FeatureFlagRow[]> {
@@ -37,17 +39,20 @@ export async function upsertFeatureFlag(p: {
   enabled: number;
   updated_at: number;
   updated_by: string;
+  /** Omit to keep the rules already stored. */
+  rules?: string;
 }): Promise<void> {
   const sql = `
-    INSERT INTO feature_flags (name, enabled, updated_at, updated_by)
-    VALUES (?, ?, ?, ?)
+    INSERT INTO feature_flags (name, enabled, updated_at, updated_by, rules)
+    VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(name) DO UPDATE SET
       enabled = excluded.enabled,
       updated_at = excluded.updated_at,
-      updated_by = excluded.updated_by
+      updated_by = excluded.updated_by,
+      rules = COALESCE(excluded.rules, feature_flags.rules)
   `;
   await timedQueryAsync(sql, () =>
-    getDriver().run(sql, [p.name, p.enabled, p.updated_at, p.updated_by]),
+    getDriver().run(sql, [p.name, p.enabled, p.updated_at, p.updated_by, p.rules ?? null]),
   );
 }
 

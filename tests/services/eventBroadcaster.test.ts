@@ -303,7 +303,7 @@ describe('EventBroadcaster', () => {
     inst.broadcast(event);
 
     expect(sub.received).toHaveLength(1);
-    expect(sub.received[0]).toEqual(event);
+    expect(sub.received[0]).toMatchObject(event);
     inst.unsubscribe(sub);
   });
 

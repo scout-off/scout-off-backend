@@ -13,6 +13,7 @@ import { broadcaster } from '../../services/eventBroadcaster';
 import { invalidatePlayerCache } from '../../services/cache';
 import { ErrorCode } from '../../utils/errorCodes';
 import { paymentErrorStatus } from './helpers';
+import { nowSeconds } from '../../utils/time';
 
 /**
  * Contact metadata returned once a scout has paid to unlock a player.
@@ -146,7 +147,7 @@ export async function unlockContact(
       scout_wallet: wallet,
       player_id: playerId,
       tx_hash: result.transactionId,
-      unlocked_at: Math.floor(Date.now() / 1000),
+      unlocked_at: nowSeconds(),
     });
 
     // Player state changed (contact_unlocked) — invalidate player-list caches

@@ -346,6 +346,12 @@ export const ErrorCode = {
    * Client should: Treat the close as successful; do not resubmit.
    */
   CONNECTION_ALREADY_CLOSED: 'CONNECTION_ALREADY_CLOSED',
+
+  /**
+   * HTTP 503 — The idempotency store is unreachable, so the request was not run.
+   * Client should: Retry with the same Idempotency-Key after the Retry-After delay.
+   */
+  IDEMPOTENCY_STORE_UNAVAILABLE: 'IDEMPOTENCY_STORE_UNAVAILABLE',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

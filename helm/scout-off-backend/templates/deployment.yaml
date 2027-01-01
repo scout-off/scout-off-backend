@@ -337,10 +337,10 @@ spec:
           {{- if .Values.dataVolume.persistentVolumeClaim }}
           persistentVolumeClaim:
             claimName: {{ .Values.dataVolume.persistentVolumeClaim | quote }}
-          {{- else if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+          {{- else if include "scout-off-backend.createPvc" . }}
           persistentVolumeClaim:
             claimName: {{ include "scout-off-backend.fullname" . }}-data
-          {{- else if and .Values.persistence.enabled .Values.persistence.existingClaim }}
+          {{- else if .Values.persistence.existingClaim }}
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.existingClaim | quote }}
           {{- else }}

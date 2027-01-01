@@ -14,6 +14,8 @@
  */
 import config from '../../src/config';
 config.compressionThresholdBytes = 0;
+// Same reason: an explicit allowlist, so CORS reflects the origin instead of '*'.
+config.corsAllowedOrigins = ['https://app.example.com'];
 
 import request from 'supertest';
 import app from '../../src/app';

@@ -29,7 +29,7 @@
     "prepare": "husky",
     "predev": "node scripts/validate-env.js --runtime",
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
-    "build": "tsc",
+    "build": "tsc && node scripts/copy-openapi-assets.cjs",
     "rebuild:better-sqlite3": "npm rebuild better-sqlite3",
     "typecheck": "tsc --noEmit",
     "typecheck:scripts": "tsc --noEmit --project tsconfig.scripts.json",
@@ -71,7 +71,10 @@
     "migrate-encrypt-notes": "node scripts/migrate-encrypt-notes.js",
     "reencrypt-notes": "node scripts/reencrypt-notes.js",
     "backup-db": "bash scripts/backup-db.sh",
-    "verify-backup": "bash scripts/verify-backup.sh"
+    "verify-backup": "bash scripts/verify-backup.sh",
+    "test:golden": "node node_modules/jest/bin/jest.js --runInBand tests/goldenLedgerReplay.test.ts",
+    "lint:migrations": "node scripts/lint-migrations.js",
+    "check:schema-versions": "node scripts/check-schema-versions.js"
   },
   "lint-staged": {
     "src/**/*.ts": [
@@ -112,13 +115,15 @@
     "node-fetch": "^2.7.0",
     "pg": "8.23.1",
     "swagger-ui-dist": "^5.36.0",
+    "vary": "^1.1.2",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@stoplight/spectral-cli": "6.17.1",
-    "@opentelemetry/core": "3.2.0",
+    "@eslint/js": "^9.39.1",
     "@opentelemetry/context-async-hooks": "3.2.0",
+    "@opentelemetry/core": "3.2.0",
     "@opentelemetry/sdk-trace": "3.2.0",
+    "@stoplight/spectral-cli": "6.17.1",
     "@types/autocannon": "^7.12.7",
     "@types/better-sqlite3": "7.6.13",
     "@types/compression": "^1.8.1",
@@ -131,10 +136,10 @@
     "@types/node-fetch": "^2.6.11",
     "@types/pg": "8.23.1",
     "@types/supertest": "7.2.1",
+    "@types/vary": "^1.1.3",
     "ajv": "^8.20.0",
     "autocannon": "^8.0.0",
     "dezalgo": "^1.0.4",
-    "@eslint/js": "^9.39.1",
     "eslint": "^9.39.1",
     "eslint-plugin-import": "^2.32.0",
     "fast-check": "^4.10.3",
@@ -144,6 +149,7 @@
     "lint-staged": "^15.4.3",
     "openapi-fetch": "^0.17.0",
     "openapi-typescript": "^7.13.0",
+    "pgsql-ast-parser": "^12.0.1",
     "prettier": "^3.10.3",
     "supertest": "7.3.2",
     "ts-jest": "^29.4.15",
@@ -176,11 +182,11 @@
           "^.+\\.js$": "ts-jest"
         },
         "transformIgnorePatterns": [
-          "/node_modules/(?!(@stellar/stellar-sdk|uint8array-extras|@exodus/bytes|@noble/ed25519|@noble/hashes)/)"
+          "/node_modules/(?!(@stellar/stellar-sdk|uint8array-extras|@exodus/bytes|@noble/ed25519|@noble/hashes|multiformats)/)"
         ],
         "moduleNameMapper": {
           "^@paralleldrive/cuid2$": "<rootDir>/__mocks__/@paralleldrive/cuid2.js",
-          "^multiformats/cid$": "<rootDir>/__mocks__/multiformats/cid.js"
+          "^multiformats/(.*)$": "<rootDir>/node_modules/multiformats/dist/src/$1.js"
         },
         "collectCoverageFrom": [
           "src/**/*.ts",
@@ -212,7 +218,15 @@
               "diagnostics": false,
               "tsconfig": "<rootDir>/tsconfig.eslint.json"
             }
-          ]
+          ],
+          "^.+\\.js$": "ts-jest"
+        },
+        "transformIgnorePatterns": [
+          "/node_modules/(?!(@stellar/stellar-sdk|uint8array-extras|@exodus/bytes|@noble/ed25519|@noble/hashes|multiformats)/)"
+        ],
+        "moduleNameMapper": {
+          "^@paralleldrive/cuid2$": "<rootDir>/__mocks__/@paralleldrive/cuid2.js",
+          "^multiformats/(.*)$": "<rootDir>/node_modules/multiformats/dist/src/$1.js"
         }
       }
     ]

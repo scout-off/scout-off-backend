@@ -50,6 +50,7 @@ describe('FeatureFlags Controller - Cache Consistency (#677)', () => {
         {
           name: flagName,
           enabled: false,
+          rules: null,
           updated_at: expect.any(Number),
           updated_by: 'external_migration',
         },

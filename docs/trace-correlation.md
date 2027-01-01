@@ -18,7 +18,6 @@ webhook" cannot be stitched into one timeline.
 HTTP request
   └─ correlationId middleware → AsyncLocalStorage { correlationId }
        └─ stellar submit (createTxBuilder)
-            ├─ Stellar text memo: "c:<nonce>" (≤28 bytes, no PII)
             └─ tx_correlations(tx_hash → correlation_id)   ← off-chain bridge
                  └─ indexer.poll
                       └─ lookupTxCorrelation(tx_hash)
@@ -33,9 +32,7 @@ HTTP request
    UUID and stores it in `requestContext`.
 2. **Transaction submission** — every mutating path in
    `src/services/stellar.ts` and `src/utils/contract.ts` builds the
-   transaction via `createTxBuilder` / memo helper. When ALS has a
-   correlation id, a short text memo (`c:<nonce>`) is attached. After
-   `sendTransaction`, `recordTxCorrelation(hash)` persists the full id keyed
+   transaction without a memo (Soroban rejects them). After `sendTransaction`, `recordTxCorrelation(hash)` persists the full id keyed
    by `tx_hash` in `tx_correlations`.
 3. **Indexing** — `indexEvents` looks up the correlation by `tx_hash` and
    re-enters `requestContext` via `withRestoredCorrelation` for side effects
@@ -47,9 +44,10 @@ HTTP request
 
 ## On-chain footprint
 
-- Memo only (≤28 bytes). No PII. Full UUID stays off-chain in `tx_correlations`.
+- None. Soroban transactions cannot carry a memo, so the id stays off-chain in
+  `tx_correlations`.
 - We deliberately do **not** add a Symbol contract argument (would require
-  ABI changes across five contracts). The memo + side table is enough to
+  ABI changes across five contracts). The side table is enough to
   re-establish context from the indexed `tx_hash`.
 
 ## Graceful degradation

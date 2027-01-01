@@ -24,6 +24,7 @@ jest.mock('../../src/db', () => ({
   countEventsFiltered: jest.fn().mockReturnValue(0),
   getEventsPage: jest.fn().mockReturnValue([]),
   getSavedSearchesByScout: jest.fn().mockReturnValue([]),
+  getBookmarkedPlayerAttributes: jest.fn().mockReturnValue([]),
   getBookmarksByScout: jest.fn().mockReturnValue([]),
   getPlayerById: jest.fn().mockReturnValue({
     player_id: 'b8e1a1d3',
@@ -104,6 +105,7 @@ jest.mock('../../src/services/webhooks', () => ({
 }));
 
 jest.mock('../../src/services/cache', () => ({
+  getRecommendationsVersion: jest.fn().mockResolvedValue(0),
   getPlayerListLastModified: jest.fn(() => 0),
   __setPlayerListLastModifiedForTests: jest.fn(),
   invalidatePlayerCache: jest.fn(),

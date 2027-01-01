@@ -1114,7 +1114,7 @@ mod tests {
         client.initialize(&admin, &token, &100);
 
         let result = client.try_get_player(&999u64);
-        assert_eq!(result, Err(Ok(Error::PlayerNotFound)));
+        assert!(matches!(result, Err(Ok(Error::PlayerNotFound))));
     }
 
     #[test]

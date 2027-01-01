@@ -308,6 +308,21 @@ const COVERED: Record<string, CoveredFixture> = {
 // coverage-completeness test below.
 
 const ALLOWLIST: Record<string, string> = {
+  'GET /events/schemas': 'returns raw JSON Schemas; covered in routes/eventSchemas.test.ts',
+  'GET /events/schemas/{name}': 'returns a raw JSON Schema; covered in routes/eventSchemas.test.ts',
+  'GET /moderation/blocks': 'requires seeded blocks; covered in routes/moderation.test.ts',
+  'POST /moderation/blocks': 'mutates block state; covered in routes/moderation.test.ts',
+  'GET /moderation/blocks/status': 'requires seeded blocks; covered in routes/moderation.test.ts',
+  'DELETE /moderation/blocks/{id}': 'mutates block state; covered in routes/moderation.test.ts',
+  'GET /moderation/reports': 'requires seeded reports; covered in routes/moderation.test.ts',
+  'POST /moderation/reports': 'mutates report state; covered in routes/moderation.test.ts',
+  'PATCH /moderation/reports/{id}': 'mutates report state; covered in routes/moderation.test.ts',
+  'POST /threads': 'mutates chat state; covered in routes/chat.test.ts',
+  'GET /threads/{id}/messages': 'requires a seeded thread; covered in routes/chat.test.ts',
+  'POST /threads/{id}/messages': 'mutates chat state; covered in routes/chat.test.ts',
+  'POST /threads/{id}/read': 'mutates chat state; covered in routes/chat.test.ts',
+  'PATCH /scouts/{wallet}/bookmarks/{playerId}':
+    'requires a stored bookmark; covered in routes/scoutBookmarks.test.ts',
   // Admin — all require an admin JWT and/or seeded admin state fixtures.
   'GET /admin/actions/pending': 'admin-only read; requires admin JWT + seeded pending actions',
   'GET /admin/wallets/{wallet}/sessions':
@@ -328,7 +343,7 @@ const ALLOWLIST: Record<string, string> = {
     'admin-only write; replay path covered in indexerUnprocessed.test.ts',
   'POST /admin/webhooks/{id}/reactivate': 'admin-only write; covered in webhookHealth.test.ts',
   'GET /admin/retention/dry-run':
-    'admin-only read; retention candidate fixtures covered in retention.test.ts',
+    'admin-only read; retention candidate fixtures covered in retention-clock-consistency.test.ts',
   'POST /admin/contract/pause': 'admin-only write; requires admin JWT',
   'POST /admin/contract/unpause': 'admin-only write; requires admin JWT',
   'GET /admin/events': 'admin-only read; requires admin JWT + indexed events',

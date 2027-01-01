@@ -11,7 +11,7 @@ import {
 import { trace, SpanStatusCode } from '@opentelemetry/api';
 import config from '../config';
 import { extractContractErrorCode } from '../utils/contractErrors';
-import { correlationMemoFromContext, recordTxCorrelation } from './txCorrelation';
+import { recordTxCorrelation } from './txCorrelation';
 import { getRequestSignal } from '../utils/requestContext';
 
 import { RetryingCircuitBreaker } from '../utils/circuitBreaker';
@@ -58,19 +58,14 @@ export function networkPassphrase(): string {
 }
 
 /**
- * Build a TransactionBuilder with an optional short correlation memo (#1113).
- * Memo is omitted when no request correlation context is active (background jobs).
+ * Build a TransactionBuilder for a contract call. Soroban transactions must not
+ * carry a memo; correlation is recorded by tx hash instead (#1113).
  */
 export function createTxBuilder(sourceAccount: Account): TransactionBuilder {
-  const opts: ConstructorParameters<typeof TransactionBuilder>[1] = {
+  return new TransactionBuilder(sourceAccount, {
     fee: BASE_FEE,
     networkPassphrase: networkPassphrase(),
-  };
-  const memo = correlationMemoFromContext();
-  if (memo) {
-    opts.memo = memo;
-  }
-  return new TransactionBuilder(sourceAccount, opts);
+  });
 }
 
 /**
@@ -361,8 +356,18 @@ export async function getOnChainSubscription(
         }
 
         const rawTier = native.tier ?? native.Tier;
-        const tier = typeof rawTier === 'string' ? rawTier.toLowerCase() : 'basic';
-        const rawExpiry = native.expires_at_ledger ?? native.expiresAtLedger ?? native.expiry_ledger;
+        // The contract stores the tier as a u32: 1 = basic, 2 = premium.
+        const tier =
+          typeof rawTier === 'string'
+            ? rawTier.toLowerCase()
+            : Number(rawTier) >= 2
+              ? 'premium'
+              : 'basic';
+        const rawExpiry =
+          native.expires_at ??
+          native.expires_at_ledger ??
+          native.expiresAtLedger ??
+          native.expiry_ledger;
         const expiresAtLedger = Number(rawExpiry ?? 0);
 
         const currentLedger = await getLatestLedger();
@@ -388,30 +393,6 @@ export async function getOnChainSubscription(
     }
   });
 }
-
-/**
- * Invoke `pay_to_contact(scout, player_id)` on the Soroban contract to unlock
- * direct contact with a player by paying the platform's micro-fee.
-=======
- *
- * Flow mirrors purchaseSubscription() / logTrialOffer():
- *   getAccount → build tx → simulateTransaction → assembleTransaction
- *   → sign → sendTransaction → poll getTransaction until final status.
- *
- * The fee is not supplied by the client — the contract computes it from its
- * own PLATFORM_FEE_BPS-derived configuration (`get_contact_fee()`), so the
- * backend never trusts a caller-supplied amount. Confirmation polling is
- * bounded by config.txConfirmationTimeoutMs: a submitted-but-unconfirmed
- * transaction is reported as an error, never as a completed unlock.
- *
- * On success returns the confirmed transaction hash and a 'submitted' status.
- * Throws PaymentError with code:
- *   'INSUFFICIENT_FUNDS' — contract error #7 (InsufficientFee)
- *   'CONTRACT_PAUSED'    — contract error #10 (ContractPaused)
- *   'MISSING_PLAYER'     — contract error #3 (PlayerNotFound)
- *   'NETWORK_ERROR'      — RPC/transport failure, on-chain rejection with an
- *                          unrecognised error, or confirmation timeout
- */
 
 /** Read the register contract's wallet mapping for one-time database backfills. */
 export async function queryOnChainPlayerId(wallet: string): Promise<string | null> {

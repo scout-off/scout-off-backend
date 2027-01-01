@@ -73,3 +73,17 @@ the chart's appVersion.
 {{- .Chart.AppVersion }}
 {{- end }}
 {{- end }}
+
+{{/*
+"true" when the chart should template its own data PVC, otherwise empty.
+persistence.enabled="" means: on for SQLite, off for PostgreSQL.
+*/}}
+{{- define "scout-off-backend.createPvc" -}}
+{{- $enabled := .Values.persistence.enabled -}}
+{{- if eq (toString $enabled) "" -}}
+{{- $enabled = eq .Values.env.DB_DRIVER "sqlite" -}}
+{{- end -}}
+{{- if and $enabled (not .Values.persistence.existingClaim) (not .Values.dataVolume.persistentVolumeClaim) -}}
+true
+{{- end -}}
+{{- end }}

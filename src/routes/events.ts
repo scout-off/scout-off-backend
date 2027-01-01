@@ -22,6 +22,7 @@ import config from '../config';
 import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
+import { nowSeconds } from '../utils/time';
 
 const router = Router();
 
@@ -133,7 +134,7 @@ router.get('/schemas', (_req: Request, res: Response) => {
  * @response 404 { success: false, error: string, code: 'NOT_FOUND' }
  */
 router.get('/schemas/:name', (req: Request, res: Response) => {
-  const loaded = loadEventSchema(req.params.name);
+  const loaded = loadEventSchema(req.params.name as string);
   if (!loaded) {
     res.status(404).json({
       success: false,
@@ -346,7 +347,7 @@ export async function runAuthorizationSweep(): Promise<void> {
   }
 
   // Check active API keys
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const activeApiKeyIds = await getActiveApiKeyIdsForSweep();
 
   for (const session of activeSessions) {
@@ -376,7 +377,7 @@ export async function runAuthorizationSweep(): Promise<void> {
     }
 
     // Check max session lifetime
-    if (session.startTime && session.startTime + MAX_SESSION_MS <= now) {
+    if (session.startTime && session.startTime + getMaxSessionMs() <= now) {
       session.terminate('max_session_exceeded');
       continue;
     }
@@ -658,7 +659,7 @@ const streamHandler = async (req: Request, res: Response) => {
     cleanup();
   };
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const session: ActiveSession = {
     wallet,
     jti: req.jti,
@@ -751,12 +752,12 @@ const streamHandler = async (req: Request, res: Response) => {
 
   // Max session lifetime cap — hard cap applied to every session regardless of auth type
   const enforceMaxSession = (): void => {
-    const sessionAgeMs = (Math.floor(Date.now() / 1000) - session.startTime!) * 1000;
-    if (sessionAgeMs >= MAX_SESSION_MS) {
+    const sessionAgeMs = (nowSeconds() - session.startTime!) * 1000;
+    if (sessionAgeMs >= getMaxSessionMs()) {
       session.terminate('max_session_exceeded');
       return;
     }
-    const remainingMs = MAX_SESSION_MS - sessionAgeMs;
+    const remainingMs = getMaxSessionMs() - sessionAgeMs;
     maxSessionTimer = setTimeout(enforceMaxSession, Math.min(remainingMs, 2_147_483_647));
   };
   enforceMaxSession();

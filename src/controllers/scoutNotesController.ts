@@ -11,6 +11,7 @@ import {
 } from '../db';
 import { sanitizeInput } from '../utils/sanitizer';
 import { logger } from '../utils/logger';
+import { nowSeconds } from '../utils/time';
 import { config } from '../config';
 
 // ─── Validation ────────────────────────────────────────────────────────────────
@@ -50,7 +51,7 @@ export async function putScoutNote(
   }
 
   const sanitizedNote = sanitizeInput(parsed.data.note);
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
 
   await upsertScoutNote({
     scout_wallet: req.params.wallet as string,
@@ -175,7 +176,7 @@ export async function createPlayerNote(
 
   const { playerId } = req.params as { playerId: string };
   const sanitized = sanitizeInput(parsed.data.content);
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
 
   const id = await insertScoutPlayerNote({
     scout_wallet: req.params.wallet as string,
@@ -271,7 +272,7 @@ export async function updatePlayerNote(
   }
 
   const sanitized = sanitizeInput(parsed.data.content);
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
 
   const updated = await updateScoutPlayerNote({
     id,
@@ -328,8 +329,8 @@ export async function deletePlayerNote(
     return;
   }
 
-  const deleted = await deleteScoutPlayerNote(id, req.params.wallet as string);
-  if (!deleted) {
+  const removed = await deleteScoutPlayerNote(id, req.params.wallet as string);
+  if (!removed) {
     res.status(404).json({ success: false, error: 'Note not found' });
     return;
   }
@@ -341,5 +342,5 @@ export async function deletePlayerNote(
     action: 'player_note_deleted',
   });
 
-  res.json({ success: true, data: { deleted: true } });
+  res.json({ success: true, data: { removed: true, id } });
 }

@@ -35,7 +35,11 @@ function isFresh(state: ReplicaState, now: number): boolean {
 }
 
 /** Snapshot of per-replica health for the Prometheus exporter (see middleware/metrics.ts). */
-export function getReplicaMetrics(): Array<{ label: string; healthy: boolean; lagSeconds: number }> {
+export function getReplicaMetrics(): Array<{
+  label: string;
+  healthy: boolean;
+  lagSeconds: number;
+}> {
   return states.map((s) => ({ label: s.label, healthy: s.healthy, lagSeconds: s.lagSeconds }));
 }
 

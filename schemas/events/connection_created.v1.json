@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/connection_created.v1.json",
+  "title": "connection_created",
+  "description": "Scout and player connected.",
+  "type": "object",
+  "required": ["scout", "player_id"],
+  "properties": {
+    "scout": {
+      "type": "string"
+    },
+    "player_id": {
+      "type": "string"
+    },
+    "on_chain_player_id": {
+      "type": "string"
+    },
+    "connection_type": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

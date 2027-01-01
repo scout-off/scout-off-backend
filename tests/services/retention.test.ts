@@ -63,7 +63,7 @@ describe('data retention (#1506)', () => {
       [{ table: 'events', column: 'created_at); DROP TABLE players', days: 1, strategy: 'delete' }],
     ])
       expect(() => parseRetentionPolicies(JSON.stringify(policies))).toThrow();
-    const p = { table: 'events', column: 'created_at', days: 1, strategy: 'delete' };
+    const p = { table: 'security_event_log', column: 'created_at', days: 1, strategy: 'delete' };
     expect(() => parseRetentionPolicies(JSON.stringify([p, p]))).toThrow(/Duplicate/);
   });
 

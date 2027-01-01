@@ -43,7 +43,7 @@ if (!process.env.CONTRACT_ID)
   process.env.CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
 if (!process.env.JWT_SECRET) process.env.JWT_SECRET = 'seed-script';
 
-import { initDb, getDb, getDriver, insertOrUpdatePlayer, updatePlayerProgress } from '../src/db';
+import { initDb, getDb, insertOrUpdatePlayer, updatePlayerProgress } from '../src/db';
 
 // ─── Sample data ──────────────────────────────────────────────────────────────
 
@@ -132,28 +132,24 @@ const BOOKMARKS: Array<{
  * Scout saved searches — stable IDs so re-runs are idempotent.
  */
 const SAVED_SEARCHES: Array<{
-  id: string;
   scout: string;
   name: string;
   filters: object;
   created_at: number;
 }> = [
   {
-    id: 'seed-saved-search-alpha-forwards',
     scout: SCOUT_ALPHA,
     name: 'West Africa forwards',
-    filters: { position: 'Forward', region: 'West Africa', min_progress_level: 1 },
+    filters: { position: 'Forward', region: 'West Africa', minTier: 1 },
     created_at: 1_700_710_000,
   },
   {
-    id: 'seed-saved-search-alpha-defenders',
     scout: SCOUT_ALPHA,
     name: 'Elite defenders',
-    filters: { position: 'Defender', min_progress_level: 2 },
+    filters: { position: 'Defender', minTier: 2 },
     created_at: 1_700_710_100,
   },
   {
-    id: 'seed-saved-search-beta-midfielders',
     scout: SCOUT_BETA,
     name: 'East Africa midfielders',
     filters: { position: 'Midfielder', region: 'East Africa' },
@@ -469,7 +465,7 @@ async function seed(): Promise<void> {
   // ── Bookmarks ──────────────────────────────────────────────────────────────
   if (seedBookmarks) {
     const insertBookmark = db.prepare(
-      'INSERT OR IGNORE INTO scout_bookmarks (scout, player_id, note, created_at) VALUES (?, ?, ?, ?)',
+      'INSERT OR IGNORE INTO scout_bookmarks (scout_wallet, player_id, note, created_at) VALUES (?, ?, ?, ?)',
     );
 
     let insertedBookmarks = 0;
@@ -484,15 +480,13 @@ async function seed(): Promise<void> {
       }
     }
 
-    console.log(
-      `  Bookmarks inserted=${insertedBookmarks}  skipped=${skippedBookmarks}`,
-    );
+    console.log(`  Bookmarks inserted=${insertedBookmarks}  skipped=${skippedBookmarks}`);
   }
 
   // ── Saved searches ─────────────────────────────────────────────────────────
   if (seedSavedSearches) {
     const insertSavedSearch = db.prepare(
-      'INSERT OR IGNORE INTO saved_searches (id, scout, name, filters, created_at) VALUES (?, ?, ?, ?, ?)',
+      'INSERT OR IGNORE INTO scout_saved_searches (scout_wallet, name, filters, created_at) VALUES (?, ?, ?, ?)',
     );
 
     let insertedSavedSearches = 0;
@@ -500,7 +494,6 @@ async function seed(): Promise<void> {
 
     for (const s of SAVED_SEARCHES) {
       const result = insertSavedSearch.run(
-        s.id,
         s.scout,
         s.name,
         JSON.stringify(s.filters),
@@ -533,7 +526,9 @@ async function seed(): Promise<void> {
       }
     ).n,
     bookmarks: (db.prepare('SELECT COUNT(*) AS n FROM scout_bookmarks').get() as { n: number }).n,
-    savedSearches: (db.prepare('SELECT COUNT(*) AS n FROM saved_searches').get() as { n: number }).n,
+    savedSearches: (
+      db.prepare('SELECT COUNT(*) AS n FROM scout_saved_searches').get() as { n: number }
+    ).n,
   };
 
   console.log('\n✅  Seed complete');

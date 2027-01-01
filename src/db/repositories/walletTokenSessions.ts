@@ -11,6 +11,7 @@
  * PostgreSQL. `?` placeholders are translated per-driver by the driver layer.
  */
 import { getDriver, timedQueryAsync } from '../query';
+import { nowSeconds } from '../../utils/time';
 
 export interface TokenSessionRow {
   jti: string;
@@ -32,7 +33,7 @@ export async function recordTokenSession(p: {
   userAgent?: string | null;
   ipHash?: string | null;
 }): Promise<void> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const sql = `
     INSERT INTO wallet_token_sessions
       (jti, wallet, issued_at, expires_at, user_agent, ip_hash)
@@ -53,7 +54,7 @@ export async function recordTokenSession(p: {
 
 /** Mark a refresh-token jti as superseded (rotation on /auth/refresh). */
 export async function markTokenSuperseded(jti: string): Promise<void> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const sql = `
     UPDATE wallet_token_sessions
     SET superseded_at = ?
@@ -65,7 +66,7 @@ export async function markTokenSuperseded(jti: string): Promise<void> {
 /** Mark one or more refresh-token jtis as revoked. */
 export async function revokeSessions(wallet: string, jtis: string[]): Promise<void> {
   if (jtis.length === 0) return;
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const placeholders = jtis.map(() => '?').join(',');
   // sql-injection-ok: placeholders are generated `?` markers; jtis are bound values.
   const sql = `
@@ -78,7 +79,7 @@ export async function revokeSessions(wallet: string, jtis: string[]): Promise<vo
 
 /** Return every active (not superseded, not revoked, not expired) session for a wallet. */
 export async function getActiveSessions(wallet: string): Promise<TokenSessionRow[]> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const sql = `
     SELECT jti, wallet, issued_at, expires_at, user_agent, ip_hash, superseded_at, revoked_at
     FROM wallet_token_sessions
@@ -97,7 +98,7 @@ export async function getActiveSessions(wallet: string): Promise<TokenSessionRow
 /** Set the per-wallet `tokens_valid_after` cutoff (Unix seconds). Access tokens issued at or before this
  *  timestamp are rejected by requireAuth even before they expire. */
 export async function setTokensValidAfter(wallet: string, tokensValidAfter: number): Promise<void> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const sql = `
     INSERT INTO wallet_token_validity (wallet, tokens_valid_after, updated_at)
     VALUES (?, ?, ?)

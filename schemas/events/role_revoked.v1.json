@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/role_revoked.v1.json",
+  "title": "role_revoked",
+  "description": "Role revoked from an account.",
+  "type": "object",
+  "required": ["role", "account", "sender"],
+  "properties": {
+    "role": {
+      "type": "string"
+    },
+    "account": {
+      "type": "string"
+    },
+    "sender": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

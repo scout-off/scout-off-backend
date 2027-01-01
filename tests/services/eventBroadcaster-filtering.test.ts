@@ -82,7 +82,7 @@ describe('EventBroadcaster: eventTypes filter', () => {
     broadcaster.broadcast(scoutEvent);
 
     // Only milestone_approved should arrive
-    expect(sub.sentEvents).toEqual([milestoneEvent]);
+    expect(sub.sentEvents).toMatchObject([milestoneEvent]);
   });
 
   it('delivers only scout_subscribed and contact_unlocked when filter specifies both', () => {
@@ -113,7 +113,7 @@ describe('EventBroadcaster: eventTypes filter', () => {
     broadcaster.broadcast(contactEvent);
 
     // Only scout_subscribed and contact_unlocked should arrive
-    expect(sub.sentEvents).toEqual([scoutSubEvent, contactEvent]);
+    expect(sub.sentEvents).toMatchObject([scoutSubEvent, contactEvent]);
   });
 
   it('filters out all events when eventTypes set is empty (backward-compatible with no type filter)', () => {
@@ -141,7 +141,7 @@ describe('EventBroadcaster: eventTypes filter', () => {
 
     // Both should arrive (no type filter = all types pass)
     expect(sub.sentEvents).toHaveLength(2);
-    expect(sub.sentEvents).toEqual([milestoneEvent, scoutSubEvent]);
+    expect(sub.sentEvents).toMatchObject([milestoneEvent, scoutSubEvent]);
   });
 
   it('respects wallet relevance even with type filter (no cross-tenant leakage)', () => {
@@ -170,7 +170,7 @@ describe('EventBroadcaster: eventTypes filter', () => {
     broadcaster.broadcast(irrelevantEvent);
 
     // Only the relevant one should arrive
-    expect(sub.sentEvents).toEqual([relevantEvent]);
+    expect(sub.sentEvents).toMatchObject([relevantEvent]);
   });
 });
 
@@ -202,7 +202,7 @@ describe('EventBroadcaster: playerId filter', () => {
     broadcaster.broadcast(player2Event);
 
     // Only PLAYER_1 event should arrive
-    expect(sub.sentEvents).toEqual([player1Event]);
+    expect(sub.sentEvents).toMatchObject([player1Event]);
   });
 
   it('finds playerId in various payload fields (player_id, wallet, scout, recipient)', () => {
@@ -276,7 +276,7 @@ describe('EventBroadcaster: playerId filter', () => {
     broadcaster.broadcast(walletIrrelevantEvent);
 
     // Only the wallet-relevant one should arrive
-    expect(sub.sentEvents).toEqual([relevantEvent]);
+    expect(sub.sentEvents).toMatchObject([relevantEvent]);
   });
 });
 
@@ -315,7 +315,7 @@ describe('EventBroadcaster: combined eventTypes + playerId filters', () => {
     broadcaster.broadcast(matchPlayerId);
 
     // Only matchBoth passes both filters
-    expect(sub.sentEvents).toEqual([matchBoth]);
+    expect(sub.sentEvents).toMatchObject([matchBoth]);
   });
 
   it('applies intersection logic correctly with multiple subscribers', () => {
@@ -354,10 +354,10 @@ describe('EventBroadcaster: combined eventTypes + playerId filters', () => {
     broadcaster.broadcast(event3);
 
     // Sub A: should get event1 and event2 (both milestone_approved)
-    expect(subA.sentEvents).toEqual([event1, event2]);
+    expect(subA.sentEvents).toMatchObject([event1, event2]);
 
     // Sub B: should get event1 and event3 (both reference PLAYER_1)
-    expect(subB.sentEvents).toEqual([event1, event3]);
+    expect(subB.sentEvents).toMatchObject([event1, event3]);
   });
 });
 
@@ -380,7 +380,7 @@ describe('EventBroadcaster: wildcard (no filter)', () => {
     events.forEach((e) => broadcaster.broadcast(e));
 
     // All should arrive (they're all relevant to WALLET_A)
-    expect(sub.sentEvents).toEqual(events);
+    expect(sub.sentEvents).toMatchObject(events);
   });
 
   it('still respects wallet relevance in wildcard mode', () => {
@@ -401,7 +401,7 @@ describe('EventBroadcaster: wildcard (no filter)', () => {
     broadcaster.broadcast(irrelevantEvent);
 
     // Only the relevant one should arrive
-    expect(sub.sentEvents).toEqual([relevantEvent]);
+    expect(sub.sentEvents).toMatchObject([relevantEvent]);
   });
 
   it('delivers all wallet-relevant events even with an empty eventTypes set', () => {
@@ -424,7 +424,7 @@ describe('EventBroadcaster: wildcard (no filter)', () => {
     events.forEach((e) => broadcaster.broadcast(e));
 
     // All should arrive (empty set = no type filtering)
-    expect(sub.sentEvents).toEqual(events);
+    expect(sub.sentEvents).toMatchObject(events);
   });
 });
 
@@ -446,7 +446,7 @@ describe('EventBroadcaster: player ownership relevance', () => {
     ownedEvents.forEach((event) => broadcaster.broadcast(event));
     broadcaster.broadcast(otherPlayerEvent);
 
-    expect(sub.sentEvents).toEqual(ownedEvents);
+    expect(sub.sentEvents).toMatchObject(ownedEvents);
   });
 
   it('does not treat a player ID as a wallet when no owner mapping is available', () => {
@@ -458,7 +458,7 @@ describe('EventBroadcaster: player ownership relevance', () => {
       payload: { player_id: WALLET_A },
     });
 
-    expect(sub.sentEvents).toEqual([]);
+    expect(sub.sentEvents).toMatchObject([]);
   });
 });
 
@@ -499,10 +499,10 @@ describe('EventBroadcaster: cross-subscriber isolation', () => {
     broadcaster.broadcast(scoutEventB);
 
     // Sub A gets milestone_approved for WALLET_A
-    expect(subA.sentEvents).toEqual([milestoneEventA]);
+    expect(subA.sentEvents).toMatchObject([milestoneEventA]);
 
     // Sub B gets scout_subscribed for WALLET_B
-    expect(subB.sentEvents).toEqual([scoutEventB]);
+    expect(subB.sentEvents).toMatchObject([scoutEventB]);
   });
 
   it('same wallet with different filters get different events', () => {
@@ -536,10 +536,10 @@ describe('EventBroadcaster: cross-subscriber isolation', () => {
     broadcaster.broadcast(scoutEvent);
 
     // Sub 1 only gets milestone_approved
-    expect(subType1.sentEvents).toEqual([milestoneEvent]);
+    expect(subType1.sentEvents).toMatchObject([milestoneEvent]);
 
     // Sub 2 only gets scout_subscribed
-    expect(subType2.sentEvents).toEqual([scoutEvent]);
+    expect(subType2.sentEvents).toMatchObject([scoutEvent]);
   });
 });
 

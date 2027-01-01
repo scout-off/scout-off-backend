@@ -27,41 +27,6 @@ export interface SubscriptionRow {
   subscription_expiry?: number | null;
 }
 
-/**
- * Canonical subscription projection consumed by status, dashboard, trial-offer
- * gating and webhook payloads. Built from the `subscriptions` table so that
- * event-derived (indexer) and API-derived (HTTP purchase) rows converge.
- */
-export interface SubscriptionProjection {
-  scout: string;
-  tier: string;
-  /** Unix seconds. */
-  subscription_expiry: number;
-  /** Ledger sequence expiry, when known. */
-  expiry_ledger: number | null;
-  active: boolean;
-}
-
-/**
- * Read the latest non-cancelled subscription for a scout as a canonical
- * projection. Returns null when the scout has no subscription row.
- */
-export async function getSubscriptionProjection(
-  scoutWallet: string,
-  nowSeconds: number = Math.floor(Date.now() / 1000),
-): Promise<SubscriptionProjection | null> {
-  const row = await getLatestSubscription(scoutWallet);
-  if (!row) return null;
-  const expiry = row.subscription_expiry ?? row.expires_at;
-  return {
-    scout: row.scout_wallet,
-    tier: row.tier,
-    subscription_expiry: expiry,
-    expiry_ledger: row.expiry_ledger ?? null,
-    active: expiry > nowSeconds,
-  };
-}
-
 export async function getLatestSubscription(scoutWallet: string): Promise<SubscriptionRow | null> {
   const sql = `SELECT * FROM subscriptions WHERE scout_wallet = ? AND cancelled_at IS NULL ORDER BY expires_at DESC LIMIT 1`;
   return timedQueryAsync(
@@ -105,23 +70,45 @@ export async function insertSubscription(p: {
 /**
  * Upsert an event-derived subscription row keyed by (scout_wallet, expiry_ledger)
  * so that replaying the same `scout_subscribed` event is idempotent.
- * Stores both the ledger-sequence expiry and the derived Unix-seconds expiry.
+ *
+ * A purchase made through this backend inserts its own row before the event is
+ * indexed; that row (same tier, no ledger yet, created within the last hour) is
+ * adopted rather than duplicated.
  */
 export async function upsertEventSubscription(p: {
   scout_wallet: string;
   tier: string;
   expiry_ledger: number;
+  /** Unix seconds. */
   subscription_expiry: number;
+  /** Unix seconds (ledger close time). */
   created_at: number;
 }): Promise<number> {
-  const existingSql = `SELECT id FROM subscriptions WHERE scout_wallet = ? AND expiry_ledger = ? LIMIT 1`;
+  const existingSql = `
+    SELECT id FROM subscriptions
+    WHERE scout_wallet = ?
+      AND (expiry_ledger = ?
+           OR (expiry_ledger IS NULL AND cancelled_at IS NULL AND tier = ? AND created_at >= ?))
+    ORDER BY (expiry_ledger IS NULL), created_at DESC
+    LIMIT 1`;
   const existing = await timedQueryAsync(existingSql, () =>
-    getDriver().get<{ id: number }>(existingSql, [p.scout_wallet, p.expiry_ledger]),
+    getDriver().get<{ id: number }>(existingSql, [
+      p.scout_wallet,
+      p.expiry_ledger,
+      p.tier,
+      p.created_at - 3600,
+    ]),
   );
   if (existing) {
-    const updateSql = `UPDATE subscriptions SET tier = ?, expires_at = ?, subscription_expiry = ?, cancelled_at = NULL WHERE id = ?`;
+    const updateSql = `UPDATE subscriptions SET tier = ?, expires_at = ?, expiry_ledger = ?, subscription_expiry = ? WHERE id = ?`;
     await timedQueryAsync(updateSql, () =>
-      getDriver().run(updateSql, [p.tier, p.subscription_expiry, p.subscription_expiry, existing.id]),
+      getDriver().run(updateSql, [
+        p.tier,
+        p.subscription_expiry,
+        p.expiry_ledger,
+        p.subscription_expiry,
+        existing.id,
+      ]),
     );
     return existing.id;
   }
@@ -155,7 +142,10 @@ export async function dbRenewSubscription(p: {
   );
 }
 
-export async function dbCancelSubscription(p: { id: number; cancelled_at: UnixSeconds }): Promise<void> {
+export async function dbCancelSubscription(p: {
+  id: number;
+  cancelled_at: UnixSeconds;
+}): Promise<void> {
   const sql = `UPDATE subscriptions SET cancelled_at = ? WHERE id = ?`;
   await timedQueryAsync(sql, () => getDriver().run(sql, [p.cancelled_at, p.id]));
 }

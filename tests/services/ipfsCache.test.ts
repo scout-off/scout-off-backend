@@ -4,6 +4,7 @@
 jest.mock('../../src/config', () => ({
   __esModule: true,
   default: {
+    cache: { playerMaxSize: 1000 },
     pinata: { apiKey: 'test-key', secret: 'test-secret', gateway: 'https://gateway.pinata.cloud' },
     logLevel: 'warn',
     nodeEnv: 'test',

@@ -76,6 +76,8 @@ const ROUTE_FILES = [
   { file: 'src/routes/admin.ts', mount: '/admin', tag: 'admin' },
   { file: 'src/routes/events.ts', mount: '/events', tag: 'events' },
   { file: 'src/routes/docs.ts', mount: '/docs', tag: 'docs' },
+  { file: 'src/routes/chat.ts', mount: '/threads', tag: 'threads' },
+  { file: 'src/routes/moderation.ts', mount: '/moderation', tag: 'moderation' },
   // v2 mounts player/scout/validator/admin/events routers unchanged (see
   // src/routes/v2/index.ts) — those are already covered by the entries
   // above via the shared `servers` list. Only genuinely v2-only routers
@@ -186,16 +188,38 @@ function buildRequestBody(route) {
   };
 }
 
-function buildResponses(route) {
+/** Error responses every matching operation can return, even when its JSDoc omits them. */
+const COMMON_ERRORS = {
+  400: 'Invalid request parameters or body',
+  401: 'Missing or invalid credentials',
+  500: 'Unexpected server error',
+};
+
+function errorResponse(description) {
+  return {
+    description,
+    content: {
+      'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } },
+    },
+  };
+}
+
+function buildResponses(route, { hasInput, requiresAuth }) {
   const responses = {};
   for (const r of route.doc.responses) {
-    responses[r.status] = { description: r.description || 'No description provided.' };
+    const description = r.description || 'No description provided.';
+    responses[r.status] = Number(r.status) >= 400 ? errorResponse(description) : { description };
   }
   if (Object.keys(responses).length === 0) {
     // Guarded against by scripts/check-route-docs.js in CI, but the spec
     // must stay structurally valid (OpenAPI requires >=1 response) even if
     // that check is bypassed locally.
     responses['200'] = { description: 'Successful response (undocumented — see source).' };
+  }
+  const common = [hasInput && 400, requiresAuth && 401, 500].filter(Boolean);
+  for (const status of common) {
+    if (status === 500 && responses.default) continue;
+    responses[status] ??= errorResponse(COMMON_ERRORS[status]);
   }
   return responses;
 }
@@ -219,7 +243,10 @@ function buildOperation(route, openApiPath) {
   const requestBody = buildRequestBody(route);
   if (requestBody) op.requestBody = requestBody;
 
-  op.responses = buildResponses(route);
+  op.responses = buildResponses(route, {
+    hasInput: parameters.length > 0 || Boolean(requestBody),
+    requiresAuth: Array.isArray(route.security) && route.security.length > 0,
+  });
   op.security = route.security;
 
   for (const [key, value] of Object.entries(route.extensions || {})) {

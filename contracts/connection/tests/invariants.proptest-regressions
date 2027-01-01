@@ -5,3 +5,7 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 0b9e1e3ec428cab5745fe3ea913c0713362d181ec08567767c7af742259914de # shrinks to ops = [(false, 0)]
+cc 731dfa9fd0bcdf74262455f8dd0243403bd15e819f16b6e2d05db2919a8cb4ea # shrinks to n_extra = 1
+cc c890c6b7b72291dba15c3bb63dc94a1b891a7f99ab79502e822f59f568638902 # shrinks to starting_level = 0
+cc 5bced09fb13144b9a988f1d8a3ead724731f28312db361a7c95ba94ec10e6c62 # shrinks to n = 1
+cc ad62dcccf3e8271d5f5586279ed74b21ac99499d2ed02a67bd1b69f594b96017 # shrinks to _seed = 0

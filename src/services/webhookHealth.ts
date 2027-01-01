@@ -137,7 +137,9 @@ export async function suspendForReceiverGone(subscription: WebhookSubscription):
     }).catch(() => {});
     await notifySuspension(result.row);
   } catch (err) {
-    logger.warn(`[webhooks] failed to suspend subscription for 410 Gone: ${(err as Error).message}`);
+    logger.warn(
+      `[webhooks] failed to suspend subscription for 410 Gone: ${(err as Error).message}`,
+    );
   }
 }
 

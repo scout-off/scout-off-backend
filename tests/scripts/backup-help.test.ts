@@ -44,7 +44,7 @@ const isWindows = process.platform === 'win32';
     });
     const output = result.stdout;
     expect(output).toContain('backup-db.sh');
-    expect(output).toContain('ScoutOff SQLite database');
+    expect(output).toContain('Back up the ScoutOff database');
   });
 
   it('includes environment variable documentation', () => {

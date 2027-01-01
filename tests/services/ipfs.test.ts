@@ -201,7 +201,10 @@ describe('submitMilestoneEvidence – IPFS pinning', () => {
     it('returns a local metadata stub instead of pinning an empty evidence file', async () => {
       const evidenceUrl = 'https://evidence.example.com/report.pdf';
 
-      await expect(downloadAndPinEvidence(evidenceUrl)).resolves.toBe('bafymock');
+      await expect(downloadAndPinEvidence(evidenceUrl)).resolves.toEqual({
+        cid: 'bafymock',
+        evidenceHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
 
       expect(mockPinJson).toHaveBeenCalledWith({
         evidenceUri: evidenceUrl,

@@ -6,6 +6,7 @@ import {
   countPlayerProfileHistory,
   getPlayerById,
   getPlayerByWallet,
+  getPlayerProfileHistoryVersioned,
 } from '../db';
 import { sanitizeInput } from '../utils/sanitizer';
 import { z } from 'zod';
@@ -56,15 +57,6 @@ const REDACTED_FIELDS = new Set<string>([
   'password',
   'internalNotes',
 ]);
-
-/** Maximum size (bytes) of a metadata document we are willing to parse. */
-const MAX_METADATA_BYTES = 64 * 1024;
-
-/** Timeout (ms) for resolving a metadata URI. */
-const METADATA_FETCH_TIMEOUT_MS = 5_000;
-
-/** In-memory cache keyed by CID/URI. IPFS content is immutable, so no TTL is needed. */
-const metadataCache = new Map<string, ResolvedMetadata>();
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -128,37 +120,17 @@ function diffObjects(
  * `{ resolved: false, reason }` so callers can degrade gracefully.
  */
 async function resolveMetadata(metadataUri: string): Promise<ResolvedMetadata> {
-  const cached = metadataCache.get(metadataUri);
-  if (cached) return cached;
-
-  let result: ResolvedMetadata;
-  try {
-    const raw = await resolveMetadataUri(metadataUri, {
-      maxBytes: MAX_METADATA_BYTES,
-      timeoutMs: METADATA_FETCH_TIMEOUT_MS,
-    });
-
-    if (raw === null || raw === undefined) {
-      result = { resolved: false, reason: 'metadata not found' };
-    } else {
-      const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
-      if (Buffer.byteLength(text, 'utf8') > MAX_METADATA_BYTES) {
-        result = { resolved: false, reason: 'metadata exceeds size limit' };
-      } else {
-        const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (!isPlainObject(parsed)) {
-          result = { resolved: false, reason: 'metadata is not a JSON object' };
-        } else {
-          result = { resolved: true, data: stripRedacted(parsed) as Record<string, unknown> };
-        }
-      }
-    }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'unknown error';
-    result = { resolved: false, reason: `metadata fetch failed: ${message}` };
+  // Never throws, and already enforces the size limit, timeout and JSON-object shape.
+  const fetched = await resolveMetadataUri(metadataUri);
+  if (!fetched.ok) {
+    // Not cached: a gateway failure may be temporary.
+    return { resolved: false, reason: `metadata fetch failed: ${fetched.reason}` };
   }
 
-  metadataCache.set(metadataUri, result);
+  const result: ResolvedMetadata = {
+    resolved: true,
+    data: stripRedacted(fetched.data) as Record<string, unknown>,
+  };
   return result;
 }
 

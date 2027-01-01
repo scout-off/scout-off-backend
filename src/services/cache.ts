@@ -318,11 +318,15 @@ async function writeVersion(rawKey: string, value: number): Promise<void> {
 }
 
 /**
- * Current preference version for a scout. Combine with
- * {@link getRecommendationsGlobalVersion} when building a cache key.
+ * Version to embed in a scout's recommendation cache key. Combines the scout's
+ * own version with the global one, so either kind of bump yields a new key.
  */
 export async function getRecommendationsVersion(wallet: string): Promise<number> {
-  return readVersion(recommendationsVersionKey(wallet));
+  const [own, global] = await Promise.all([
+    readVersion(recommendationsVersionKey(wallet)),
+    getRecommendationsGlobalVersion(),
+  ]);
+  return own + global;
 }
 
 /** Current global recommendations version (bumped on player deactivation). */

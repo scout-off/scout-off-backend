@@ -209,14 +209,7 @@ export async function saveIdempotencyRecord(
     ON CONFLICT(key) DO NOTHING
   `;
   await timedQueryAsync(sql, () =>
-    getDriver().run(sql, [
-      key,
-      statusCode,
-      JSON.stringify(body),
-      now,
-      expiresAt,
-      null,
-    ]),
+    getDriver().run(sql, [key, statusCode, JSON.stringify(body), now, expiresAt, null]),
   );
 }
 

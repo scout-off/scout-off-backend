@@ -8,11 +8,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { requiredError } from '../validators/requiredError';
-import { playerIdSchema } from '../validators/playerIdSchema';
-import { validateBody } from '../validators/validateBody';
 import {
   getPlayerById,
-  getBookmarkByScoutAndPlayer,
   insertBookmark,
   deleteBookmark,
   getBookmarkedPlayersWithDetails,
@@ -30,19 +27,17 @@ import {
 import { getTierMeta } from '../utils/tier';
 import { DEFAULT_PAGE_SIZE, clampPageSize } from '../utils/pagination';
 import { logger } from '../utils/logger';
+import { nowSeconds } from '../utils/time';
 import { invalidateRecommendations } from '../services/cache';
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
-/** Maximum length of a bookmark note. Overridable via BOOKMARK_NOTE_MAX_LENGTH. */
-export const BOOKMARK_NOTE_MAX_LENGTH = (() => {
-  const raw = Number(process.env.BOOKMARK_NOTE_MAX_LENGTH);
-  return Number.isInteger(raw) && raw > 0 ? raw : 500;
-})();
+/** Maximum length of a bookmark note. */
+export const BOOKMARK_NOTE_MAX_LENGTH = 500;
 
 export const addBookmarkSchema = z
   .object({
-    playerId: playerIdSchema,
+    playerId: z.string(requiredError('playerId is required')).min(1, 'playerId is required'),
     folderId: z
       .number({ error: 'folderId must be a positive integer or null' })
       .int('folderId must be a positive integer or null')
@@ -52,10 +47,7 @@ export const addBookmarkSchema = z
     note: z
       .string({ error: 'note must be a string' })
       .trim()
-      .max(
-        BOOKMARK_NOTE_MAX_LENGTH,
-        `note must be at most ${BOOKMARK_NOTE_MAX_LENGTH} characters`,
-      )
+      .max(BOOKMARK_NOTE_MAX_LENGTH, `note must be at most ${BOOKMARK_NOTE_MAX_LENGTH} characters`)
       .nullable()
       .optional(),
   })
@@ -103,7 +95,7 @@ export const deleteBookmarkFolderQuerySchema = z
 export const updateBookmarkSchema = z
   .object({
     folderId: z.number().int().optional().nullable(),
-    note: z.string().max(2000).optional().nullable(),
+    note: z.string().max(BOOKMARK_NOTE_MAX_LENGTH).optional().nullable(),
   })
   .strict();
 
@@ -143,10 +135,8 @@ function serializePlayer(row: PlayerRow): Record<string, unknown> {
  *         belong to the scout.
  */
 export async function addBookmark(req: Request, res: Response, _next: NextFunction): Promise<void> {
-  const parsed = validateBody(addBookmarkSchema, req, res);
-  if (!parsed) return;
-
-  const { playerId, folderId, note } = parsed;
+  // The body is validated by validateBody(addBookmarkSchema) at the route.
+  const { playerId, folderId, note } = req.body as z.infer<typeof addBookmarkSchema>;
   const scoutWallet = req.params.wallet as string;
   const normalizedFolderId = folderId ?? null;
   const normalizedNote = note ?? null;
@@ -157,7 +147,7 @@ export async function addBookmark(req: Request, res: Response, _next: NextFuncti
     res.status(404).json({ success: false, error: 'Player not found' });
     return;
   }
-  if (player.is_active === false) {
+  if (!player.is_active) {
     res.status(404).json({ success: false, error: 'Player is deactivated' });
     return;
   }
@@ -171,8 +161,8 @@ export async function addBookmark(req: Request, res: Response, _next: NextFuncti
     }
   }
 
-  const now = Math.floor(Date.now() / 1000);
-  const inserted = await insertBookmark({
+  const now = nowSeconds();
+  const { inserted, bookmark: existing } = await insertBookmark({
     scout_wallet: scoutWallet,
     player_id: playerId,
     folder_id: normalizedFolderId,
@@ -203,13 +193,6 @@ export async function addBookmark(req: Request, res: Response, _next: NextFuncti
   }
 
   // Duplicate: return the stored row as read back from the database.
-  const existing = await getBookmarkByScoutAndPlayer(scoutWallet, playerId);
-  if (!existing) {
-    // Row disappeared between insert and read-back; treat as a conflict.
-    res.status(409).json({ success: false, error: 'Bookmark state changed, please retry' });
-    return;
-  }
-
   const storedFolderId = existing.folder_id ?? null;
   const storedNote = existing.note ?? null;
   if (storedFolderId !== normalizedFolderId || storedNote !== normalizedNote) {
@@ -375,11 +358,10 @@ export async function listBookmarks(
   // Single JOIN query — replaces the previous per-bookmark getPlayerById() loop.
   // folder_id IS NULL is requested by passing null as the folder filter.
   const folderFilter = unfiled ? null : folderId;
-  const rows = await getBookmarkedPlayersWithDetails(
-    req.params.wallet as string,
-    folderFilter,
-    { limit: pageSize, offset },
-  );
+  const rows = await getBookmarkedPlayersWithDetails(req.params.wallet as string, folderFilter, {
+    limit: pageSize,
+    offset,
+  });
   const total = await countBookmarkedPlayers(req.params.wallet as string, folderFilter);
 
   const enriched = rows.map((row) => ({
@@ -412,7 +394,7 @@ export async function createBookmarkFolder(
     return;
   }
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const folderId = await insertBookmarkFolder({
     scout_wallet: req.params.wallet as string,
     name,

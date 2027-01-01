@@ -5,7 +5,8 @@
  * The driver is mocked so the tests exercise the repository's SQL wiring,
  * expiry filtering and timestamp handling without a live database.
  */
-import { getDriver } from '../../src/db/query';
+import type { DbDriver } from '../src/db/driver';
+import * as query from '../src/db/query';
 import {
   recordTokenSession,
   markTokenSuperseded,
@@ -13,12 +14,7 @@ import {
   getActiveSessions,
   setTokensValidAfter,
   getTokensValidAfter,
-} from '../../src/db/repositories/walletTokenSessions';
-
-jest.mock('../../src/db/query', () => ({
-  getDriver: jest.fn(),
-  timedQueryAsync: jest.fn(async (_sql: string, fn: () => Promise<unknown>) => fn()),
-}));
+} from '../src/db/repositories/walletTokenSessions';
 
 const mockRun = jest.fn();
 const mockAll = jest.fn();
@@ -26,11 +22,11 @@ const mockGet = jest.fn();
 
 beforeEach(() => {
   jest.clearAllMocks();
-  (getDriver as jest.Mock).mockReturnValue({
+  jest.spyOn(query, 'getDriver').mockReturnValue({
     run: mockRun,
     all: mockAll,
     get: mockGet,
-  });
+  } as unknown as DbDriver);
   mockRun.mockResolvedValue(undefined);
   mockAll.mockResolvedValue([]);
   mockGet.mockResolvedValue(undefined);
@@ -38,6 +34,7 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.useRealTimers();
+  jest.restoreAllMocks();
 });
 
 describe('walletTokenSessions repository', () => {

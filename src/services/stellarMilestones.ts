@@ -13,6 +13,7 @@ import {
   createTxBuilder,
   isPlayerNotFoundError,
   resolveOnChainPlayerId,
+  sendTransactionWithCorrelation,
   server,
 } from './stellarCore';
 
@@ -95,7 +96,10 @@ export interface SubmitMilestoneParams {
 function parseEvidenceHashHex(evidenceHash: string): Buffer {
   const normalized = (evidenceHash ?? '').trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(normalized)) {
-    throw new PaymentError('evidenceHash must be a 64-character hex SHA-256 digest', 'INVALID_ACCOUNT');
+    throw new PaymentError(
+      'evidenceHash must be a 64-character hex SHA-256 digest',
+      'INVALID_ACCOUNT',
+    );
   }
   return Buffer.from(normalized, 'hex');
 }
@@ -145,7 +149,10 @@ export async function submitMilestone(params: SubmitMilestoneParams): Promise<st
 
       const prepared = await server.prepareTransaction(tx);
       prepared.sign(validatorKeypair);
-      const response = await server.submitTransaction(prepared);
+      const response = await sendTransactionWithCorrelation(prepared);
+      if (response.status === 'ERROR') {
+        throw new PaymentError(`Submit failed: ${response.errorResult}`, 'NETWORK_ERROR');
+      }
       span.setAttribute('stellar.tx_hash', response.hash);
       return response.hash;
     } catch (err) {
