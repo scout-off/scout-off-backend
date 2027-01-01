@@ -98,7 +98,7 @@ function checkServer(): void {
     if (res.trim() !== '200') {
       throw new Error(`health endpoint returned ${res}`);
     }
-  } catch (err) {
+  } catch {
     process.stderr.write(
       `\nERROR: Cannot reach ${TARGET}/health — ensure the server is running.\n`,
     );

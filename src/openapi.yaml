@@ -29,6 +29,10 @@ tags:
     description: Server-Sent Events streams and event feeds
   - name: docs
     description: This documentation surface (self-describing)
+  - name: threads
+    description: threads
+  - name: moderation
+    description: moderation
 components:
   securitySchemes:
     bearerAuth:
@@ -92,6 +96,8 @@ components:
         correlationId:
           type: string
           description: Echo of the X-Correlation-ID request header, when present
+    ErrorResponse:
+      $ref: '#/components/schemas/ErrorEnvelope'
     VersionInfo:
       type: object
       required:
@@ -291,89 +297,6 @@ components:
             - pending
             - approved
           description: Approval state added by the milestones endpoint ("all" status param)
-    WebhookDeliveryEnvelope:
-      type: object
-      description: >-
-        Envelope delivered to webhook receivers for every contract event. The
-        `payload` member is validated against the published JSON Schema for
-        `eventType` (see GET /api/schemas/events and schemas/events/<eventType>.v1.json).
-      required:
-        - deliveryId
-        - eventType
-        - schemaVersion
-        - payload
-      properties:
-        deliveryId:
-          type: string
-          description: Unique identifier for this delivery attempt
-        eventType:
-          type: string
-          description: Contract event type; selects the payload schema
-        schemaVersion:
-          type: string
-          description: >-
-            Version of the payload schema the `payload` conforms to (e.g. "1").
-            Breaking changes to a payload schema bump this version.
-        correlationId:
-          type: string
-          description: Optional correlation identifier propagated from the originating request
-        payload:
-          type: object
-          description: >-
-            Event-specific payload. Its shape is defined by the JSON Schema for
-            `eventType` served at GET /api/schemas/events.
-          additionalProperties: true
-    EventPayload:
-      type: object
-      description: >-
-        Base shape shared by all event payloads. Concrete payload schemas are
-        published as JSON Schema 2020-12 documents under schemas/events/ and
-        served at GET /api/schemas/events.
-      additionalProperties: true
-    ScoutErasureResult:
-      type: object
-      required:
-        - wallet
-        - erasedAt
-        - alreadyErased
-        - counts
-        - tokensRevoked
-        - sseSessionsClosed
-      properties:
-        wallet:
-          type: string
-          description: The erased scout wallet (echoed for the caller's confirmation)
-        erasedAt:
-          type: string
-          format: date-time
-          description: ISO 8601 timestamp of the erasure (or of the first erasure on replay)
-        alreadyErased:
-          type: boolean
-          description: >-
-            True when the wallet had already been erased and this call was a no-op
-            (all per-table counts are zero)
-        counts:
-          type: object
-          description: >-
-            Per-table number of rows deleted, pseudonymized or redacted. Keys are the
-            inventory table names (e.g. scout_bookmarks, scout_player_notes, api_keys,
-            webhook_subscriptions, profile_views, contact_unlocks, subscriptions,
-            wallet_token_sessions, idempotency_keys, audit_log). Zero on replay.
-          additionalProperties:
-            type: integer
-            minimum: 0
-        tokensRevoked:
-          type: integer
-          minimum: 0
-          description: Number of tokens added to the token blocklist
-        sseSessionsClosed:
-          type: integer
-          minimum: 0
-          description: Number of open SSE sessions terminated
-        jobId:
-          type: string
-          nullable: true
-          description: Present when long-running erasure work was queued as a resumable job
   headers:
     IdempotentReplayed:
       description: >-
@@ -422,6 +345,18 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: PendingAction[] }'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -443,8 +378,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: PendingActionDetail }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Action not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -479,14 +436,48 @@ paths:
           description: '{ success: true, message, data } - Threshold met, action executed'
         '202':
           description: '{ success: true, message, data } - Signature recorded, more needed'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error } - Not an admin wallet'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error } - Action not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error } - Duplicate signer'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '410':
           description: '{ success: false, error } - Action expired'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -503,64 +494,18 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: AuditLogRow[], total, limit, offset }'
-      security:
-        - bearerAuth: []
-      x-required-role:
-        - admin
-  /admin/scouts/{wallet}/erase:
-    post:
-      tags:
-        - admin
-      summary: Admin-initiated erasure of all personal data for a scout wallet.
-      operationId: adminEraseScout
-      description: |-
-        Admin variant of `POST /api/scouts/{wallet}/erase` (#2027). Performs the
-        same per-table delete / pseudonymize / retain actions and token revocation,
-        but does not require a fresh SEP-10 token from the scout. The acting admin
-        wallet, time and per-table counts are recorded in the audit log.
-        Idempotent: repeating it succeeds and reports zero changes.
-      parameters:
-        - name: wallet
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Scout's Stellar public key
-        - name: Idempotency-Key
-          in: header
-          required: false
-          schema:
-            type: string
-          description: Optional. Replays the original response for safe HTTP retries.
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                reason:
-                  type: string
-                  maxLength: 500
-                  description: Optional free-text reason recorded in the audit entry.
-              additionalProperties: false
-      responses:
-        '200':
-          description: >-
-            { success: true, data: { wallet, erasedAt, alreadyErased, counts: { [table]: number },
-            tokensRevoked, sseSessionsClosed, jobId? } }
+        '401':
+          description: Missing or invalid credentials
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ScoutErasureResult'
-        '400':
-          description: '{ success: false, error: string } - Invalid request body'
-        '401':
-          description: '{ success: false, error: string } - Missing or invalid token'
-        '403':
-          description: '{ success: false, error: string } - Admin role required'
-        '409':
-          description: '{ success: false, error: string } - Erasure already in progress for this wallet'
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -581,6 +526,22 @@ paths:
           description: '{ success: true, data: AuditEntry[], total, page, pageSize }'
         '400':
           description: '{ success: false, error: string } - Invalid eventType or date range'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -595,6 +556,18 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { valid, brokenAtId, reason?, rowsChecked } }'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -619,10 +592,30 @@ paths:
       responses:
         '202':
           description: '{ success: true, message: string, transactionId: string }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -647,10 +640,30 @@ paths:
       responses:
         '202':
           description: '{ success: true, message: string, transactionId: string }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -667,6 +680,18 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { notes, webhook } }'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -679,73 +704,28 @@ paths:
       operationId: getAllEvents
       description: |-
         Returns all indexed Soroban contract events in insertion order.
-        Query params: startDate, endDate (ISO 8601), eventType, fromLedger, toLedger, page, pageSize.
-        `fromLedger` and `toLedger` are inclusive ledger bounds; when both are supplied,
-        `fromLedger` must not be greater than `toLedger` (400 otherwise).
-        Each row includes `contractAddress` (from `events.contract_id`), `source` (the
-        contract name resolved from config: register/progress/connection/subscription/player_token),
-        `ledger` and `txHash`.
-      parameters:
-        - name: startDate
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-          description: Inclusive lower bound on event creation time (ISO 8601)
-        - name: endDate
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-          description: Inclusive upper bound on event creation time (ISO 8601)
-        - name: eventType
-          in: query
-          required: false
-          schema:
-            type: string
-          description: Filter by event type
-        - name: fromLedger
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 0
-          description: Inclusive lower bound on the event ledger sequence
-        - name: toLedger
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 0
-          description: >-
-            Inclusive upper bound on the event ledger sequence. Must not be less than
-            `fromLedger` when both are supplied.
-        - name: page
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-          description: 1-based page number (offset pagination)
-        - name: pageSize
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 100
-          description: Page size, 1-100
+        Query params: startDate, endDate (ISO 8601), eventType, fromLedger, toLedger, page, pageSize
       responses:
         '200':
-          description: >-
-            { success: true, data: AdminEvent[] } — each row includes contractAddress, source,
-            ledger and txHash
+          description: '{ success: true, data: AdminEvent[] }'
         '400':
-          description: >-
-            { success: false, error: string } - Invalid date range, invalid ledger bounds, or
-            fromLedger greater than toLedger
+          description: '{ success: false, error: string } - Invalid date range'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -767,59 +747,37 @@ paths:
 
 
         Query params (same semantics as GET /api/admin/events): startDate, endDate (ISO 8601),
-        eventType, fromLedger, toLedger. `fromLedger` and `toLedger` are inclusive ledger
-        bounds and are cross-validated (`fromLedger` must not be greater than `toLedger`).
+        eventType
 
 
         Timeout: 120 s (overrides the 30 s default — large exports can take up to 60 s).
-      parameters:
-        - name: startDate
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-          description: Inclusive lower bound on event creation time (ISO 8601)
-        - name: endDate
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-          description: Inclusive upper bound on event creation time (ISO 8601)
-        - name: eventType
-          in: query
-          required: false
-          schema:
-            type: string
-          description: Filter by event type
-        - name: fromLedger
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 0
-          description: Inclusive lower bound on the event ledger sequence
-        - name: toLedger
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 0
-          description: >-
-            Inclusive upper bound on the event ledger sequence. Must not be less than
-            `fromLedger` when both are supplied.
       responses:
         '200':
-          description: 'CSV file with columns: event_type, ledger, timestamp, payload, tx_hash, contract_id, timestamp_iso'
+          description: 'CSV file with columns: event_type, ledger, timestamp, payload'
         '400':
-          description: >-
-            { success: false, error: string } - Invalid date range, invalid ledger bounds, or
-            fromLedger greater than toLedger
+          description: '{ success: false, error: string } - Invalid date range'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -861,10 +819,36 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { fromLedger, toLedger, eventsInserted } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - job already running'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: '{ success: false, error: string } - range ≥ 200 or invalid range'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -893,6 +877,18 @@ paths:
                 error_message: string | null
               }
             }
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -909,6 +905,18 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: FeatureFlag[] }'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -935,6 +943,42 @@ paths:
                   maxLength: 100
                 enabled:
                   type: boolean
+                rules:
+                  type: array
+                  items:
+                    oneOf:
+                      - type: object
+                        properties:
+                          allowWallets:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                            minItems: 1
+                        required:
+                          - allowWallets
+                        additionalProperties: false
+                      - type: object
+                        properties:
+                          roles:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                            minItems: 1
+                        required:
+                          - roles
+                        additionalProperties: false
+                      - type: object
+                        properties:
+                          percentage:
+                            type: number
+                            minimum: 0
+                            maximum: 100
+                        required:
+                          - percentage
+                        additionalProperties: false
+                  maxItems: 50
               required:
                 - name
                 - enabled
@@ -942,6 +986,24 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: FeatureFlag }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -973,6 +1035,42 @@ paths:
               properties:
                 enabled:
                   type: boolean
+                rules:
+                  type: array
+                  items:
+                    oneOf:
+                      - type: object
+                        properties:
+                          allowWallets:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                            minItems: 1
+                        required:
+                          - allowWallets
+                        additionalProperties: false
+                      - type: object
+                        properties:
+                          roles:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                            minItems: 1
+                        required:
+                          - roles
+                        additionalProperties: false
+                      - type: object
+                        properties:
+                          percentage:
+                            type: number
+                            minimum: 0
+                            maximum: 100
+                        required:
+                          - percentage
+                        additionalProperties: false
+                  maxItems: 50
               required:
                 - enabled
               additionalProperties: false
@@ -981,8 +1079,28 @@ paths:
           description: '{ success: true, data: { name, enabled, updated_by, updated_at } }'
         '400':
           description: Invalid flag name or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Flag not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -999,6 +1117,18 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: FeeHistoryItem[] }'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1028,12 +1158,34 @@ paths:
           description: '{ success: true, data: { transactionId, recipient, amount, token } }'
         '400':
           description: '{ success: false, error: string } - Invalid recipient address'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - No fees available'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1070,6 +1222,22 @@ paths:
           description: '{ success: true, data: { actionId, transactionId, newFeeBps } }'
         '400':
           description: '{ success: false, error: string }'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1119,16 +1287,46 @@ paths:
                           — when ADMIN_THRESHOLD > 1 (multi-sig required)
         '400':
           description: '{ success: false, error } — invalid treasuryAddress or amountStroops'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error } — missing/expired token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error } — non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error } — no fees / contract paused / concurrent withdrawal'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: '{ success: false, error } — amountStroops exceeds contract fee balance'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: '{ success: false, error } — transient network error (retryable)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1161,6 +1359,22 @@ paths:
           description: '{ success: true, data: { fromLedger, previous } }'
         '400':
           description: '{ success: false, error: string } - Invalid fromLedger'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1207,6 +1421,22 @@ paths:
           description: '{ success: true, data: UnprocessedEvent[], total, page, pageSize }'
         '400':
           description: '{ success: false, error: string } - Invalid query parameters'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1239,8 +1469,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { id, status, detail } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Unknown id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1267,10 +1519,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { sub, role, iat, exp } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing or invalid bearer token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1314,6 +1586,22 @@ paths:
           description: '{ success: true, data: { ip, score } }'
         '400':
           description: '{ success: false, error: string } - Validation error'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1336,6 +1624,22 @@ paths:
           description: '{ success: true, data: IpReputation | null }'
         '400':
           description: '{ success: false, error: string } - :ip is not a valid IPv4/IPv6 address'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1362,10 +1666,28 @@ paths:
           description: '{ success: true, data: { results, summary } }'
         '400':
           description: '{ success: false, error: string } - Empty/unparseable body or batch too large'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1406,10 +1728,34 @@ paths:
           description: '{ success: true, data: { playerId, cancelledMilestones, notifiedScouts } }'
         '400':
           description: '{ success: false, error } — missing/invalid reason or playerId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error } — player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error } — player already deactivated'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1441,10 +1787,36 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { playerId } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error } — player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error } — player already active'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1484,10 +1856,36 @@ paths:
       responses:
         '202':
           description: "{ success: true, data: { fromLedger, toLedger, status: 'running' } }"
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - job already running'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: '{ success: false, error: string } - range > 10 000 ledgers or invalid range'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1518,8 +1916,30 @@ paths:
       responses:
         '200':
           description: "{ success: true, data: { status: 'cancel_requested', message } }"
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - no job running'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1544,6 +1964,18 @@ paths:
                 started_at, completed_at, error_message
               }
             }
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1558,6 +1990,18 @@ paths:
       responses:
         '200':
           description: '{ success: true, dryRun: true, data: RetentionResult[] }'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1572,6 +2016,18 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { players, milestones, subscriptions, events } }'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1607,10 +2063,28 @@ paths:
           description: '{ success: true, data: { jti } }'
         '400':
           description: '{ success: false, error: string } - Neither jti nor token provided, or token has no jti'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1627,6 +2101,18 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: ValidatorRow[] }'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1667,6 +2153,22 @@ paths:
           description: '{ success: false, error, data: { manifest } } - Partial failure'
         '400':
           description: '{ success: false, error: string } - Validation error'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1691,10 +2193,28 @@ paths:
           description: '{ success: true, data: { results, summary } }'
         '400':
           description: '{ success: false, error: string } - Empty or unparseable body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1726,10 +2246,28 @@ paths:
           description: '{ success: true, message: string }'
         '400':
           description: '{ success: false, error: string } - Invalid Stellar address'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1761,10 +2299,28 @@ paths:
           description: '{ success: true, message: string }'
         '400':
           description: '{ success: false, error: string } - Invalid Stellar address'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1809,8 +2365,28 @@ paths:
             pending_assigned, median_approval_seconds, last_action_at } }
         '400':
           description: '{ success: false, error: string } - Invalid Stellar address or query parameters'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Wallet was never registered as a validator'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1839,10 +2415,28 @@ paths:
           description: '{ success: true, data: { wallet, sessions: SessionView[], count } }'
         '400':
           description: '{ success: false, error: string } - Invalid wallet address'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1881,10 +2475,28 @@ paths:
           description: '{ success: true, data: { wallet, revokedCount, tokensValidAfter, message } }'
         '400':
           description: '{ success: false, error: string } - Invalid wallet address'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Non-admin role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1903,6 +2515,22 @@ paths:
           description: '{ success: true, data: DeadLetterView[], total, page, pageSize }'
         '400':
           description: '{ success: false, error: string } - Invalid page/pageSize'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1925,6 +2553,22 @@ paths:
           description: '{ success: true, message: string, data: { deleted, olderThanDays } }'
         '400':
           description: '{ success: false, error: string } - Invalid olderThanDays'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1948,8 +2592,28 @@ paths:
           description: '{ success: true, message: string, data: { id } }'
         '400':
           description: '{ success: false, error: string } - Invalid id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -1985,14 +2649,42 @@ paths:
           description: "{ success: true, message, data: { id, status: 'replayed' } }"
         '400':
           description: '{ success: false, error: string } - Invalid id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error } - Not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error } - Already replayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: >-
             { success: false, message, error, data: { id, status: 'pending', retryCount } } -
             Delivery failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2028,6 +2720,24 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: WebhookDeliveryRow[], total, limit, offset }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2059,10 +2769,36 @@ paths:
       responses:
         '200':
           description: "{ success: true, data: { id, url, status: 'active' } }"
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Subscription not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: '{ success: false, error: string } - Test ping failed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2099,14 +2835,42 @@ paths:
           description: "{ success: true, message, data: { id, status: 'replayed' } }"
         '400':
           description: '{ success: false, error: string } - Invalid id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error } - Not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error } - Already replayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: >-
             { success: false, message, error, data: { id, status: 'pending', retryCount } } -
             Delivery failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2137,6 +2901,24 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: WebhookDeliverySummary }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2171,12 +2953,30 @@ paths:
           description: '{ challenge: string, networkPassphrase: string, expiresAt: number }'
         '400':
           description: '{ success: false, error: string } - Missing/invalid account or client_domain'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - client_domain not on SEP10_CLIENT_DOMAIN_ALLOWLIST'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: >-
             { success: false, error: string } - client_domain stellar.toml unreachable or has no
             SIGNING_KEY
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security: []
   /auth/logout:
     post:
@@ -2204,8 +3004,24 @@ paths:
       responses:
         '200':
           description: '{ success: true }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: — missing/invalid bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
   /auth/refresh:
@@ -2236,8 +3052,24 @@ paths:
       responses:
         '200':
           description: '{ accessToken, refreshToken, expiresAt }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error } — invalid, expired, or revoked refresh token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security: []
   /auth/token:
     post:
@@ -2276,8 +3108,22 @@ paths:
           description: '{ success: true, token, accessToken, refreshToken, account, expiresAt }'
         '400':
           description: '{ success: false, error: string } - Invalid body or malformed XDR'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Invalid signature or expired challenge'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security: []
   /docs:
     get:
@@ -2293,6 +3139,10 @@ paths:
           description: >-
             { success: false, error: string, code: string, correlationId?: string } - Spec file
             missing or unparsable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security: []
   /docs/swagger-ui-bundle.js:
     get:
@@ -2304,6 +3154,12 @@ paths:
       responses:
         '200':
           description: Swagger UI script (application/javascript)
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security: []
   /docs/swagger-ui.css:
     get:
@@ -2315,6 +3171,12 @@ paths:
       responses:
         '200':
           description: Swagger UI stylesheet (text/css)
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security: []
   /docs/ui:
     get:
@@ -2326,6 +3188,12 @@ paths:
       responses:
         '200':
           description: Swagger UI HTML page (text/html)
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security: []
   /docs/yaml:
     get:
@@ -2339,23 +3207,69 @@ paths:
           description: OpenAPI 3.0 document (application/yaml)
         '500':
           description: '{ success: false, error: string } - Spec file missing or unparsable'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security: []
-  /schemas/events:
+  /events/schemas:
     get:
       tags:
         - events
-      summary: Returns the published JSON Schemas (2020-12) for all webhook and SSE event payloads.
-      operationId: getEventSchemas
+      summary: >-
+        Returns an index of every published event JSON Schema (2020-12) document, including the
+        delivery envelope, keyed by schema name and version.
+      operationId: getEventsSchemas
       description: |-
-        Returns the published JSON Schema (draft 2020-12) documents for every
-        externally delivered event payload, keyed by event type, plus the
-        delivery envelope schema. Each schema is versioned (`schemas/events/
-        <eventType>.v1.json`); breaking changes require a new version file.
+        Returns an index of every published event JSON Schema (2020-12) document,
+        including the delivery envelope, keyed by schema name and version.
       responses:
         '200':
-          description: >-
-            { success: true, data: { envelope: object, events: Record<string, object>,
-            versions: Record<string, string> } }
+          description: '{ success: true, schemas: Array<{ name, version, $id, url }> }'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security: []
+  /events/schemas/{name}:
+    get:
+      tags:
+        - events
+      summary: Serves a single published JSON Schema document.
+      operationId: getEventsSchemasName
+      description: |-
+        Serves a single published JSON Schema document. `:name` may be a bare event
+        type (`milestone_approved`), the envelope (`envelope`), or an explicitly
+        versioned name (`milestone_approved.v1`). Unknown names return 404.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: application/schema+json — the JSON Schema document
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "{ success: false, error: string, code: 'NOT_FOUND' }"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security: []
   /events/stream:
     get:
@@ -2371,20 +3285,335 @@ paths:
           description: >-
             { success: false, error: string, code: string, validEventTypes: string[] } — unknown
             eventType
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } — missing or invalid token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: "{ success: false, error: string, code: 'WALLET_BLOCKLISTED' } — wallet is blocklisted"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '405':
           description: '{ success: false, error: string } — unsupported method'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           description: '{ success: false, error: string } — per-wallet connection limit reached'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: >-
             { success: false, error: string, code: 'SSE_CAPACITY' } — global connection limit
             reached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
+  /moderation/blocks:
+    get:
+      tags:
+        - moderation
+      summary: List the wallets the caller has blocked.
+      operationId: getModerationBlocks
+      description: List the wallets the caller has blocked.
+      responses:
+        '200':
+          description: '{ success: true, data: ChatBlock[] }'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+    post:
+      tags:
+        - moderation
+      summary: Block a wallet.
+      operationId: postModerationBlocks
+      description: Block a wallet.
+      requestBody:
+        required: true
+        description: '{ targetWallet: string }'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                targetWallet:
+                  type: string
+                  minLength: 1
+              required:
+                - targetWallet
+      responses:
+        '201':
+          description: '{ success: true, data: ChatBlock }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+  /moderation/blocks/status:
+    get:
+      tags:
+        - moderation
+      summary: Check whether the caller has blocked or is blocked by a given wallet.
+      operationId: getModerationBlocksStatus
+      description: Check whether the caller has blocked or is blocked by a given wallet.
+      parameters:
+        - name: target
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+          description: Wallet to check
+      responses:
+        '200':
+          description: '{ success: true, data: BlockStatus }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+  /moderation/blocks/{id}:
+    delete:
+      tags:
+        - moderation
+      summary: Remove a block.
+      operationId: deleteModerationBlocksId
+      description: Remove a block. Only the wallet that created it may do so.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Block removed
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+  /moderation/reports:
+    get:
+      tags:
+        - moderation
+      summary: List filed reports, optionally filtered by status.
+      operationId: getModerationReports
+      description: List filed reports, optionally filtered by status.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+          description: pending, reviewed, resolved or dismissed
+      responses:
+        '200':
+          description: '{ success: true, data: ChatReport[] }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+      x-required-role:
+        - admin
+    post:
+      tags:
+        - moderation
+      summary: Report a wallet for its behaviour in a thread.
+      operationId: postModerationReports
+      description: Report a wallet for its behaviour in a thread.
+      requestBody:
+        required: true
+        description: '{ reportedWallet: string, threadId: string, reason: string }'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reportedWallet:
+                  type: string
+                  minLength: 1
+                threadId:
+                  type: string
+                  minLength: 1
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+              required:
+                - reportedWallet
+                - threadId
+                - reason
+      responses:
+        '201':
+          description: '{ success: true, data: ChatReport }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+  /moderation/reports/{id}:
+    patch:
+      tags:
+        - moderation
+      summary: Update the status of a report.
+      operationId: patchModerationReportsId
+      description: Update the status of a report.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        description: "{ status: 'pending' | 'reviewed' | 'resolved' | 'dismissed' }"
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum:
+                    - pending
+                    - reviewed
+                    - resolved
+                    - dismissed
+              required:
+                - status
+      responses:
+        '204':
+          description: Report updated
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+      x-required-role:
+        - admin
   /players:
     get:
       tags:
@@ -2463,8 +3692,28 @@ paths:
           description: Not Modified
         '400':
           description: '{ success: false, error: string } - Invalid query parameters'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: '{ success: false, error: string } - minTier out of range'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - {}
         - bearerAuth: []
@@ -2537,8 +3786,28 @@ paths:
             onChainRegistration, metadataUri, gatewayUrl } }
         '400':
           description: '{ success: false, error: string } - Invalid body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - wallet does not match authenticated account'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2568,8 +3837,28 @@ paths:
           description: Not Modified (when If-None-Match matches the current ETag)
         '400':
           description: '{ success: false, error: string } - Invalid playerId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found or not visible to caller'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - {}
         - bearerAuth: []
@@ -2627,14 +3916,46 @@ paths:
           description: '{ success: true, data: { metadataUri, playerId } }'
         '400':
           description: '{ success: false, error: string } - Invalid playerId or body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Not the profile owner'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '412':
           description: '{ success: false, error: string } - If-Match does not match the current profile version'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '428':
           description: '{ success: false, error: string } - If-Match header required'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2659,8 +3980,28 @@ paths:
           description: '{ success: true, data: { view_count, viewer_count, contact_unlock_count, lastUpdated } }'
         '400':
           description: '{ success: false, error: string } - Invalid playerId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2698,8 +4039,28 @@ paths:
           description: '{ success: true, data: { playerId } }'
         '400':
           description: '{ success: false, error: string } - Invalid playerId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2732,8 +4093,28 @@ paths:
           description: '{ success: true, message: string }'
         '400':
           description: '{ success: false, error: string } - Invalid playerId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2758,8 +4139,28 @@ paths:
           description: '{ success: true, data: PlayerProfileHistoryItem[] } - Newest first'
         '400':
           description: '{ success: false, error: string } - Invalid playerId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2794,8 +4195,28 @@ paths:
           description: '{ success: true, data: PlayerProfileHistoryItem }'
         '400':
           description: '{ success: false, error: string } - Invalid playerId or version'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found or version out of range'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -2812,17 +4233,6 @@ paths:
       description: |-
         Returns a field-level diff between version N and N-1.
         Admin or profile owner only.
-
-        The metadata JSON referenced by each version's `metadata_uri` (ipfs://CID or
-        https) is resolved through the IPFS gateway (strict size limit, timeout, and a
-        cache keyed by CID since IPFS content is immutable) and the parsed documents are
-        compared field by field. Nested paths are reported with dot notation (e.g.
-        `stats.goals`). Fields that the player-facing API normally redacts are never
-        included in the diff.
-
-        If either metadata document cannot be fetched, the endpoint degrades gracefully:
-        it falls back to a URI-only diff (`metadataUri`) and sets `resolved: false` with
-        a `reason` instead of failing the request.
       parameters:
         - name: playerId
           in: path
@@ -2838,148 +4248,31 @@ paths:
           description: 1-based version number (1 = oldest snapshot, has no diff predecessor)
       responses:
         '200':
-          description: >-
-            { success: true, data: { version, previousVersion, resolved, reason?, changed,
-            added, removed, diff } } - Field-level diff between the two metadata documents.
-            `changed` maps field paths to `{ from, to }`, `added` maps paths to their new
-            value, and `removed` maps paths to their previous value. `diff` is retained as a
-            flat `{ field: { from, to } }` map for backwards compatibility. When `resolved`
-            is false, `reason` explains why metadata could not be fetched and only
-            `metadataUri` appears in the diff.
+          description: '{ success: true, data: { version, previousVersion, diff: { field: { from, to } } } }'
+        '400':
+          description: '{ success: false, error: string } - Invalid playerId or version'
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - success
-                  - data
-                properties:
-                  success:
-                    type: boolean
-                    enum:
-                      - true
-                  data:
-                    type: object
-                    required:
-                      - version
-                      - previousVersion
-                      - resolved
-                      - changed
-                      - added
-                      - removed
-                      - diff
-                    properties:
-                      version:
-                        type: integer
-                        description: The requested 1-based version number
-                      previousVersion:
-                        type: integer
-                        description: The predecessor version number (version - 1)
-                      resolved:
-                        type: boolean
-                        description: >-
-                          True when both metadata documents were fetched and compared field
-                          by field; false when the response fell back to a URI-only diff.
-                      reason:
-                        type: string
-                        nullable: true
-                        description: >-
-                          Present when `resolved` is false — why metadata could not be
-                          fetched (e.g. gateway timeout, size limit exceeded, invalid JSON).
-                      changed:
-                        type: object
-                        additionalProperties:
-                          type: object
-                          required:
-                            - from
-                            - to
-                          properties:
-                            from:
-                              nullable: true
-                              description: Value in the previous version
-                            to:
-                              nullable: true
-                              description: Value in the requested version
-                        description: >-
-                          Map of changed field paths (dot notation, e.g. `stats.goals`) to
-                          their previous and new values.
-                      added:
-                        type: object
-                        additionalProperties: true
-                        description: >-
-                          Map of field paths present only in the requested version to their
-                          values.
-                      removed:
-                        type: object
-                        additionalProperties: true
-                        description: >-
-                          Map of field paths present only in the previous version to their
-                          values.
-                      diff:
-                        type: object
-                        additionalProperties:
-                          type: object
-                          required:
-                            - from
-                            - to
-                          properties:
-                            from:
-                              nullable: true
-                            to:
-                              nullable: true
-                        description: >-
-                          Backwards-compatible flat map of `{ field: { from, to } }` for
-                          changed fields.
-              examples:
-                resolved:
-                  summary: Field-level diff of two resolved metadata documents
-                  value:
-                    success: true
-                    data:
-                      version: 3
-                      previousVersion: 2
-                      resolved: true
-                      changed:
-                        name:
-                          from: Ada Obi
-                          to: Ada Obi-Nwosu
-                        stats.goals:
-                          from: 12
-                          to: 15
-                      added:
-                        stats.assists: 4
-                      removed:
-                        stats.yellow_cards: 2
-                      diff:
-                        name:
-                          from: Ada Obi
-                          to: Ada Obi-Nwosu
-                        stats.goals:
-                          from: 12
-                          to: 15
-                unresolved:
-                  summary: Gateway failure — falls back to a URI-only diff
-                  value:
-                    success: true
-                    data:
-                      version: 3
-                      previousVersion: 2
-                      resolved: false
-                      reason: IPFS gateway timeout while fetching metadata
-                      changed:
-                        metadataUri:
-                          from: ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi
-                          to: ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
-                      added: {}
-                      removed: {}
-                      diff:
-                        metadataUri:
-                          from: ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi
-                          to: ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
-        '400':
-          description: '{ success: false, error: string } - Invalid playerId or version'
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found or version out of range'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -3018,8 +4311,28 @@ paths:
           description: Not Modified (when If-None-Match matches the current ETag)
         '400':
           description: '{ success: false, error: string } - Invalid playerId, limit, or query params'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found or not visible to caller'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - {}
         - bearerAuth: []
@@ -3050,8 +4363,28 @@ paths:
           description: '{ success: true, message: string }'
         '400':
           description: '{ success: false, error: string } - Invalid playerId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -3076,8 +4409,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { playerId, holders: [{ holder, tokens }], meta } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Feature flag disabled'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - {}
         - bearerAuth: []
@@ -3122,14 +4477,40 @@ paths:
           description: '{ success: true, data: { playerId, buyerWallet, amount, newBalance } }'
         '400':
           description: '{ success: false, error: string } - Invalid request body or amount'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Authentication required'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - buyerWallet does not match authenticated account'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Feature flag disabled or no tokens issued for player'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string, code: TOKEN_SUPPLY_EXHAUSTED } - Token supply exhausted'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3168,12 +4549,42 @@ paths:
       responses:
         '200':
           description: "{ success: true, data: { offerId, playerId, status: 'accepted', respondedAt } }"
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: "{ success: false, error: string } - Not the offer's target player"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Offer not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - Offer already responded to'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -3215,12 +4626,42 @@ paths:
       responses:
         '200':
           description: "{ success: true, data: { offerId, playerId, status: 'rejected', reason, respondedAt } }"
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: "{ success: false, error: string } - Not the offer's target player"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Offer not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - Offer already responded to'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -3244,6 +4685,24 @@ paths:
           description: >-
             { success: true, data: Array<{ id, label, key_prefix, created_at, last_used_at, revoked,
             revoked_at, scopes }> }
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3292,6 +4751,22 @@ paths:
           description: '{ success: true, data: { id, key, label, created_at, scopes } }'
         '400':
           description: '{ success: false, error: string } - Invalid body or unknown scope'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3346,8 +4821,28 @@ paths:
           description: >-
             { success: false, error: string } - Invalid body, unknown scope, or a scope that would
             widen access
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - API key not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3382,8 +4877,28 @@ paths:
           description: '{ success: true, data: { id, revoked: true } }'
         '400':
           description: '{ success: false, error: string } - Invalid id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - API key not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3439,8 +4954,28 @@ paths:
             revokesAt } } }
         '400':
           description: '{ success: false, error: string } - Invalid id or gracePeriodSeconds'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - API key not found (or already revoked)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3466,6 +5001,24 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: Array<{ id, scout_wallet, name, created_at, bookmark_count }> }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3507,6 +5060,22 @@ paths:
           description: '{ success: true, data: { id, scout_wallet, name, created_at } }'
         '400':
           description: '{ success: false, error: string } - Missing/invalid name'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3555,10 +5124,34 @@ paths:
           description: '{ success: true, data: { id, scout_wallet, name, created_at } }'
         '400':
           description: '{ success: false, error: string } - Invalid folderId or name'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Folder not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - Name already in use'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3570,17 +5163,12 @@ paths:
     delete:
       tags:
         - scouts
-      summary: Delete a bookmark folder.
+      summary: Delete a bookmark folder and choose what happens to its bookmarks (#2080).
       operationId: deleteBookmarkFolderHandler
       description: |-
-        Delete a bookmark folder. The `mode` query parameter controls what happens to the
-        folder's bookmarks:
-          - `move-to-root` (default): bookmarks are kept and moved to the root (folder_id set to NULL).
-          - `delete-bookmarks`: the folder and all of its bookmarks are deleted.
-          - `move-to`: bookmarks are moved into another folder owned by the same scout, given by
-            `targetFolderId` (required for this mode, must differ from the folder being deleted).
-
-        Folder deletion and bookmark changes are performed in a single transaction.
+        Delete a bookmark folder and choose what happens to its bookmarks (#2080).
+        The folder deletion and the bookmark changes are applied in a single
+        transaction, so a failure leaves both the folder and its bookmarks intact.
       parameters:
         - name: wallet
           in: path
@@ -3599,34 +5187,50 @@ paths:
           required: false
           schema:
             type: string
-            enum:
-              - move-to-root
-              - delete-bookmarks
-              - move-to
-            default: move-to-root
-          description: >-
-            What happens to the folder's bookmarks: move-to-root (default), delete-bookmarks, or
-            move-to (requires targetFolderId)
+          description: |-
+            'move-to-root' (default) | 'delete-bookmarks' | 'move-to'
+              - move-to-root: bookmarks are kept and moved to the root (folder_id = NULL)
+              - delete-bookmarks: bookmarks in the folder are deleted with the folder
+              - move-to: bookmarks are moved into `targetFolderId` (required for this mode)
         - name: targetFolderId
           in: query
           required: false
           schema:
             type: integer
-          description: >-
-            Destination folder ID for mode=move-to. Must be owned by the same scout and differ from
-            the folder being deleted.
+          description: |-
+            Destination folder ID; required when mode=move-to,
+              must belong to the authenticated scout and differ from `folderId`
       responses:
         '200':
-          description: >-
-            { success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } }
+          description: '{ success: true, data: { removed: true, folderId, bookmarksMoved, bookmarksDeleted } }'
         '400':
           description: >-
-            { success: false, error: string } - Invalid folderId, invalid mode, missing
-            targetFolderId for mode=move-to, or targetFolderId equal to folderId
+            { success: false, error: string } - Invalid folderId, unknown mode, missing/invalid
+            targetFolderId, or targetFolderId equals folderId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: >-
-            { success: false, error: string } - Folder not found, or target folder not found /
-            not owned by this scout
+            { success: false, error: string } - Folder not found (or target folder not found / not
+            owned by this scout)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3643,10 +5247,7 @@ paths:
       operationId: listBookmarks
       description: |-
         List all bookmarked players with full profile summaries.
-        Supports ?folderId= query parameter to filter by folder, or
-        ?folderId=none (equivalently ?unfiled=true) to list only bookmarks
-        that are not in any folder (folder_id IS NULL). A non-numeric
-        folderId other than `none` returns 400.
+        Supports ?folderId= query parameter to filter by folder.
       parameters:
         - name: wallet
           in: path
@@ -3658,21 +5259,38 @@ paths:
           in: query
           required: false
           schema:
-            type: string
-          description: >-
-            Optional — restrict to one folder. Use `none` to list unfiled
-            (root) bookmarks only. Any other non-numeric value returns 400.
+            type: integer
+          description: |-
+            Optional — restrict to one folder. Pass
+              `folderId=none` (or `unfiled=true`) to list only bookmarks not in any
+              folder (`folder_id IS NULL`). Any other non-numeric value returns 400.
         - name: unfiled
           in: query
           required: false
           schema:
             type: boolean
-          description: Optional — when true, list only unfiled (root) bookmarks
+          description: Optional — `true` is equivalent to `folderId=none`
       responses:
         '200':
           description: '{ success: true, data: Array<PlayerSummary & { bookmarked_at, folder_id, note }> }'
         '400':
-          description: '{ success: false, error: string } - Invalid folderId filter'
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3686,15 +5304,9 @@ paths:
         - scouts
       summary: Bookmark a player with optional folder and note.
       operationId: addBookmark
-      description: >-
-        Bookmark a player with optional folder and note. The body is validated strictly
-        (`playerId` must be a valid player id, `folderId` a positive integer or null, `note`
-        trimmed and at most 500 characters). Deactivated players cannot be bookmarked.
-
-        Idempotent: a new bookmark returns `201` with the stored row; re-adding an existing
-        bookmark returns `200` with the row as stored in the database (including its original
-        `created_at`). If the duplicate request carries a different `folderId` or `note` than
-        the stored bookmark, the request is rejected with `409` rather than silently ignored.
+      description: |-
+        Bookmark a player with optional folder and note. Idempotent: re-adding an identical
+        bookmark returns 200 with the stored row.
       parameters:
         - name: wallet
           in: path
@@ -3704,7 +5316,7 @@ paths:
           description: Scout's Stellar public key
       requestBody:
         required: true
-        description: '{ playerId: string, folderId?: number | null, note?: string | null }'
+        description: '{ playerId: string, folderId?: number, note?: string }'
         content:
           application/json:
             schema:
@@ -3715,36 +5327,54 @@ paths:
                   minLength: 1
                 folderId:
                   type: integer
-                  minimum: 1
+                  minimum: 0
+                  exclusiveMinimum: true
                   nullable: true
                 note:
                   type: string
-                  maxLength: 500
                   nullable: true
               required:
                 - playerId
               additionalProperties: false
       responses:
-        '201':
-          description: >-
-            { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } -
-            New bookmark created
         '200':
           description: >-
             { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } -
-            Bookmark already existed; returns the stored row (original created_at)
+            Already bookmarked
+        '201':
+          description: >-
+            { success: true, data: { scout_wallet, player_id, folder_id, note, created_at } } -
+            Bookmark created
         '400':
-          description: >-
-            { success: false, error: string, code: 'VALIDATION_ERROR', details? } - Invalid body
-            (missing/invalid playerId, non-positive folderId, note too long, unknown fields)
+          description: '{ success: false, error: string } - Invalid body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: >-
-            { success: false, error: string } - Player not found, player is deactivated, or folder
-            not found
+          description: '{ success: false, error: string } - Player or folder not found, or player deactivated'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: >-
-            { success: false, error: string } - Bookmark already exists with a different folderId
-            or note
+          description: '{ success: false, error: string } - Already bookmarked with a different folderId or note'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3757,13 +5387,13 @@ paths:
     patch:
       tags:
         - scouts
-      summary: Move a bookmark between folders and/or edit its note.
-      operationId: updateBookmark
+      summary: >-
+        Move a bookmark between folders (or to root with `folderId: null`) and/or edit or clear its
+        note (`note: null`).
+      operationId: updateBookmarkHandler
       description: |-
         Move a bookmark between folders (or to root with `folderId: null`) and/or
-        edit its note (`note: null` clears it). The bookmark's `created_at` is
-        preserved. The target folder must be owned by the authenticated scout.
-        Returns 404 when the bookmark does not exist.
+        edit or clear its note (`note: null`). `created_at` is preserved.
       parameters:
         - name: wallet
           in: path
@@ -3779,7 +5409,7 @@ paths:
           description: Player's unique identifier (cuid2)
       requestBody:
         required: true
-        description: '{ folderId?: number | null, note?: string | null }'
+        description: '{ folderId?: number | null, note?: string | null } - Omitted fields are left unchanged'
         content:
           application/json:
             schema:
@@ -3788,20 +5418,37 @@ paths:
                 folderId:
                   type: integer
                   nullable: true
-                  description: Target folder ID, or null to move the bookmark to root
                 note:
                   type: string
-                  maxLength: 2000
                   nullable: true
-                  description: New note text, or null to clear the note
               additionalProperties: false
       responses:
         '200':
           description: '{ success: true, data: { scout_wallet, player_id, folder_id, note, created_at } }'
         '400':
-          description: '{ success: false, error: string } - Invalid body or folderId'
+          description: '{ success: false, error: string } - Invalid body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Bookmark or folder not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3832,8 +5479,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { removed: true, player_id } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Bookmark not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3867,8 +5536,24 @@ paths:
       responses:
         '200':
           description: "{ success: true, data: Array<{ playerId, contact_status: 'unlocked', unlockedAt }> }"
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Wallet mismatch or missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3900,12 +5585,36 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: ContactDetails }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Wallet mismatch or missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Contact not unlocked'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3949,14 +5658,40 @@ paths:
           description: >-
             { success: false, error: string } - Missing params or scout trying to unlock their own
             profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Wallet mismatch or missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '402':
           description: '{ success: false, error: string, code } - Payment failed (see PaymentError code)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - Idempotency key reused with a different request'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -3991,10 +5726,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { wallet, subscription, contacts, bookmarks, savedSearches } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing or invalid token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4003,98 +5758,6 @@ paths:
         - scout
       x-api-key-scope: read:dashboard
       x-owner-only: true
-  /scouts/{wallet}/erase:
-    post:
-      tags:
-        - scouts
-      summary: Erase (right to be forgotten) all personal data for the authenticated scout wallet.
-      operationId: eraseScout
-      description: |-
-        Erases all personal data belonging to the scout wallet (#2027).
-
-        Requires a **fresh SEP-10 token** issued within the last N minutes
-        (`ERASURE_RECONFIRM_MAX_AGE_MINUTES`, default 5) as an explicit
-        re-confirmation of intent. The `X-Reconfirm-Token` header must carry that
-        token; a token older than the window is rejected with 403.
-
-        Per-table behaviour (see `docs/data-privacy.md`):
-        - **delete**: bookmarks, bookmark folders, notes (crypto-shredded),
-          saved searches, saved-search notifications, API keys, webhooks +
-          deliveries + dead letters, wallet token sessions, idempotency keys.
-        - **pseudonymize**: profile views (hashed viewer id), contact unlocks and
-          subscriptions (amounts and on-chain tx refs retained, wallet replaced
-          with a salted hash).
-        - **retain**: audit log entries, with PII redaction.
-
-        All tokens for the wallet are revoked (`tokenBlocklist`) and open SSE
-        sessions are terminated. On-chain data cannot be erased and is documented
-        as out of scope.
-
-        The operation is idempotent: repeating it succeeds and reports zero
-        changes in every per-table count.
-      parameters:
-        - name: wallet
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Scout's Stellar public key
-        - name: X-Reconfirm-Token
-          in: header
-          required: true
-          schema:
-            type: string
-          description: >-
-            Fresh SEP-10 JWT issued within the re-confirmation window, proving the
-            owner's intent to erase.
-        - name: Idempotency-Key
-          in: header
-          required: false
-          schema:
-            type: string
-          description: Optional. Replays the original response for safe HTTP retries.
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                confirm:
-                  type: boolean
-                  description: Must be true when present; omitted is treated as confirmed.
-                reason:
-                  type: string
-                  maxLength: 500
-                  description: Optional free-text reason recorded in the audit entry.
-              additionalProperties: false
-      responses:
-        '200':
-          description: >-
-            { success: true, data: { wallet, erasedAt, alreadyErased, counts: { [table]: number },
-            tokensRevoked, sseSessionsClosed, jobId? } }
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ScoutErasureResult'
-        '400':
-          description: '{ success: false, error: string } - Invalid request body'
-        '401':
-          description: '{ success: false, error: string } - Missing or invalid token'
-        '403':
-          description: >-
-            { success: false, error: string } - Wallet mismatch, not the scout role, or the
-            re-confirmation token is missing/stale
-        '409':
-          description: '{ success: false, error: string } - Erasure already in progress for this wallet'
-        '429':
-          description: '{ success: false, error: string } - Erasure rate limit exceeded'
-      security:
-        - bearerAuth: []
-      x-required-role:
-        - scout
-      x-owner-only: true
-      x-requires-fresh-sep10: true
   /scouts/{wallet}/notes:
     get:
       tags:
@@ -4102,9 +5765,10 @@ paths:
       summary: List all private notes for the authenticated scout, ordered newest-first.
       operationId: listScoutNotesHandler
       description: |-
-        DEPRECATED (#2074): superseded by GET /api/scouts/:wallet/players/:playerId/notes.
         List all private notes for the authenticated scout, ordered newest-first.
-        Responses include the RFC 9745 Deprecation, Sunset and Link rel="successor-version" headers.
+
+        Use GET /api/scouts/:wallet/players/:playerId/notes per player instead.
+        Responses include the RFC 9745 Deprecation, Sunset and Link headers.
       deprecated: true
       parameters:
         - name: wallet
@@ -4116,6 +5780,24 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: Array<{ scout_wallet, player_id, note, updated_at }> }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4131,9 +5813,10 @@ paths:
       summary: Retrieve the authenticated scout's note for a specific player.
       operationId: getScoutNoteHandler
       description: |-
-        DEPRECATED (#2074): superseded by GET /api/scouts/:wallet/players/:playerId/notes.
         Retrieve the authenticated scout's note for a specific player.
-        Responses include the RFC 9745 Deprecation, Sunset and Link rel="successor-version" headers.
+
+        Use GET /api/scouts/:wallet/players/:playerId/notes instead.
+        Responses include the RFC 9745 Deprecation, Sunset and Link headers.
       deprecated: true
       parameters:
         - name: wallet
@@ -4151,8 +5834,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { scout_wallet, player_id, note, updated_at } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - No note exists yet'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4167,10 +5872,11 @@ paths:
       summary: Create or update (upsert) a private note on a player profile.
       operationId: putScoutNote
       description: |-
-        DEPRECATED (#2074): superseded by POST /api/scouts/:wallet/players/:playerId/notes.
         Create or update (upsert) a private note on a player profile.
         Only the authoring scout can read or write their notes.
-        Responses include the RFC 9745 Deprecation, Sunset and Link rel="successor-version" headers.
+
+        Use POST /api/scouts/:wallet/players/:playerId/notes instead.
+        Responses include the RFC 9745 Deprecation, Sunset and Link headers.
       deprecated: true
       parameters:
         - name: wallet
@@ -4205,6 +5911,22 @@ paths:
           description: '{ success: true, data: { scout_wallet, player_id, note, updated_at } }'
         '400':
           description: '{ success: false, error: string } - Invalid or missing note'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4274,6 +5996,22 @@ paths:
             format=csv)
         '400':
           description: '{ success: false, error: string } - Invalid query parameters or dates'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4307,8 +6045,30 @@ paths:
           description: >-
             { success: true, data: Array<{ id, scout_wallet, player_id, content, created_at,
             updated_at }> }
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4336,20 +6096,6 @@ paths:
           schema:
             type: string
           description: Player's unique identifier (cuid2)
-      requestBody:
-        required: true
-        description: '{ content: string } - 1-2 000 characters'
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                content:
-                  type: string
-                  minLength: 1
-              required:
-                - content
-              additionalProperties: false
       responses:
         '201':
           description: >-
@@ -4357,8 +6103,28 @@ paths:
             }
         '400':
           description: '{ success: false, error: string } - Invalid or missing content'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4393,29 +6159,39 @@ paths:
           schema:
             type: integer
           description: Note row ID
-      requestBody:
-        required: true
-        description: '{ content: string } - 1-2 000 characters'
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                content:
-                  type: string
-                  minLength: 1
-              required:
-                - content
-              additionalProperties: false
       responses:
         '200':
           description: '{ success: true, data: { id, scout_wallet, player_id, content, updated_at } }'
         '400':
           description: '{ success: false, error: string } - Invalid note id or content'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Note not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4454,10 +6230,34 @@ paths:
           description: '{ success: true, data: { removed: true, id } }'
         '400':
           description: '{ success: false, error: string } - Invalid note id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Note not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4502,6 +6302,22 @@ paths:
             preferredPosition, minTier, totalCandidates } }
         '400':
           description: '{ success: false, error: string } - Invalid query parameters'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4526,11 +6342,31 @@ paths:
           description: Scout's Stellar public key
       responses:
         '200':
-          description: >-
-            { success: true, data: Array<{ id, scout_wallet, name, filters, notifyEnabled,
-            created_at, updatedAt }> }
+          description: '{ success: true, data: Array<{ id, scout_wallet, name, filters, created_at }> }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or not the scout role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4547,7 +6383,7 @@ paths:
       description: |-
         Create a new named saved search.  The filter payload is validated against
         the same Zod schema used by the live player-filter endpoint. Capped at 20
-        saved searches per scout. `notifyEnabled` defaults to true.
+        saved searches per scout.
       parameters:
         - name: wallet
           in: path
@@ -4557,7 +6393,7 @@ paths:
           description: Scout's Stellar public key
       requestBody:
         required: true
-        description: '{ name: string, filters: { region?, position?, minTier? }, notifyEnabled?: boolean }'
+        description: '{ name: string, filters: { region?, position?, minTier? } }'
         content:
           application/json:
             schema:
@@ -4580,22 +6416,43 @@ paths:
                       maximum: 3
                 notifyEnabled:
                   type: boolean
-                  description: Whether alerts are enabled for this saved search (default true)
               required:
                 - name
                 - filters
               additionalProperties: false
       responses:
         '201':
-          description: >-
-            { success: true, data: { id, scout_wallet, name, filters, notifyEnabled, created_at,
-            updatedAt } }
+          description: '{ success: true, data: { id, scout_wallet, name, filters, created_at } }'
         '400':
           description: '{ success: false, error: string } - Invalid request body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or not the scout role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: '{ success: false, error: string } - Maximum of 20 saved searches per scout'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4608,12 +6465,9 @@ paths:
     put:
       tags:
         - scouts
-      summary: Update a saved search's name, filters, and/or notification setting.
+      summary: Update a saved search's name and/or filters.
       operationId: updateSavedSearchHandler
-      description: |-
-        Update a saved search's name, filters, and/or notification setting
-        (`notifyEnabled`). Returns 404 when not found for this scout. `updatedAt`
-        is refreshed on every update.
+      description: Update a saved search's name and/or filters. Returns 404 when not found for this scout.
       parameters:
         - name: wallet
           in: path
@@ -4650,16 +6504,42 @@ paths:
                       type: integer
                       minimum: 0
                       maximum: 3
+                notifyEnabled:
+                  type: boolean
               additionalProperties: false
       responses:
         '200':
           description: '{ success: true, data: { id, scout_wallet, name, filters, created_at } }'
         '400':
           description: '{ success: false, error: string } - Invalid id or request body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or not the scout role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Saved search not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4694,10 +6574,34 @@ paths:
           description: '{ success: true, data: { removed: true, id } }'
         '400':
           description: '{ success: false, error: string } - Invalid id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or not the scout role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Saved search not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4715,12 +6619,6 @@ paths:
       description: |-
         Execute a saved search and return matching players (paginated).
         Returns 404 when the saved search does not exist for this scout.
-
-        The stored filters are applied through the same query builder and serializer as
-        `GET /players`, so position aliases (e.g. `ST`, `striker`) are normalized and results
-        use the serialized player shape. `sortBy`, `sortOrder`, `page`, `pageSize` and `cursor`
-        behave identically to the player-list endpoint. A saved search whose stored filter JSON
-        is corrupt returns `422` instead of `500`.
       parameters:
         - name: wallet
           in: path
@@ -4734,56 +6632,75 @@ paths:
           schema:
             type: integer
           description: Row id of the saved search to run
-        - name: sortBy
-          in: query
-          required: false
-          schema:
-            type: string
-          description: Same values as GET /players (e.g. created_at, progress_level)
-        - name: sortOrder
-          in: query
-          required: false
-          schema:
-            type: string
-            enum:
-              - asc
-              - desc
-          description: Sort direction; same validation as GET /players
         - name: page
           in: query
           required: false
           schema:
             type: integer
-            minimum: 1
           description: Default 1
         - name: pageSize
           in: query
           required: false
           schema:
             type: integer
-            minimum: 1
-            maximum: 100
           description: Default 20, max 100
+        - name: sortBy
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Same values as GET /players
+        - name: sortOrder
+          in: query
+          required: false
+          schema:
+            type: string
+          description: asc or desc
         - name: cursor
           in: query
           required: false
           schema:
             type: string
-          description: Opaque cursor for the next page, as returned by GET /players
+          description: Opaque cursor, same semantics as GET /players
       responses:
         '200':
-          description: >-
-            { success: true, data: PlayerSummary[], total, page, pageSize, pages, nextCursor }
+          description: '{ success: true, data: { players: PlayerRow[], total, page, pageSize } }'
         '400':
-          description: '{ success: false, error: string, code: ''VALIDATION_ERROR'' } - Invalid query parameters'
+          description: '{ success: false, error: string } - Invalid query parameters'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or not the scout role'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Saved search not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
-          description: >-
-            { success: false, error: string } - Stored filter JSON for this saved search is corrupt
-            and cannot be parsed
+          description: '{ success: false, error: string } - Stored filters are corrupt'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4819,10 +6736,34 @@ paths:
           description: '{ success: true, data: { transactionId, tier, expiresAt, status } }'
         '400':
           description: '{ success: false, error: string } - Invalid tier or duration'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '402':
           description: '{ success: false, error: string } - Insufficient XLM balance'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Scout role required or wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4854,10 +6795,34 @@ paths:
           description: '{ success: true, data: { transactionId, tier, expiresAt, status } } - New subscription'
         '400':
           description: '{ success: false, error: string } - Invalid tier or duration'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '402':
           description: '{ success: false, error: string } - Insufficient XLM balance'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Scout role required or wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4882,10 +6847,36 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { transactionId, cancelledAt, wallet } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Scout role required or wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - No active subscription found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4913,8 +6904,24 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: { active, tier, expiresAt, remainingDays, gracePeriodActive } }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing or invalid token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4951,16 +6958,42 @@ paths:
             tierPromoted: true, newTier: 3 } }
         '400':
           description: '{ success: false, error: string } - Invalid body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Wallet mismatch or missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '402':
           description: >-
             { success: false, error: string, code } - Scout lacks an active subscription or contact
             unlock for this player
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - Idempotency key reused with a different request'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -4986,8 +7019,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: TrialOfferEvent[] }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch (non-admin/non-owner)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5020,16 +7075,42 @@ paths:
             tierPromoted: true, newTier: 3 } }
         '400':
           description: '{ success: false, error: string } - Invalid body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Wallet mismatch or missing token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '402':
           description: >-
             { success: false, error: string, code } - Scout lacks an active subscription or contact
             unlock for this player
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Player not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - Idempotency key reused with a different request'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5066,12 +7147,42 @@ paths:
       responses:
         '200':
           description: "{ success: true, data: { offerId, status: 'cancelled', cancelledAt } }"
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch or offer belongs to another scout'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Trial offer not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - Offer already accepted/rejected or already cancelled'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5100,8 +7211,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: Array<{ id, url, secret, eventTypes, createdAt }> }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5142,7 +7275,16 @@ paths:
                   type: array
                   items:
                     type: string
-                    enum: []
+                    enum:
+                      - player_registered
+                      - milestone_submitted
+                      - milestone_approved
+                      - scout_subscribed
+                      - contact_unlocked
+                      - trial_offer_logged
+                      - trial_offer_accepted
+                      - trial_offer_rejected
+                      - fees_withdrawn
                   minItems: 1
               required:
                 - url
@@ -5152,8 +7294,28 @@ paths:
           description: '{ success: true, data: { id, url, secret, eventTypes, createdAt } }'
         '400':
           description: '{ success: false, error: string } - Invalid URL or unknown event type'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5191,12 +7353,36 @@ paths:
             lastFailureAt, lastSuccessAt, suspendedAt, suspendedReason } }
         '400':
           description: '{ success: false, error: string } - Invalid subscription id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: >-
             { success: false, error: string } - Wallet mismatch or subscription belongs to another
             scout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Subscription not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5243,7 +7429,16 @@ paths:
                   type: array
                   items:
                     type: string
-                    enum: []
+                    enum:
+                      - player_registered
+                      - milestone_submitted
+                      - milestone_approved
+                      - scout_subscribed
+                      - contact_unlocked
+                      - trial_offer_logged
+                      - trial_offer_accepted
+                      - trial_offer_rejected
+                      - fees_withdrawn
                   minItems: 1
                 rotateSecret:
                   type: boolean
@@ -5255,12 +7450,36 @@ paths:
             lastFailureAt, lastSuccessAt, suspendedAt, suspendedReason, secret? } }
         '400':
           description: '{ success: false, error: string } - Invalid id, invalid body, or disallowed URL'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: >-
             { success: false, error: string } - Wallet mismatch or subscription belongs to another
             scout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Subscription not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5293,10 +7512,34 @@ paths:
           description: '{ success: true, data: { removed: true, id } }'
         '400':
           description: '{ success: false, error: string } - Invalid id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Subscription not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5350,10 +7593,34 @@ paths:
           description: '{ success: true, data: DeliveryItem[], total, page, pageSize }'
         '400':
           description: '{ success: false, error: string } - Invalid params'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Subscription belongs to another scout'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Subscription not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5396,14 +7663,44 @@ paths:
       responses:
         '200':
           description: "{ success: true, data: { id, url, status: 'active' } }"
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: >-
             { success: false, error: string } - Wallet mismatch or subscription belongs to another
             scout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Subscription not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: '{ success: false, error: string } - Test ping failed; subscription stays suspended'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5453,18 +7750,50 @@ paths:
           description: '{ success: true, data: { id, url, statusCode } }'
         '400':
           description: '{ success: false, error: string } - Invalid subscription id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: >-
             { success: false, error: string } - Wallet mismatch or subscription belongs to another
             scout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: '{ success: false, error: string } - Subscription not found'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           description: '{ success: false, error: string } - Webhook-test rate limit exceeded'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: >-
             { success: false, error: string, data: { id, url, statusCode? } } - Remote server
             returned non-2xx or was unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
         - apiKeyAuth:
@@ -5473,6 +7802,219 @@ paths:
         - scout
       x-api-key-scope: write:webhooks
       x-owner-only: true
+  /threads:
+    post:
+      tags:
+        - threads
+      summary: Create or retrieve the chat thread between a scout and player.
+      operationId: postThreads
+      description: |-
+        Create or retrieve the chat thread between a scout and player.
+        Requires a contact_unlock to exist for the (scoutWallet, playerId) pair.
+      requestBody:
+        required: true
+        description: '{ scoutWallet: string, playerId: string }'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scoutWallet:
+                  type: string
+                  minLength: 1
+                playerId:
+                  type: string
+                  minLength: 1
+              required:
+                - scoutWallet
+                - playerId
+      responses:
+        '200':
+          description: '{ success: true, data: ChatThread }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: '{ success: false, error: string } - no contact unlock'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+  /threads/{id}/messages:
+    get:
+      tags:
+        - threads
+      summary: List messages in a thread (cursor-based, newest-first).
+      operationId: getThreadsIdMessages
+      description: List messages in a thread (cursor-based, newest-first).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+          description: Return messages older than this Unix-millisecond timestamp
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+          description: Page size (default 30, max 100)
+      responses:
+        '200':
+          description: '{ success: true, data: ChatMessage[] }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: '{ success: false, error: string } - Not a participant'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+    post:
+      tags:
+        - threads
+      summary: Send a message to a thread.
+      operationId: postThreadsIdMessages
+      description: Send a message to a thread.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        description: '{ body: string }'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+                - body
+      responses:
+        '201':
+          description: '{ success: true, data: ChatMessage }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: '{ success: false, error: string } - Not a participant, or blocked'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
+  /threads/{id}/read:
+    post:
+      tags:
+        - threads
+      summary: Mark all messages in a thread as read for the caller.
+      operationId: postThreadsIdRead
+      description: Mark all messages in a thread as read for the caller.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+              additionalProperties: false
+      responses:
+        '204':
+          description: Messages marked as read
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearerAuth: []
   /validators/milestone:
     post:
       tags:
@@ -5525,14 +8067,42 @@ paths:
           description: '{ success: true, data: { evidenceCid: string } }'
         '400':
           description: '{ success: false, error: string } - Invalid body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '413':
           description: '{ success: false, error: string } - Remote evidence file too large'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: '{ success: false, error: string } - Remote evidence has an unsupported content type'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           description: >-
             { success: false, error: string } - Per-player rate limit exceeded; Retry-After header
             set
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -5586,8 +8156,28 @@ paths:
             'approved'|'invalid'|'unauthorized'|'already_processed'|'error', error?, warning? }> }
         '400':
           description: '{ success: false, error: string } - Invalid IDs or batch size'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: '{ success: false, error: string } - Idempotency key reused for a different request'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -5645,6 +8235,24 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: PendingMilestone[], total, page, pageSize }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -5708,8 +8316,30 @@ paths:
       responses:
         '200':
           description: '{ success: true, data: PendingMilestone[], total, page, pageSize }'
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Wallet mismatch (non-admin/non-owner)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:
@@ -5740,10 +8370,30 @@ paths:
           description: >-
             { success: true, data: { wallet, pending, approvedTotal, rejectedTotal, approvedLast30d,
             recent: [...] } }
+        '400':
+          description: Invalid request parameters or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: '{ success: false, error: string } - Missing or invalid token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: '{ success: false, error: string } - Insufficient permissions or wallet mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
       security:
         - bearerAuth: []
       x-required-role:

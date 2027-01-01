@@ -77,14 +77,10 @@ function authHeaders(token) {
 function login(wallet) {
   // Authenticate as the seeded scout. The auth scenario documents the same
   // challenge/verify flow; here we request a session token directly.
-  const res = http.post(
-    `${BASE_URL}${API_PREFIX}/auth/login`,
-    JSON.stringify({ wallet }),
-    {
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      tags: { scenario: 'scout_dashboard', step: 'login' },
-    }
-  );
+  const res = http.post(`${BASE_URL}${API_PREFIX}/auth/login`, JSON.stringify({ wallet }), {
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    tags: { scenario: 'scout_dashboard', step: 'login' },
+  });
   if (res.status !== 200) {
     dashboardErrors.add(1, { scenario: 'scout_dashboard', step: 'login' });
     dashboardErrorRate.add(1, { scenario: 'scout_dashboard' });

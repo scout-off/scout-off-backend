@@ -18,10 +18,15 @@ const SECRET = process.env.JWT_SECRET ?? 'test-secret';
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 
-// node-fetch is used by testWebhook — mock it to control remote responses
-jest.mock('node-fetch', () => jest.fn());
-import fetch from 'node-fetch';
-const mockFetch = fetch as jest.MockedFunction<typeof fetch>;
+// testWebhook sends the ping with the global fetch; mock it to control responses
+const mockFetch = jest.fn();
+const realFetch = globalThis.fetch;
+beforeAll(() => {
+  globalThis.fetch = mockFetch;
+});
+afterAll(() => {
+  globalThis.fetch = realFetch;
+});
 
 jest.mock('../../src/db', () => ({
   // shared scout router dependencies

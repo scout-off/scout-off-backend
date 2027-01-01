@@ -27,7 +27,10 @@ const COLD_CACHE_WALLETS = new SharedArray('cold_cache_wallets', () => {
   // still runs locally without extra configuration. These are not real
   // accounts; the API is expected to return an empty/404-ish payload for them
   // unless the seed data provides them.
-  return Array.from({ length: 12 }, (_, i) => `GCOLDWALLET${String(i).padStart(2, '0')}XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX`);
+  return Array.from(
+    { length: 12 },
+    (_, i) => `GCOLDWALLET${String(i).padStart(2, '0')}XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX`,
+  );
 });
 
 const WARM_WALLET = K6_SCOUT_WALLET || 'GWARMWALLETXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
@@ -63,7 +66,7 @@ function assertRpcIsStubbed() {
   if (!isLocal) {
     throw new Error(
       `Refusing to run scout-recommendations against non-local Soroban RPC (${rpcUrl}). ` +
-        'Point SOROBAN_RPC_URL at a mock/stub or leave it unset.'
+        'Point SOROBAN_RPC_URL at a mock/stub or leave it unset.',
     );
   }
 }

@@ -19,6 +19,9 @@ import os from 'os';
 import path from 'path';
 import http from 'http';
 
+// These tests use SQLite files, also when the suite itself runs on PostgreSQL.
+process.env.DB_DRIVER = 'sqlite';
+
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const SMOKE_TEST_SCRIPT = path.join(REPO_ROOT, 'scripts/backup-restore-smoke-test.sh');
 const SQLITE_CLI = path.join(REPO_ROOT, 'scripts/sqlite-cli.sh');

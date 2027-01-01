@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/milestone_rejected.v1.json",
+  "title": "milestone_rejected",
+  "description": "Milestone rejected.",
+  "type": "object",
+  "required": ["player_id", "milestone_id"],
+  "properties": {
+    "player_id": {
+      "type": "string"
+    },
+    "milestone_id": {
+      "type": "string"
+    },
+    "on_chain_player_id": {
+      "type": "string"
+    },
+    "validator": {
+      "type": "string"
+    },
+    "reason": {
+      "type": ["string", "null"]
+    }
+  },
+  "additionalProperties": true
+}

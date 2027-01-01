@@ -1,68 +1,19 @@
 {
-  "description": "Allow-list for intentional differences between contract-emitted event symbols and CONTRACT_EVENT_TYPES. Each entry requires a reason. Reviewed by the drift check in scripts/check-contract-event-drift.cjs.",
-  "version": 1,
-  "backendOnly": [
-    {
-      "event": "milestone_rejected",
-      "reason": "Backend-only synthetic event emitted by the indexer when a milestone submission is rejected off-chain; no contract symbol exists."
-    },
-    {
-      "event": "player_deactivated",
-      "reason": "Backend-only synthetic event emitted by the indexer when a player is deactivated administratively; no contract symbol exists."
-    },
-    {
-      "event": "player_reactivated",
-      "reason": "Backend-only synthetic event emitted by the indexer when a player is reactivated administratively; no contract symbol exists."
-    },
-    {
-      "event": "trial_offer_accepted",
-      "reason": "Backend-only synthetic event for trial offer acceptance tracked in the indexer; no contract symbol exists."
-    },
-    {
-      "event": "trial_offer_rejected",
-      "reason": "Backend-only synthetic event for trial offer rejection tracked in the indexer; no contract symbol exists."
-    },
-    {
-      "event": "trial_offer_cancelled",
-      "reason": "Backend-only synthetic event for trial offer cancellation tracked in the indexer; no contract symbol exists."
-    }
-  ],
-  "emittedButUnmapped": [
-    {
-      "event": "connection_closed",
-      "reason": "Emitted by contracts but not yet handled by CONTRACT_EVENT_TYPES/decoders; decoder work tracked separately."
-    },
-    {
-      "event": "sub_cancelled",
-      "reason": "Emitted by contracts but not yet handled by CONTRACT_EVENT_TYPES/decoders; decoder work tracked separately."
-    },
-    {
-      "event": "pause",
-      "reason": "Emitted by contracts but not yet handled by CONTRACT_EVENT_TYPES/decoders; decoder work tracked separately."
-    },
-    {
-      "event": "init",
-      "reason": "Emitted by contracts but not yet handled by CONTRACT_EVENT_TYPES/decoders; decoder work tracked separately."
-    },
-    {
-      "event": "fee_dist",
-      "reason": "Emitted by contracts but not yet handled by CONTRACT_EVENT_TYPES/decoders; decoder work tracked separately."
-    },
-    {
-      "event": "fee_upd",
-      "reason": "Emitted by contracts but not yet handled by CONTRACT_EVENT_TYPES/decoders; decoder work tracked separately."
-    },
-    {
-      "event": "tok_iss",
-      "reason": "Emitted by contracts but not yet handled by CONTRACT_EVENT_TYPES/decoders; decoder work tracked separately."
-    },
-    {
-      "event": "tok_buy",
-      "reason": "Emitted by contracts but not yet handled by CONTRACT_EVENT_TYPES/decoders; decoder work tracked separately."
-    },
-    {
-      "event": "player_rg",
-      "reason": "Emitted by contracts but not yet handled by CONTRACT_EVENT_TYPES/decoders; decoder work tracked separately."
-    }
-  ]
+  "emittedButUnknown": {
+    "platform_fee_updated": "Decoded from fee_upd but not projected by the indexer yet; parked in indexer_unprocessed_events.",
+    "init": "One-off deployment event; nothing in the backend consumes it.",
+    "pause": "Handled by the indexer and published as contract_paused / contract_unpaused.",
+    "connection_closed": "Not projected by the indexer yet; parked in indexer_unprocessed_events."
+  },
+  "knownButNeverEmitted": {
+    "connection_created": "Decoded from the three-topic form of contact_unlocked.",
+    "contract_paused": "Published for the on-chain pause(true) event.",
+    "contract_unpaused": "Published for the on-chain pause(false) event.",
+    "milestone_rejected": "Backend-only event; there is no contract symbol.",
+    "player_deactivated": "Backend-only event; there is no contract symbol.",
+    "player_reactivated": "Backend-only event; there is no contract symbol.",
+    "trial_offer_accepted": "Backend-only event; there is no contract symbol.",
+    "trial_offer_rejected": "Backend-only event; there is no contract symbol.",
+    "trial_offer_cancelled": "Backend-only event; there is no contract symbol."
+  }
 }

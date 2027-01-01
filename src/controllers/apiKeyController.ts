@@ -33,6 +33,7 @@ import {
 } from '../utils/apiKeyScopes';
 import { ApiKeyLimitError } from '../utils/scoutResourceLimits';
 import { generateApiKey } from '../services/apiKeyService';
+import { nowSeconds } from '../utils/time';
 
 export { generateApiKey, resolveApiKey, verifyApiKey } from '../services/apiKeyService';
 export type { ResolvedApiKey } from '../services/apiKeyService';
@@ -128,7 +129,7 @@ export async function issueApiKey(req: Request, res: Response, _next: NextFuncti
   }
 
   const { key, keyHash, lookupHash } = generateApiKey();
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
 
   // Compute expiry: explicit 0 → no expiry; explicit N → N days; omitted →
   // server default (API_KEY_DEFAULT_TTL_DAYS). Default 0 disables expiry.
@@ -403,7 +404,7 @@ export async function rotateApiKey(
   const inheritedScopes = parseApiKeyScopes(oldRow.scopes, (message) => logger.warn(message));
 
   const { key, keyHash, lookupHash } = generateApiKey();
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
 
   // The replacement key inherits the old key's expiry policy. If the old key
   // had a concrete expires_at, recompute from now with the same lifetime so

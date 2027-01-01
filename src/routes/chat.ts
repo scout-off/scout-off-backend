@@ -4,12 +4,8 @@ import { requireAuth } from '../middleware/auth';
 import { walletRateLimit } from '../middleware/rateLimit';
 import { validateBody, validateQuery } from '../middleware/validate';
 import { methodNotAllowed } from '../middleware/methodNotAllowed';
-import {
-  createOrGetThread,
-  sendMessage,
-  getThreadMessages,
-  markRead,
-} from '../services/chat';
+import { emptyBodySchema } from '../validators/emptyBody';
+import { createOrGetThread, sendMessage, getThreadMessages, markRead } from '../services/chat';
 import { ok, fail } from '../utils/response';
 
 const router = Router();
@@ -39,9 +35,11 @@ const listMessagesQuerySchema = z.object({
  * @response 403 { success: false, error: string } - no contact unlock
  * @auth Bearer (any authenticated role)
  */
-router.route('/')
+router
+  .route('/')
   .post(
     requireAuth,
+    walletRateLimit(),
     validateBody(createThreadSchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
@@ -60,19 +58,38 @@ router.route('/')
  * GET /api/threads/:id/messages
  *
  * List messages in a thread (cursor-based, newest-first).
- * ?before=<timestamp_ms>&limit=<number>
  *
+ * @query before {number} - Return messages older than this Unix-millisecond timestamp
+ * @query limit {number} - Page size (default 30, max 100)
+ * @response 200 { success: true, data: ChatMessage[] }
+ * @response 403 { success: false, error: string } - Not a participant
+ * @auth Bearer (thread participant)
+ *
+ * POST /api/threads/:id/messages
+ *
+ * Send a message to a thread.
+ *
+ * @body { body: string }
+ * @response 201 { success: true, data: ChatMessage }
+ * @response 403 { success: false, error: string } - Not a participant, or blocked
  * @auth Bearer (thread participant)
  */
-router.route('/:id/messages')
+router
+  .route('/:id/messages')
   .get(
     requireAuth,
+    walletRateLimit(),
     validateQuery(listMessagesQuerySchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
         const callerWallet = req.account!;
         const { before, limit } = req.query as unknown as z.infer<typeof listMessagesQuerySchema>;
-        const messages = await getThreadMessages(req.params.id, callerWallet, before, limit);
+        const messages = await getThreadMessages(
+          req.params.id as string,
+          callerWallet,
+          before,
+          limit,
+        );
         res.json(ok(messages));
       } catch (err: unknown) {
         const e = err as Error & { status?: number };
@@ -88,7 +105,7 @@ router.route('/:id/messages')
       try {
         const callerWallet = req.account!;
         const { body } = req.body as z.infer<typeof sendMessageSchema>;
-        const message = await sendMessage(req.params.id, callerWallet, body);
+        const message = await sendMessage(req.params.id as string, callerWallet, body);
         res.status(201).json(ok(message));
       } catch (err: unknown) {
         const e = err as Error & { status?: number };
@@ -103,14 +120,18 @@ router.route('/:id/messages')
  *
  * Mark all messages in a thread as read for the caller.
  *
+ * @response 204 Messages marked as read
  * @auth Bearer (thread participant)
  */
-router.route('/:id/read')
+router
+  .route('/:id/read')
   .post(
     requireAuth,
+    walletRateLimit(),
+    validateBody(emptyBodySchema),
     async (req: Request, res: Response): Promise<void> => {
       try {
-        await markRead(req.params.id, req.account!);
+        await markRead(req.params.id as string, req.account!);
         res.status(204).send();
       } catch (err: unknown) {
         const e = err as Error & { status?: number };

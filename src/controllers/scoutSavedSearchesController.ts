@@ -25,14 +25,10 @@ import { logger } from '../utils/logger';
 import { clampPageSize } from '../utils/pagination';
 import { MAX_SAVED_SEARCHES_PER_SCOUT } from '../utils/scoutResourceLimits';
 import { normalizePositionOrFallback } from '../utils/positionAliases';
-import {
-  playerFilterSchema,
-  buildPlayerListQuery,
-  serializePlayer,
-} from './playerController';
-import { expensiveScoutRateLimit } from '../middleware/rateLimit';
+import { filterSchema, parsePlayerListQuery, executePlayerListQuery } from './playerController';
 import { invalidateRecommendations } from '../services/cache';
 import { DbConstraintError } from '../db/driver';
+import { nowSeconds } from '../utils/time';
 
 const SAVED_SEARCH_NAME_CONFLICT_MESSAGE = 'A saved search with this name already exists';
 
@@ -165,7 +161,7 @@ export async function createSavedSearch(
     return;
   }
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const canonicalFilters = normalizeFilters(filters);
   const filtersJson = JSON.stringify(canonicalFilters);
   const notifyFlag = notifyEnabled === undefined ? 1 : notifyEnabled ? 1 : 0;
@@ -396,22 +392,6 @@ export async function runSavedSearch(
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  // Per-wallet rate limit for this expensive endpoint (two player queries).
-  // Applied before any DB work so a throttled wallet cannot drive load.
-  await new Promise<void>((resolve, reject) => {
-    expensiveScoutRateLimit(req, res, (err?: unknown) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve();
-    });
-  }).catch(next);
-
-  if (res.headersSent) {
-    return;
-  }
-
   const id = parseInt(req.params.id as string, 10);
   if (isNaN(id)) {
     res.status(400).json({ success: false, error: 'Invalid saved search id' });
@@ -440,7 +420,7 @@ export async function runSavedSearch(
   const filters = normalizeFilters(storedFilters);
 
   // Validate the merged query params with the same schema as GET /api/players
-  const queryParsed = playerFilterSchema.safeParse({
+  const queryParsed = filterSchema.safeParse({
     ...filters,
     page: req.query.page,
     pageSize: req.query.pageSize,
@@ -456,20 +436,16 @@ export async function runSavedSearch(
     return;
   }
 
-  const page = Math.max(1, queryParsed.data.page ?? 1);
-  const pageSize = clampPageSize(queryParsed.data.pageSize);
-
   // Reuse the player-list query builder and serializer
-  const { players, total } = await buildPlayerListQuery({
-    ...queryParsed.data,
-    page,
-    pageSize,
-  });
+  const { data, total, page, pageSize } = await executePlayerListQuery(
+    parsePlayerListQuery(queryParsed.data),
+    queryParsed.data.minTier,
+  );
 
   res.json({
     success: true,
     data: {
-      players: players.map(serializePlayer),
+      players: data,
       total,
       page,
       pageSize,

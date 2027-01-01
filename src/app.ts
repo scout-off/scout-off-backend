@@ -513,7 +513,7 @@ app.use(`${API_V2_PREFIX}/admin`, adminRoutesV2);
 app.use(`${API_V2_PREFIX}/events`, eventsRoutesV2);
 // The v2-only demo route exists to exercise the parity allowlist; it must never
 // be reachable in production (issue #1882).
-if (process.env.NODE_ENV !== 'production') {
+if (config.nodeEnv !== 'production') {
   app.use(`${API_V2_PREFIX}/versioning`, versioningDemoRoutesV2);
 }
 

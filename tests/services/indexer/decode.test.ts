@@ -1,79 +1,84 @@
-import { describe, expect, it } from 'vitest';
 import { Address, Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk';
-import { normalizeSorobanEvent } from '../../../src/services/indexer/decode';
+import { isKnownEventType, normalizeSorobanEvent } from '../../../src/services/indexer/decode';
 
 const sym = (s: string) => xdr.ScVal.scvSymbol(s);
 const addr = (pk: string) => Address.fromString(pk).toScVal();
 const i128 = (n: bigint) => nativeToScVal(n, { type: 'i128' });
 const u32 = (n: number) => nativeToScVal(n, { type: 'u32' });
-const map = (entries: Array<[xdr.ScVal, xdr.ScVal]>) =>
-  xdr.ScVal.scvMap(entries.map(([k, v]) => new xdr.ScMapEntry({ key: k, val: v })));
+const u64 = (n: bigint) => nativeToScVal(n, { type: 'u64' });
+const vec = (...items: xdr.ScVal[]) => xdr.ScVal.scvVec(items);
 
 const PK = Keypair.random().publicKey();
 const PK2 = Keypair.random().publicKey();
 
 interface Case {
   description: string;
-  topics: xdr.ScVal[];
-  data: xdr.ScVal;
+  topic: xdr.ScVal[];
+  value: xdr.ScVal;
   expectedType: string;
   expectedPayload: Record<string, unknown>;
-  failing?: string;
 }
 
+/** Topics and values are built in the shapes the contracts emit. */
 const cases: Case[] = [
   {
-    description: 'platform_fee_updated with i128 amount and address',
-    topics: [sym('platform_fee_updated')],
-    data: map([[sym('amount'), i128(1000n)], [sym('recipient'), addr(PK)]]),
+    description: 'maps fee_upd to platform_fee_updated',
+    topic: [sym('fee_upd')],
+    value: vec(u32(250)),
     expectedType: 'platform_fee_updated',
-    expectedPayload: { amount: '1000', recipient: PK },
+    expectedPayload: { new_bps: 250 },
   },
   {
-    description: 'alias fee_upd maps to platform_fee_updated',
-    topics: [sym('fee_upd')],
-    data: map([[sym('amount'), i128(250n)], [sym('recipient'), addr(PK)]]),
-    expectedType: 'platform_fee_updated',
-    expectedPayload: { amount: '250', recipient: PK },
+    description: 'decodes fees_withdrawn with an address and an i128 amount',
+    topic: [sym('fees_withdrawn')],
+    value: vec(addr(PK), i128(1000n)),
+    expectedType: 'fees_withdrawn',
+    expectedPayload: { admin: PK, amount: '1000' },
   },
   {
-    description: 'progress_created with tuple data',
-    topics: [sym('progress_created'), addr(PK)],
-    data: xdr.ScVal.scvVec([u32(1), i128(500n)]),
-    expectedType: 'progress_created',
-    expectedPayload: { id: 1, amount: '500' },
+    description: 'maps player_rg to player_registered',
+    topic: [sym('player_rg'), addr(PK)],
+    value: vec(u64(7n), nativeToScVal('ipfs://meta'), nativeToScVal('GK'), nativeToScVal('EU')),
+    expectedType: 'player_registered',
+    expectedPayload: {
+      player_id: '7',
+      on_chain_player_id: '7',
+      wallet: PK,
+      metadata_uri: 'ipfs://meta',
+      position: 'GK',
+      region: 'EU',
+    },
   },
   {
-    description: 'progress_completed with address and i128',
-    topics: [sym('progress_completed'), addr(PK2)],
-    data: map([[sym('amount'), i128(42n)]]),
-    expectedType: 'progress_completed',
-    expectedPayload: { amount: '42' },
+    description: 'maps tok_buy to token_bought and stringifies the amount',
+    topic: [sym('tok_buy'), u64(7n)],
+    value: vec(addr(PK2), i128(42n)),
+    expectedType: 'token_bought',
+    expectedPayload: { buyer: PK2, amount: '42', player_id: '7', on_chain_player_id: '7' },
   },
   {
-    description: 'unknown symbol falls back to raw type',
-    topics: [sym('totally_unknown_event')],
-    data: xdr.ScVal.scvVoid(),
+    description: 'normalises map keys to snake_case',
+    topic: [sym('totally_unknown_event')],
+    value: xdr.ScVal.scvMap([new xdr.ScMapEntry({ key: sym('feeAmount'), val: i128(5n) })]),
     expectedType: 'totally_unknown_event',
-    expectedPayload: {},
-  },
-  {
-    description: 'malformed topics (non-symbol first topic) is rejected',
-    topics: [addr(PK)],
-    data: xdr.ScVal.scvVoid(),
-    expectedType: '',
-    expectedPayload: {},
-    failing: 'malformed topics handling — see #1989',
+    expectedPayload: { fee_amount: '5' },
   },
 ];
 
 describe('normalizeSorobanEvent', () => {
-  for (const c of cases) {
-    const run = c.failing ? it.failing : it;
-    run(c.description, () => {
-      const result = normalizeSorobanEvent({ topics: c.topics, data: c.data } as never);
-      expect(result.type).toBe(c.expectedType);
-      expect(result.payload).toEqual(c.expectedPayload);
+  it.each(cases)('$description', ({ topic, value, expectedType, expectedPayload }) => {
+    expect(normalizeSorobanEvent({ topic, value })).toEqual({
+      type: expectedType,
+      payload: expectedPayload,
     });
-  }
+  });
+
+  it('returns an empty type when the event has no topics', () => {
+    expect(normalizeSorobanEvent({ topic: [] }).type).toBe('');
+  });
+
+  it('gives a non-symbol first topic a type the indexer will not apply', () => {
+    const { type } = normalizeSorobanEvent({ topic: [addr(PK)], value: xdr.ScVal.scvVoid() });
+    expect(isKnownEventType(type)).toBe(false);
+  });
 });

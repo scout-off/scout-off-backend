@@ -47,10 +47,10 @@ export const MAX_DEPTH = 5;
  * work) cost EXPENSIVE_COST (5) per occurrence, so aliasing an expensive
  * field N times costs EXPENSIVE_COST × N plus the cost of its sub-fields.
  *
- * List fields multiply their child selection cost by the requested page
- * size (`pageSize`, `first`, or the server default when omitted) so a
- * cheap-looking `players(pageSize: 100) { items { … } }` query cannot fan
- * out into hundreds of DataLoader calls.
+ * List fields multiply their child selection cost by the number of default
+ * pages (DEFAULT_PAGE_SIZE items) requested through `pageSize` or `first`, on
+ * the list itself or on the connection that wraps it. A default-size list
+ * counts once; `players(first: 100) { nodes { … } }` counts its nodes 5 times.
  *
  * A typical aliased `milestones { milestoneId playerId }` block costs 7
  * (5 + 2 × 1). The default MAX_QUERY_COST = 135 means 20 such aliases (140)
@@ -70,8 +70,11 @@ const EXPENSIVE_FIELDS = new Set(['milestones', 'players', 'player', 'scoutSubsc
 const FIELD_COST = 1;
 const EXPENSIVE_COST = 5;
 
-/** Server default page size used when a list field omits its size argument. */
+/** Server default page size; a list of this size counts its children once. */
 const DEFAULT_PAGE_SIZE = 20;
+
+/** Largest page the server returns, assumed when the size is a query variable. */
+const MAX_PAGE_SIZE = 100;
 
 /** Argument names that bound the number of items a list field can return. */
 const PAGE_SIZE_ARGS = ['pageSize', 'first'] as const;
@@ -158,31 +161,29 @@ function resolveFieldType(
 }
 
 /**
- * Extracts the requested page size from a list field's arguments, falling
- * back to the server default when omitted or non-numeric.
+ * Number of default-size pages requested by a field's arguments, or undefined
+ * when it has no size argument. Variables are unknown during validation, so
+ * they are charged as the largest page instead of slipping through as default.
  */
-function getRequestedPageSize(field: FieldNode): number {
-  const args = field.arguments ?? [];
-  for (const arg of args) {
-    if ((PAGE_SIZE_ARGS as readonly string[]).includes(arg.name.value)) {
-      if (arg.value.kind === Kind.INT) {
-        const parsed = parseInt(arg.value.value, 10);
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-      }
-    }
-  }
-  return DEFAULT_PAGE_SIZE;
+function getPageMultiplier(field: FieldNode): number | undefined {
+  const sizes = (field.arguments ?? [])
+    .filter((arg) => (PAGE_SIZE_ARGS as readonly string[]).includes(arg.name.value))
+    .map((arg) => (arg.value.kind === Kind.INT ? parseInt(arg.value.value, 10) : MAX_PAGE_SIZE));
+  if (sizes.length === 0) return undefined;
+  const size = Math.min(MAX_PAGE_SIZE, Math.max(...sizes));
+  return Math.max(1, Math.ceil(size / DEFAULT_PAGE_SIZE));
 }
 
 /**
+ * Returns a GraphQL validation rule that rejects operations whose/**
  * Returns a GraphQL validation rule that rejects operations whose
  * calculated cost exceeds maxCost. When maxCost is omitted, the configured
  * GRAPHQL_MAX_QUERY_COST value is used.
  *
  * Cost counting:
  *   - every Field node (alias or not) contributes its field cost;
- *   - list fields multiply their child selection cost by the requested page
- *     size (`pageSize`, `first`, or DEFAULT_PAGE_SIZE when omitted);
+ *   - list fields multiply their child selection cost by the number of
+ *     default-size pages requested (see getPageMultiplier);
  *   - fragment spreads are expanded once per use (visited-set so shared
  *     fragments are not double-counted);
  *   - introspection meta-fields (__schema / __type / __typename) are free;
@@ -214,6 +215,7 @@ export function createQueryCostRule(maxCost: number = config.graphqlMaxQueryCost
           node: import('graphql').SelectionSetNode | undefined,
           visited: Set<string>,
           parentType: GraphQLObjectType | undefined,
+          connectionPages = 1,
         ): number {
           if (!node) return 0;
           let total = 0;
@@ -227,23 +229,32 @@ export function createQueryCostRule(maxCost: number = config.graphqlMaxQueryCost
               total += fieldCost;
 
               const fieldType = resolveFieldType(schema, parentType, selection);
-              const isList = fieldType ? isListType(isNonNullType(fieldType) ? fieldType.ofType : fieldType) : false;
+              const isList = fieldType
+                ? isListType(isNonNullType(fieldType) ? fieldType.ofType : fieldType)
+                : false;
               const childType = fieldType ? getNamedType(fieldType) : undefined;
               const childParent = childType && isObjectType(childType) ? childType : undefined;
-              const childCost = calculateCost(selection.selectionSet, visited, childParent);
-
-              if (isList) {
-                total += childCost * getRequestedPageSize(selection);
-              } else {
-                total += childCost;
-              }
+              const ownPages = getPageMultiplier(selection);
+              // A connection's size argument applies to the lists directly inside it.
+              const childCost = calculateCost(
+                selection.selectionSet,
+                visited,
+                childParent,
+                isList ? 1 : (ownPages ?? 1),
+              );
+              total += isList ? childCost * (ownPages ?? connectionPages) : childCost;
             } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-              total += calculateCost(selection.selectionSet, visited, parentType);
+              total += calculateCost(selection.selectionSet, visited, parentType, connectionPages);
             } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
               const fragName = selection.name.value;
               if (!visited.has(fragName) && fragments[fragName]) {
                 visited.add(fragName);
-                total += calculateCost(fragments[fragName].selectionSet, visited, parentType);
+                total += calculateCost(
+                  fragments[fragName].selectionSet,
+                  visited,
+                  parentType,
+                  connectionPages,
+                );
               }
             }
           }

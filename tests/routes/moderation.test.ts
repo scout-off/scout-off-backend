@@ -42,7 +42,9 @@ function makeToken(wallet: string, role = 'scout'): string {
   return jwt.sign({ sub: wallet, role }, SECRET, { expiresIn: '1h' });
 }
 
-function makeBlock(overrides: Partial<{ id: string; blocker_wallet: string; blocked_wallet: string }> = {}) {
+function makeBlock(
+  overrides: Partial<{ id: string; blocker_wallet: string; blocked_wallet: string }> = {},
+) {
   return {
     id: overrides.id ?? BLOCK_ID,
     blocker_wallet: overrides.blocker_wallet ?? SCOUT_WALLET,
@@ -91,7 +93,7 @@ describe('GET /api/moderation/blocks', () => {
     expect(res.body.data).toEqual([]);
   });
 
-  it('returns 200 with the caller\'s blocks', async () => {
+  it("returns 200 with the caller's blocks", async () => {
     mockListChatBlocks.mockReturnValue([makeBlock()]);
     const res = await request(app)
       .get('/api/moderation/blocks')
@@ -222,9 +224,7 @@ describe('POST /api/moderation/reports', () => {
   };
 
   it('returns 401 when no token is provided', async () => {
-    const res = await request(app)
-      .post('/api/moderation/reports')
-      .send(VALID_BODY);
+    const res = await request(app).post('/api/moderation/reports').send(VALID_BODY);
     expect(res.status).toBe(401);
   });
 

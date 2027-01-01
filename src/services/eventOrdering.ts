@@ -59,7 +59,30 @@ export interface RpcEvent {
 }
 
 /** RPC-ish event shape we normalize from getEvents responses / fixtures. */
-export interface RawIndexerEvent extends RpcEvent {}
+export type RawIndexerEvent = RpcEvent;
+
+/**
+ * Adapt an SDK `getEvents` entry to {@link RpcEvent}. The SDK wraps `contractId`
+ * in a `Contract` object, whereas everything downstream stores it as a string.
+ */
+export function toRpcEvent(
+  event: Omit<RpcEvent, 'contractId'> & { contractId?: string | { contractId(): string } },
+): RpcEvent {
+  const { contractId } = event;
+  return {
+    ...event,
+    contractId: typeof contractId === 'object' ? contractId.contractId() : contractId,
+  };
+}
+
+/** Unix seconds at which a ledger is expected to close, extrapolated from a known one. */
+export function estimateLedgerCloseSeconds(
+  targetLedger: number,
+  known: { ledger: number; closedAtMs: number },
+  averageLedgerSeconds: number,
+): number {
+  return Math.floor(known.closedAtMs / 1000) + (targetLedger - known.ledger) * averageLedgerSeconds;
+}
 
 export interface NormalizedIndexerEvent extends OrderedEventFields {
   raw: RpcEvent;

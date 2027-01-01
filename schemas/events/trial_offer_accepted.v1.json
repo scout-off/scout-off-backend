@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/trial_offer_accepted.v1.json",
+  "title": "trial_offer_accepted",
+  "description": "Player accepted a trial offer.",
+  "type": "object",
+  "required": ["offer_id"],
+  "properties": {
+    "offer_id": {
+      "type": "string"
+    },
+    "scout": {
+      "type": "string"
+    },
+    "player_id": {
+      "type": "string"
+    },
+    "timestamp": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

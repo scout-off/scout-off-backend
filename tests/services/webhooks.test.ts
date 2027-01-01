@@ -90,7 +90,7 @@ describe('postWebhookWithRetry', () => {
       const delivery = postWebhookWithRetry(
         'https://example.com',
         { eventType: 'test' },
-        { retries: 2, baseDelayMs: 1, maxDelayMs: 1 },
+        { retries: 2, baseDelayMs: 1, maxDelayMs: 2000 },
       );
 
       await jest.advanceTimersByTimeAsync(1999);
@@ -103,6 +103,25 @@ describe('postWebhookWithRetry', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('gives up at once when Retry-After exceeds the maximum in-process delay', async () => {
+    mockedFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      headers: { get: () => '3' },
+      body: { resume: jest.fn() },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+
+    await expect(
+      postWebhookWithRetry(
+        'https://example.com',
+        { eventType: 'test' },
+        { retries: 2, baseDelayMs: 1, maxDelayMs: 2000 },
+      ),
+    ).rejects.toThrow('Retry-After of 3000ms');
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
   });
 
   it('throws after all retries fail', async () => {

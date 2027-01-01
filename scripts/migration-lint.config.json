@@ -1,0 +1,16 @@
+{
+  "$comment": "Migrations that shipped before the linter existed. They are already applied and must not be edited; do not add new files here.",
+  "ignore": [
+    "db/001_initial_postgres.sql",
+    "db/003_subscriptions_postgres.sql",
+    "db/010_admin_indexes_postgres.sql",
+    "db/013_composite_indexes_postgres.sql",
+    "db/014_indexer_reorgs_postgres.sql",
+    "db/015_milestone_status_index_postgres.sql",
+    "db/028_event_ordering_postgres.sql",
+    "db/029_events_type_ledger_index_postgres.sql",
+    "db/033_retention_postgres.sql",
+    "db/035_role_memberships_postgres.sql",
+    "db/036_sqlite_postgres_parity_postgres.sql"
+  ]
+}

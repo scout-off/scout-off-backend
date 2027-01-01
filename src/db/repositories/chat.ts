@@ -18,7 +18,10 @@ export interface ChatThreadRow {
 
 export async function getChatThread(id: string): Promise<ChatThreadRow | null> {
   const sql = 'SELECT * FROM chat_threads WHERE id = ?';
-  return timedQueryAsync(sql, async () => (await getDriver().get<ChatThreadRow>(sql, [id])) ?? null);
+  return timedQueryAsync(
+    sql,
+    async () => (await getDriver().get<ChatThreadRow>(sql, [id])) ?? null,
+  );
 }
 
 export async function getChatThreadByParticipants(
@@ -92,7 +95,9 @@ export async function getMessages(
   const cap = Math.min(limit, 100);
   if (before !== undefined) {
     const sql = `SELECT * FROM chat_messages WHERE thread_id = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?`;
-    return timedQueryAsync(sql, () => getDriver().all<ChatMessageRow>(sql, [threadId, before, cap]));
+    return timedQueryAsync(sql, () =>
+      getDriver().all<ChatMessageRow>(sql, [threadId, before, cap]),
+    );
   }
   const sql = `SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?`;
   return timedQueryAsync(sql, () => getDriver().all<ChatMessageRow>(sql, [threadId, cap]));

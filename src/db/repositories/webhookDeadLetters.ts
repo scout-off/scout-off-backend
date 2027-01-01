@@ -30,6 +30,10 @@ export interface WebhookDeadLetter {
   locked_at: string | null;
   created_at: string;
   replayed_at: string | null;
+  /** ISO time before which the retry job must skip this row. */
+  not_before?: string | null;
+  /** 1 when the receiver rejected the delivery permanently (never auto-retried). */
+  permanent?: number;
 }
 
 export interface InsertDeadLetterInput {
@@ -42,12 +46,16 @@ export interface InsertDeadLetterInput {
   attempts: number;
   /** Earliest time (epoch ms) the DLQ job may retry this row; omitted = immediately. */
   notBefore?: number | null;
+  /** The receiver answered with a non-retryable status. */
+  permanent?: boolean;
 }
 
 export function insertWebhookDeadLetter(input: InsertDeadLetterInput): WebhookDeadLetter {
   const sql = `INSERT INTO webhook_dead_letters
-    (subscription_id, url, event_type, payload, delivery_id, failure_reason, attempts, status, not_before)
-   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`;
+    (subscription_id, url, event_type, payload, delivery_id, failure_reason, attempts, status, not_before, permanent)
+   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`;
+  const notBefore = input.notBefore != null ? new Date(input.notBefore).toISOString() : null;
+  const permanent = input.permanent ? 1 : 0;
   return timedQuery(sql, () => {
     const info = getDb()
       .prepare(sql)
@@ -59,7 +67,8 @@ export function insertWebhookDeadLetter(input: InsertDeadLetterInput): WebhookDe
         input.deliveryId,
         input.failureReason,
         input.attempts,
-        input.notBefore != null ? new Date(input.notBefore).toISOString() : null,
+        notBefore,
+        permanent,
       );
     return {
       id: Number(info.lastInsertRowid),
@@ -75,6 +84,8 @@ export function insertWebhookDeadLetter(input: InsertDeadLetterInput): WebhookDe
       locked_at: null,
       created_at: new Date().toISOString(),
       replayed_at: null,
+      not_before: notBefore,
+      permanent,
     };
   });
 }
@@ -159,9 +170,15 @@ export function updateWebhookDeadLetterAttempt(
   id: number,
   attempts: number,
   failureReason: string,
+  permanent = false,
 ): void {
-  const sql = 'UPDATE webhook_dead_letters SET attempts = ?, failure_reason = ? WHERE id = ?';
-  timedQuery(sql, () => getDb().prepare(sql).run(attempts, failureReason, id));
+  const sql =
+    'UPDATE webhook_dead_letters SET attempts = ?, failure_reason = ?, permanent = ? WHERE id = ?';
+  timedQuery(sql, () =>
+    getDb()
+      .prepare(sql)
+      .run(attempts, failureReason, permanent ? 1 : 0, id),
+  );
 }
 
 /** Delete a specific dead-letter row by id. Returns true when a row was deleted. */

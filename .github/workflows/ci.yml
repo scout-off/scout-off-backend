@@ -32,6 +32,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The migration and event-schema checks diff against the base branch.
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:

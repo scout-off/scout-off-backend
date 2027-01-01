@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/player_reactivated.v1.json",
+  "title": "player_reactivated",
+  "description": "Player reactivated.",
+  "type": "object",
+  "required": ["player_id"],
+  "properties": {
+    "player_id": {
+      "type": "string"
+    },
+    "wallet": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

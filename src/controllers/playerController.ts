@@ -46,6 +46,7 @@ import { canAccessPlayer } from '../utils/playerAccess';
 import { MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/pagination';
 import { logger } from '../utils/logger';
 import config from '../config';
+import { nowSeconds } from '../utils/time';
 
 const baseRegistrationSchema = z.object({
   wallet: z.string().min(56).max(56),
@@ -535,8 +536,15 @@ export async function filterPlayers(
   const minTier = tierResult.tier;
   const { fields } = filterSchema.parse(req.query);
   const query = parsePlayerListQuery(req.query);
-  const { region: sanitizedRegion, position: normalizedPosition, sortBy, sortOrder, page, pageSize, cursor } =
-    query;
+  const {
+    region: sanitizedRegion,
+    position: normalizedPosition,
+    sortBy,
+    sortOrder,
+    page,
+    pageSize,
+    cursor,
+  } = query;
 
   const requestedFields = fields
     ? new Set(
@@ -850,7 +858,7 @@ async function recordProfileViewForRequest(req: Request): Promise<void> {
 
     // Check dedup window: 5 minutes (300 seconds)
     const lastViewAt = await getLastProfileView(scoutWallet, playerId);
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
 
     if (lastViewAt !== null && now - lastViewAt < 300) {
       // View within dedup window, skip recording
@@ -967,7 +975,7 @@ export async function getPlayerAnalytics(
   const viewCount = await getProfileViewCount(playerId);
   const viewerCount = await getUniqueViewerCount(playerId);
   const contactUnlockCount = await getContactUnlockCount(playerId);
-  const lastUpdated = Math.floor(Date.now() / 1000);
+  const lastUpdated = nowSeconds();
 
   res.json({
     success: true,

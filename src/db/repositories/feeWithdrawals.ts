@@ -62,9 +62,7 @@ export async function getFeeWithdrawalByIdempotencyKey(
 }
 
 /** Look up a withdrawal row by its on-chain transaction hash. */
-export async function getFeeWithdrawalByTxHash(
-  txHash: string,
-): Promise<FeeWithdrawalRow | null> {
+export async function getFeeWithdrawalByTxHash(txHash: string): Promise<FeeWithdrawalRow | null> {
   const sql = `SELECT * FROM fee_withdrawals WHERE tx_hash = ? LIMIT 1`;
   return timedQueryAsync(
     sql,

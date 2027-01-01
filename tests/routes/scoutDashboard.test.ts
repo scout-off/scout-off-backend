@@ -26,10 +26,13 @@ jest.mock('../../src/db', () => ({
   dbCancelSubscription: jest.fn(),
   insertContactUnlock: jest.fn(),
   getContactUnlocksByScout: jest.fn().mockResolvedValue([]),
+  countContactUnlocksByScout: jest.fn().mockResolvedValue(0),
   hasContactUnlock: jest.fn().mockResolvedValue(false),
   updatePlayerProgress: jest.fn(),
   getBookmarksByScout: jest.fn().mockResolvedValue([]),
+  countBookmarksByScout: jest.fn().mockResolvedValue(0),
   getSavedSearchesByScout: jest.fn().mockResolvedValue([]),
+  countSavedSearchesByScout: jest.fn().mockResolvedValue(0),
 }));
 
 jest.mock('../../src/services/stellar', () => ({
@@ -57,6 +60,11 @@ jest.mock('../../src/services/stellar', () => ({
   },
 }));
 
+jest.mock('../../src/services/stellarCore', () => ({
+  ...jest.requireActual('../../src/services/stellarCore'),
+  getOnChainSubscription: jest.fn().mockResolvedValue(null),
+}));
+
 jest.mock('../../src/services/indexer', () => ({
   indexEvents: jest.fn(),
   normalizeEventId: jest.fn(),
@@ -73,8 +81,11 @@ jest.mock('../../src/services/cache', () => ({
 
 import {
   getContactUnlocksByScout,
+  countContactUnlocksByScout,
   getBookmarksByScout,
+  countBookmarksByScout,
   getSavedSearchesByScout,
+  countSavedSearchesByScout,
   getLatestSubscription,
 } from '../../src/db';
 import { isSubscribed } from '../../src/services/stellar';
@@ -100,6 +111,12 @@ const OTHER_WALLET = 'GDWC3R4A4RW3UUXR55LZQSXR3HCT5H3VZDT3ZASKQVHDIQIK5GDOUT77';
 const ADMIN_WALLET = 'GAWZFQBR2WTCZLVSU7HEY5ZPWSVDBUJCEFYOHNBELRFNENORNQSZOK5G';
 
 const nowSeconds = Math.floor(Date.now() / 1000);
+
+/** Serves `rows` the way the repositories do: a page of 10 plus a separate total. */
+function mockSection(list: jest.Mock, count: unknown, rows: unknown[]): void {
+  list.mockResolvedValue(rows.slice(0, 10));
+  (count as jest.Mock).mockResolvedValue(rows.length);
+}
 
 function makeContacts(n: number) {
   return Array.from({ length: n }, (_, i) => ({
@@ -257,7 +274,7 @@ describe('GET /api/scouts/:wallet/dashboard — response shape', () => {
   });
 
   it('bounds contacts to 10 items and sets hasMore when total exceeds limit', async () => {
-    mockGetContactUnlocksByScout.mockResolvedValue(makeContacts(15));
+    mockSection(mockGetContactUnlocksByScout, countContactUnlocksByScout, makeContacts(15));
 
     const token = makeToken(SCOUT_WALLET, 'scout');
     const res = await request(app)
@@ -271,7 +288,7 @@ describe('GET /api/scouts/:wallet/dashboard — response shape', () => {
   });
 
   it('sets hasMore false when contacts fit within limit', async () => {
-    mockGetContactUnlocksByScout.mockResolvedValue(makeContacts(5));
+    mockSection(mockGetContactUnlocksByScout, countContactUnlocksByScout, makeContacts(5));
 
     const token = makeToken(SCOUT_WALLET, 'scout');
     const res = await request(app)
@@ -284,7 +301,7 @@ describe('GET /api/scouts/:wallet/dashboard — response shape', () => {
   });
 
   it('bounds bookmarks to 10 items and sets hasMore', async () => {
-    mockGetBookmarksByScout.mockResolvedValue(makeBookmarks(12));
+    mockSection(mockGetBookmarksByScout, countBookmarksByScout, makeBookmarks(12));
 
     const token = makeToken(SCOUT_WALLET, 'scout');
     const res = await request(app)
@@ -298,7 +315,7 @@ describe('GET /api/scouts/:wallet/dashboard — response shape', () => {
   });
 
   it('bounds savedSearches to 10 items and sets hasMore', async () => {
-    mockGetSavedSearchesByScout.mockResolvedValue(makeSavedSearches(11));
+    mockSection(mockGetSavedSearchesByScout, countSavedSearchesByScout, makeSavedSearches(11));
 
     const token = makeToken(SCOUT_WALLET, 'scout');
     const res = await request(app)
@@ -346,14 +363,17 @@ describe('GET /api/scouts/:wallet/dashboard — response shape', () => {
     );
   });
 
-  it('uses existing service functions (getContactUnlocksByScout is called with wallet)', async () => {
+  it('asks the database for one bounded page of each section', async () => {
     const token = makeToken(SCOUT_WALLET, 'scout');
     await request(app)
       .get(`/api/scouts/${SCOUT_WALLET}/dashboard`)
       .set('Authorization', `Bearer ${token}`);
 
-    expect(mockGetContactUnlocksByScout).toHaveBeenCalledWith(SCOUT_WALLET);
-    expect(mockGetBookmarksByScout).toHaveBeenCalledWith(SCOUT_WALLET);
-    expect(mockGetSavedSearchesByScout).toHaveBeenCalledWith(SCOUT_WALLET);
+    expect(mockGetContactUnlocksByScout).toHaveBeenCalledWith(SCOUT_WALLET, 10, 0);
+    expect(mockGetBookmarksByScout).toHaveBeenCalledWith(SCOUT_WALLET, undefined, {
+      limit: 10,
+      offset: 0,
+    });
+    expect(mockGetSavedSearchesByScout).toHaveBeenCalledWith(SCOUT_WALLET, 10, 0);
   });
 });

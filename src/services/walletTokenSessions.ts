@@ -20,6 +20,7 @@ import {
   getTokensValidAfter as dbGetTokensValidAfter,
 } from '../db';
 import { revokeTokens } from './tokenBlocklist';
+import { nowSeconds } from '../utils/time';
 
 export interface ActiveSession {
   jti: string;
@@ -87,7 +88,7 @@ export async function revokeAllSessions(wallet: string): Promise<{
   revokedCount: number;
   tokensValidAfter: number;
 }> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const active = await listActiveSessions(wallet);
 
   if (active.length > 0) {

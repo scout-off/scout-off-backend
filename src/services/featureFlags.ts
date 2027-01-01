@@ -29,9 +29,7 @@ export interface FeatureFlagContext {
 /** Ordered targeting rule. First matching rule wins; otherwise the flag's
  *  default `enabled` value is used. */
 export type FeatureFlagRule =
-  | { allowWallets: string[] }
-  | { roles: string[] }
-  | { percentage: number };
+  { allowWallets: string[] } | { roles: string[] } | { percentage: number };
 
 export interface CompiledFeatureFlag {
   enabled: boolean;
@@ -78,8 +76,7 @@ function parseRules(raw: unknown): FeatureFlagRule[] {
   }
   if (!Array.isArray(parsed)) return [];
   return parsed.filter(
-    (r): r is FeatureFlagRule =>
-      typeof r === 'object' && r !== null && !Array.isArray(r),
+    (r): r is FeatureFlagRule => typeof r === 'object' && r !== null && !Array.isArray(r),
   );
 }
 
@@ -159,7 +156,8 @@ export async function setFeatureFlag(
     updated_at: Date.now(),
     updated_by: updatedBy,
   });
-  cache.set(flagName, { enabled, rules: rules ?? [] });
+  const newRules = rules ?? oldRules;
+  cache.set(flagName, { enabled, rules: newRules });
 
   await logAuditEvent({
     action: 'feature_flag_toggled',
@@ -170,7 +168,7 @@ export async function setFeatureFlag(
       old_value: oldValue,
       new_value: enabled,
       old_rules: oldRules,
-      new_rules: rules ?? [],
+      new_rules: newRules,
       admin_wallet: updatedBy,
     },
   }).catch(() => {});

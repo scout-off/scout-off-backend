@@ -11,7 +11,8 @@ import config from '../config';
 import { listWebhookSubscriptions, insertWebhookDeadLetter } from '../db';
 import type { WebhookSubscription } from '../db';
 import { withRestoredCorrelation } from './txCorrelation';
-import { dispatchWebhookToSubscription, generateDeliveryId, EVENT_SCHEMA_VERSION } from './webhooks';
+import { dispatchWebhookToSubscription, generateDeliveryId } from './webhooks';
+import { getEventSchemaVersion } from '../schemas/eventSchemas';
 import { isSuspended } from './webhookHealth';
 import { logger } from '../utils/logger';
 import { getCorrelationId } from '../utils/requestContext';
@@ -154,7 +155,7 @@ function persistUndeliveredDelivery(item: Delivery, reason: string): void {
     payload: JSON.stringify({
       deliveryId: item.deliveryId,
       eventType: item.type,
-      schemaVersion: EVENT_SCHEMA_VERSION,
+      schemaVersion: getEventSchemaVersion(item.type),
       payload: item.payload,
     }),
     deliveryId: item.deliveryId,
@@ -180,7 +181,7 @@ const queue = new BoundedDispatchQueue<Delivery>(
           {
             deliveryId: item.deliveryId,
             eventType: item.type,
-            schemaVersion: EVENT_SCHEMA_VERSION,
+            schemaVersion: getEventSchemaVersion(item.type),
             payload: item.payload,
             ...(correlationId ? { correlationId } : {}),
           },

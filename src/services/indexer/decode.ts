@@ -106,9 +106,7 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
   if (rawType === 'profile_updated') {
     // Contract emits (Symbol("profile_updated"), player_id) as topics and
     // (metadata_uri,) as the event value.
-    const onChainPlayerId = nativeText(
-      topics[1] ? scValToNative(topics[1] as never) : undefined,
-    );
+    const onChainPlayerId = nativeText(topics[1] ? scValToNative(topics[1] as never) : undefined);
     return {
       type: 'profile_updated',
       payload: {
@@ -121,14 +119,19 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
 
   if (rawType === 'pause') {
     // emit_paused(env, paused) emits data as a tuple `(bool)`.
-    const pausedValue = tuple.length >= 1 ? tuple[0] : nativeValue;
+    const pausedValue =
+      tuple.length >= 1
+        ? tuple[0]
+        : nativeValue && typeof nativeValue === 'object'
+          ? (nativeValue as Record<string, unknown>).paused
+          : nativeValue;
     return {
       type: 'pause',
       payload: { paused: Boolean(pausedValue) },
     };
   }
 
-  if (rawType === 'scout_subscribed') {
+  if (rawType === 'scout_subscribed' && tuple.length > 0) {
     // emit_scout_subscribed emits data as a tuple
     // `(scout, tier, duration_ledgers, expiry_ledger)`.
     return {
@@ -268,7 +271,11 @@ export function normalizeSorobanEvent(raw: { topic?: unknown[]; value?: unknown 
 // instead of being dropped silently. See docs/indexer.md.
 
 /** Set of event types the indexer knows how to apply. Derived from CONTRACT_EVENT_TYPES so the two cannot drift. */
-const KNOWN_EVENT_TYPES: ReadonlySet<string> = new Set<string>(CONTRACT_EVENT_TYPES);
+const KNOWN_EVENT_TYPES: ReadonlySet<string> = new Set<string>([
+  ...CONTRACT_EVENT_TYPES,
+  // Raw on-chain name; published as contract_paused / contract_unpaused.
+  'pause',
+]);
 
 /** Returns true when `type` is a recognised, appliable contract event type. */
 export function isKnownEventType(type: string): boolean {
@@ -312,4 +319,37 @@ export function serializeEventForReplay(raw: { topic?: unknown[]; value?: unknow
     topicJson: raw.topic ? JSON.stringify(raw.topic.map(toXdr)) : null,
     valueXdr: toXdr(raw.value),
   };
+}
+
+/**
+ * Rebuild a raw event ({ topic, value }) from the XDR persisted in
+ * indexer_unprocessed_events, so a stored event can be replayed through
+ * normalizeSorobanEvent after a decoder fix.
+ */
+export function deserializeEventFromReplay(
+  topicJson: string | null,
+  valueXdr: string | null,
+): {
+  topic?: xdr.ScVal[];
+  value?: xdr.ScVal;
+} {
+  const out: { topic?: xdr.ScVal[]; value?: xdr.ScVal } = {};
+  if (topicJson) {
+    try {
+      const arr = JSON.parse(topicJson) as (string | null)[];
+      out.topic = arr
+        .filter((x): x is string => typeof x === 'string')
+        .map((x) => xdr.ScVal.fromXdr(x, 'base64'));
+    } catch {
+      /* leave topic undefined */
+    }
+  }
+  if (valueXdr) {
+    try {
+      out.value = xdr.ScVal.fromXdr(valueXdr, 'base64');
+    } catch {
+      /* leave value undefined */
+    }
+  }
+  return out;
 }

@@ -27,6 +27,7 @@ export const SECRET_NAMES = [
   'PLATFORM_SECRET_KEY',
   'PLATFORM_SECRET',
   'STELLAR_SECRET_KEY',
+  'SOROBAN_FEE_BUMP_SECRET',
   'PINATA_API_KEY',
   'PINATA_SECRET',
 ] as const;
@@ -65,6 +66,7 @@ export const SECRET_ROTATION_CLASS: Readonly<Record<SecretName, RotationClass>> 
   PLATFORM_SECRET_KEY: 'hot',
   PLATFORM_SECRET: 'hot',
   STELLAR_SECRET_KEY: 'hot',
+  SOROBAN_FEE_BUMP_SECRET: 'hot',
   PINATA_API_KEY: 'hot',
   PINATA_SECRET: 'hot',
 };

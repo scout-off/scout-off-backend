@@ -1,6 +1,7 @@
 import { getLatestSubscription, queryEvents } from '../db';
 import { getOnChainSubscription } from '../services/stellarCore';
 import { SubscriptionTier } from '../types';
+import { nowSeconds } from './time';
 
 export interface ActiveSubscription {
   active: boolean;
@@ -32,7 +33,9 @@ export interface RawSubscriptionRecord {
  * Normalises a raw subscription record from either the legacy (`tx_hash`) or
  * migrated (`started_ledger`) layout into a ledger sequence number.
  */
-export function extractStartedLedger(record: RawSubscriptionRecord | null | undefined): number | null {
+export function extractStartedLedger(
+  record: RawSubscriptionRecord | null | undefined,
+): number | null {
   if (!record) return null;
   const raw = record.started_ledger ?? record.tx_hash;
   if (raw == null) return null;
@@ -69,7 +72,7 @@ function toUnixSeconds(value: unknown): number | null {
 function buildResolved(
   tier: SubscriptionTier | null,
   expiresAt: number | null,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = nowSeconds(),
 ): ResolvedSubscription {
   if (expiresAt === null) {
     return { ...EMPTY_SUBSCRIPTION, tier };
@@ -96,10 +99,8 @@ function buildResolved(
  * Consumers must not read `payload.subscription_expiry` from raw events
  * directly.
  */
-export async function getSubscriptionProjection(
-  scoutWallet: string,
-): Promise<ActiveSubscription> {
-  const now = Math.floor(Date.now() / 1000);
+export async function getSubscriptionProjection(scoutWallet: string): Promise<ActiveSubscription> {
+  const now = nowSeconds();
 
   const row = await getLatestSubscription(scoutWallet);
   if (row) {
@@ -153,7 +154,7 @@ export async function getActiveSubscription(scoutWallet: string): Promise<Active
   const onChain = await getOnChainSubscription(scoutWallet);
   if (onChain && onChain.active) {
     const expiresAt = toUnixSeconds(onChain.expiresAt);
-    if (expiresAt !== null && expiresAt > Math.floor(Date.now() / 1000)) {
+    if (expiresAt !== null && expiresAt > nowSeconds()) {
       return {
         active: true,
         tier: toTier(onChain.tier),
@@ -190,6 +191,11 @@ export function isActive(
   gracePeriodHours: number = SUBSCRIPTION_GRACE_PERIOD_HOURS,
 ): boolean {
   if (expiresAt === null) return false;
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   return now <= expiresAt + gracePeriodHours * 3600;
+}
+
+/** Unix-seconds expiry of a scout's latest known subscription, or null when there is none. */
+export async function getSubscriptionExpiry(scoutWallet: string): Promise<number | null> {
+  return (await getSubscriptionProjection(scoutWallet)).expiresAt;
 }

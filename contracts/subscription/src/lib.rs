@@ -14,19 +14,11 @@ use soroban_sdk::{
 // Register contract interface
 // ---------------------------------------------------------------------------
 
-/// Minimal view of the register contract's player record. Only the fields
-/// needed to validate a contact payment are declared; Soroban's XDR decoding
-/// ignores any additional fields returned by the real contract.
-#[contracttype]
-#[derive(Clone)]
-pub struct RegisterPlayer {
-    pub id: u64,
-    pub active: bool,
-}
-
+/// Minimal view of the register contract: only the existence check needed to
+/// validate a contact payment.
 #[soroban_sdk::contractclient(name = "RegisterContractClient")]
 pub trait RegisterContractInterface {
-    fn get_player(env: Env, player_id: u64) -> Option<RegisterPlayer>;
+    fn player_exists(env: Env, player_id: u64) -> bool;
 }
 
 // ---------------------------------------------------------------------------
@@ -197,14 +189,14 @@ impl SubscriptionContract {
         (0, 1, 0)
     }
 
-    /// One-time contract setup. Stores the admin, payment token, platform fee
-    /// config, and the register contract used to validate player IDs.
+    /// One-time contract setup. Stores the admin, payment token and platform
+    /// fee config. The register contract used to validate player IDs is
+    /// configured separately via [`set_register_contract`].
     pub fn initialize(
         env: Env,
         admin: Address,
         token: Address,
         platform_fee_bps: u32,
-        register_contract: Address,
     ) -> Result<(), Error> {
         if is_initialized(&env) {
             return Err(Error::AlreadyInitialized);
@@ -219,9 +211,6 @@ impl SubscriptionContract {
         env.storage()
             .instance()
             .set(&DataKey::PlatformFeeBalance, &0i128);
-        env.storage()
-            .instance()
-            .set(&DataKey::RegisterContract, &register_contract);
         set_initialized(&env);
         bump_instance(&env);
         Ok(())
@@ -243,7 +232,7 @@ impl SubscriptionContract {
     /// Returns [`Error::InvalidInput`] when `duration_days` is outside
     /// `MIN_DURATION_DAYS..=MAX_DURATION_DAYS`.
     fn validate_duration(duration_days: u32) -> Result<(), Error> {
-        if duration_days < MIN_DURATION_DAYS || duration_days > MAX_DURATION_DAYS {
+        if !(MIN_DURATION_DAYS..=MAX_DURATION_DAYS).contains(&duration_days) {
             return Err(Error::InvalidInput);
         }
         Ok(())
@@ -308,7 +297,11 @@ impl SubscriptionContract {
     /// entry has been written, so subsequent reads hit the v2 key directly.
     fn load_subscription(env: &Env, scout: &Address) -> Option<SubscriptionRecordV2> {
         let v2_key = DataKey::SubscriptionV2(scout.clone());
-        if let Some(record) = env.storage().instance().get::<_, SubscriptionRecordV2>(&v2_key) {
+        if let Some(record) = env
+            .storage()
+            .instance()
+            .get::<_, SubscriptionRecordV2>(&v2_key)
+        {
             return Some(record);
         }
 
@@ -468,10 +461,7 @@ impl SubscriptionContract {
             .get(&DataKey::RegisterContract)
             .ok_or(Error::NotInitialized)?;
         let register = RegisterContractClient::new(&env, &register_addr);
-        let player = register
-            .get_player(&player_id)
-            .ok_or(Error::PlayerNotFound)?;
-        if !player.active {
+        if !register.player_exists(&player_id) {
             return Err(Error::PlayerNotFound);
         }
 
@@ -762,28 +752,19 @@ mod tests {
         Env,
     };
 
-    /// Mock register contract used by unit tests. Players registered via
-    /// `register_player` are returned by `get_player`; everything else is
-    /// reported as missing.
+    /// Mock register contract used by unit tests. Players added via
+    /// `register_player` exist; everything else is reported as missing.
     #[contract]
     pub struct MockRegisterContract;
 
     #[contractimpl]
     impl MockRegisterContract {
-        pub fn register_player(env: Env, player_id: u64, active: bool) {
-            env.storage()
-                .instance()
-                .set(&player_id, &active);
+        pub fn register_player(env: Env, player_id: u64) {
+            env.storage().instance().set(&player_id, &true);
         }
 
-        pub fn get_player(env: Env, player_id: u64) -> Option<RegisterPlayer> {
-            env.storage()
-                .instance()
-                .get::<u64, bool>(&player_id)
-                .map(|active| RegisterPlayer {
-                    id: player_id,
-                    active,
-                })
+        pub fn player_exists(env: Env, player_id: u64) -> bool {
+            env.storage().instance().has(&player_id)
         }
     }
 
@@ -811,25 +792,19 @@ mod tests {
         (client, admin, token_addr)
     }
 
-    /// Deploy a mock register contract and register the given player IDs as active.
-    fn setup_register(env: &Env, player_ids: &[u64]) -> Address {
+    /// Point `client` at a mock register contract that knows `player_ids`.
+    fn setup_register(
+        env: &Env,
+        client: &SubscriptionContractClient<'_>,
+        admin: &Address,
+        player_ids: &[u64],
+    ) {
         let reg_id = env.register_contract(None, MockRegisterContract);
         let reg = MockRegisterContractClient::new(env, &reg_id);
         for id in player_ids {
-            reg.register_player(id, &true);
+            reg.register_player(id);
         }
-        reg_id
-    }
-
-    /// Convenience: initialize the subscription contract with a mock register
-    /// that has player 42 registered as active.
-    fn setup_with_register(
-        env: &Env,
-    ) -> (SubscriptionContractClient<'_>, Address, Address, Address) {
-        let (client, admin, token) = setup(env);
-        let register = setup_register(env, &[42u64]);
-        client.initialize(&admin, &token, &500u32, &register);
-        (client, admin, token, register)
+        client.set_register_contract(admin, &reg_id);
     }
 
     /// Mint `amount` tokens to `to` from the SAC.
@@ -917,6 +892,7 @@ mod tests {
         let env = Env::default();
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
+        setup_register(&env, &client, &admin, &[42u64]);
         let scout = Address::generate(&env);
         fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
         let player_id = 42u64;
@@ -930,6 +906,7 @@ mod tests {
         let env = Env::default();
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
+        setup_register(&env, &client, &admin, &[7u64]);
         let scout = Address::generate(&env);
         fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
         let player_id = 7u64;
@@ -937,6 +914,22 @@ mod tests {
         let result = client.try_pay_to_contact(&scout, &player_id);
         assert!(result.is_ok());
         assert!(client.has_paid_contact(&scout, &player_id));
+    }
+
+    #[test]
+    fn pay_to_contact_rejects_unknown_player_without_charging() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        setup_register(&env, &client, &admin, &[42u64]);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+        assert_eq!(
+            client.try_pay_to_contact(&scout, &99u64),
+            Err(Ok(Error::PlayerNotFound))
+        );
+        assert!(!client.has_paid_contact(&scout, &99u64));
+        assert_eq!(client.get_fee_balance(), 0);
     }
 
     #[test]
@@ -1293,7 +1286,7 @@ mod tests {
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
         let scout = Address::generate(&env);
-        assert_eq!(client.get_subscription(&scout), None);
+        assert!(client.get_subscription(&scout).is_none());
     }
 
     // ── legacy record migration ──────────────────────────────────────────────
@@ -1362,7 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_record_can_be_renewed_after_upgrade() {
+    fn get_subscription_returns_basic_record() {
         let env = Env::default();
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
@@ -1380,6 +1373,22 @@ mod tests {
 
     #[test]
     fn get_subscription_returns_premium_record() {
+        let env = Env::default();
+        let (client, admin, token) = setup(&env);
+        client.initialize(&admin, &token, &500u32);
+        let scout = Address::generate(&env);
+        fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
+        let expiry = client.subscribe(&scout, &TIER_PREMIUM, &30u32);
+
+        let record = client
+            .get_subscription(&scout)
+            .expect("subscription record must exist");
+        assert_eq!(record.tier, TIER_PREMIUM);
+        assert_eq!(record.expires_at, expiry);
+    }
+
+    #[test]
+    fn subscribe_rejects_invalid_tiers() {
         let env = Env::default();
         let (client, admin, token) = setup(&env);
         client.initialize(&admin, &token, &500u32);
@@ -1436,8 +1445,12 @@ mod tests {
         let scout = Address::generate(&env);
         fund(&env, &token, &admin, &scout, 1_000_000_000_000i128);
 
-        assert!(client.try_subscribe(&scout, &TIER_BASIC, &MIN_DURATION_DAYS).is_ok());
-        assert!(client.try_subscribe(&scout, &TIER_BASIC, &MAX_DURATION_DAYS).is_ok());
+        assert!(client
+            .try_subscribe(&scout, &TIER_BASIC, &MIN_DURATION_DAYS)
+            .is_ok());
+        assert!(client
+            .try_subscribe(&scout, &TIER_BASIC, &MAX_DURATION_DAYS)
+            .is_ok());
     }
 
     #[test]

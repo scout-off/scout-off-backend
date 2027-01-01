@@ -246,6 +246,8 @@ export const CONTRACT_EVENT_TYPES = [
   'token_issued',
   'token_bought',
   'token_fee_distributed',
+  'contract_paused',
+  'contract_unpaused',
 ] as const;
 
 export type ContractEventType = (typeof CONTRACT_EVENT_TYPES)[number];

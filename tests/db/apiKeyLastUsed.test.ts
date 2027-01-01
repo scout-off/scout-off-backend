@@ -58,8 +58,7 @@ describe('touchApiKeyLastUsed debounce (#675)', () => {
 
   it('writes again once the stored timestamp is older than the debounce window', async () => {
     const id = await issueKey();
-    const stale =
-      Math.floor(Date.now() / 1000) - db.API_KEY_LAST_USED_DEBOUNCE_SECONDS - 60;
+    const stale = Math.floor(Date.now() / 1000) - db.API_KEY_LAST_USED_DEBOUNCE_SECONDS - 60;
     await getDriver().run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', [stale, id]);
 
     await db.touchApiKeyLastUsed(id);

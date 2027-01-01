@@ -29,24 +29,23 @@ const flagNameRegex = /^[a-z][a-z0-9_]*$/;
  * A single targeting rule. Rules are evaluated in order; the first matching
  * rule decides the flag value. Unknown keys are rejected via `.strict()`.
  */
-export const featureFlagRuleSchema = z
-  .union([
-    z
-      .object({
-        allowWallets: z.array(z.string().min(1)).min(1),
-      })
-      .strict(),
-    z
-      .object({
-        roles: z.array(z.string().min(1)).min(1),
-      })
-      .strict(),
-    z
-      .object({
-        percentage: z.number().min(0).max(100),
-      })
-      .strict(),
-  ]);
+export const featureFlagRuleSchema = z.union([
+  z
+    .object({
+      allowWallets: z.array(z.string().min(1)).min(1),
+    })
+    .strict(),
+  z
+    .object({
+      roles: z.array(z.string().min(1)).min(1),
+    })
+    .strict(),
+  z
+    .object({
+      percentage: z.number().min(0).max(100),
+    })
+    .strict(),
+]);
 
 export const featureFlagRulesSchema = z.array(featureFlagRuleSchema).max(50);
 

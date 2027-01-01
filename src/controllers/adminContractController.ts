@@ -63,7 +63,7 @@ export async function pauseContract(
       const result = await pauseContractOnChain(adminWallet);
 
       // Optimistically update cached state; the on-chain `pause` event confirms it.
-      await setContractPaused(config.contractId, true, null).catch(() => {});
+      await setContractPaused(config.contractId, true).catch(() => {});
 
       await logAuditEvent({
         action: 'contract_state_change',
@@ -131,7 +131,7 @@ export async function unpauseContract(
       const result = await unpauseContractOnChain(adminWallet);
 
       // Optimistically update cached state; the on-chain `pause` event confirms it.
-      await setContractPaused(config.contractId, false, null).catch(() => {});
+      await setContractPaused(config.contractId, false).catch(() => {});
 
       await logAuditEvent({
         action: 'contract_state_change',

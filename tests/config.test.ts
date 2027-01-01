@@ -863,6 +863,7 @@ describe('config.sse validation', () => {
       maxConnections: 0,
       maxConnectionsPerWallet: 5,
       retryMs: 5000,
+      maxSessionMs: 86_400_000,
     });
   });
 
@@ -879,6 +880,7 @@ describe('config.sse validation', () => {
       maxConnections: 100,
       maxConnectionsPerWallet: 0,
       retryMs: 2500,
+      maxSessionMs: 86_400_000,
     });
   });
 

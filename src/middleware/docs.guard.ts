@@ -161,5 +161,5 @@ export function filterAdminPathsFromSpec(spec: Record<string, unknown>): Record<
     );
   }
 
-  return filtered;
+  return filtered as Record<string, unknown>;
 }

@@ -15,7 +15,10 @@ export const exportQuerySchema = adminDateRangeSchema
     toLedger: z.coerce.number().int().min(0).optional(),
   })
   .refine(
-    (data) => data.fromLedger === undefined || data.toLedger === undefined || data.fromLedger <= data.toLedger,
+    (data) =>
+      data.fromLedger === undefined ||
+      data.toLedger === undefined ||
+      data.fromLedger <= data.toLedger,
     { message: 'fromLedger must not be greater than toLedger', path: ['fromLedger'] },
   );
 

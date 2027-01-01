@@ -24,7 +24,10 @@ function checkFile(filePath) {
 
     const rawRef = match[1];
     // Strip trailing inline comment
-    const ref = rawRef.split('#')[0].trim().replace(/^['"]|['"]$/g, '');
+    const ref = rawRef
+      .split('#')[0]
+      .trim()
+      .replace(/^['"]|['"]$/g, '');
 
     if (!ref) return;
     if (isLocalAction(ref) || isDockerAction(ref)) return;
@@ -71,7 +74,9 @@ function main() {
     process.exit(1);
   }
 
-  console.log(`All GitHub Actions references in ${entries.length} workflow file(s) are pinned to full commit SHAs.`);
+  console.log(
+    `All GitHub Actions references in ${entries.length} workflow file(s) are pinned to full commit SHAs.`,
+  );
 }
 
 main();

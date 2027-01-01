@@ -25,14 +25,14 @@ export function createAdminFeesRouter(pool: Pool): Router {
       const current = await pool.query(
         `SELECT contract_id, fee_bps, source, ledger, tx_hash, updated_at
            FROM platform_fee_config
-          ORDER BY contract_id ASC`
+          ORDER BY contract_id ASC`,
       );
 
       const history = await pool.query(
         `SELECT contract_id, fee_bps, source, ledger, tx_hash, created_at
            FROM admin_fee_config_log
           ORDER BY created_at DESC
-          LIMIT 50`
+          LIMIT 50`,
       );
 
       res.json({

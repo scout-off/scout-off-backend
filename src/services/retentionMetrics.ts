@@ -1,3 +1,5 @@
+import { nowMillis } from '../utils/time';
+
 // Kept independent of the DB and metrics middleware to avoid import cycles.
 const totals = new Map<string, { deleted: number; lastRun: number }>();
 
@@ -10,7 +12,7 @@ export function recordRetentionRun(table: string, deleted: number, completed = t
   const previous = totals.get(table) ?? { deleted: 0, lastRun: 0 };
   totals.set(table, {
     deleted: previous.deleted + deleted,
-    lastRun: completed ? Date.now() / 1000 : previous.lastRun,
+    lastRun: completed ? nowMillis() / 1000 : previous.lastRun,
   });
 }
 export function retentionMetrics(): string[] {

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scout-off.dev/schemas/events/token_fee_distributed.v1.json",
+  "title": "token_fee_distributed",
+  "description": "Player token fee distributed.",
+  "type": "object",
+  "required": ["player_id", "amount"],
+  "properties": {
+    "player_id": {
+      "type": "string"
+    },
+    "amount": {
+      "type": "string",
+      "description": "Decimal string."
+    },
+    "on_chain_player_id": {
+      "type": "string"
+    },
+    "holder": {
+      "type": "string"
+    },
+    "recipient": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

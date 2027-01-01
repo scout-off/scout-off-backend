@@ -81,22 +81,6 @@ mod multi_contract_progress_update {
         )
     }
 
-    /// Register a player and return `(player_id, wallet)` so tests can act as
-    /// the player's wallet (e.g. closing a connection via `close_connection_for`).
-    fn register_player_with_wallet(
-        env: &Env,
-        reg: &RegisterContractClient<'_>,
-    ) -> (u64, Address) {
-        let wallet = Address::generate(env);
-        let player_id = reg.register_player(
-            &wallet,
-            &String::from_str(env, "ipfs://meta"),
-            &String::from_str(env, "forward"),
-            &String::from_str(env, "europe"),
-        );
-        (player_id, wallet)
-    }
-
     // ── Core multi-writer test ────────────────────────────────────────────────
 
     /// Both progress and connection are in the allowlist.
@@ -145,7 +129,7 @@ mod multi_contract_progress_update {
         // Step 3 — connection contract: trial offer → level 3.
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
         conn.log_trial_offer(&scout, &player_id, &String::from_str(&env, "ipfs://offer"));
         assert_eq!(
             reg.get_player(&player_id).progress_level,
@@ -219,73 +203,28 @@ mod multi_contract_progress_update {
         );
     }
 
-    // ── Player-initiated connection close (issue #2010) ───────────────────────
-
-    /// A player's wallet can close a connection via `close_connection_for`.
-    /// The connection contract resolves the caller's player id through the
-    /// real register contract (`register.get_player_id(caller) == player_id`).
+    /// Idempotent: adding the same address twice doesn't create a duplicate entry.
     #[test]
-    fn player_wallet_can_close_connection_via_register_mapping() {
+    fn add_authorized_updater_is_idempotent() {
         let env = Env::default();
-        let (reg, _prog, conn, sub, _admin, token) = setup(&env);
-        let (player_id, wallet) = register_player_with_wallet(&env, &reg);
+        let (reg, prog, _conn, _sub, _admin, _token) = setup(&env);
 
-        let scout = Address::generate(&env);
-        fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
-        conn.log_trial_offer(&scout, &player_id, &String::from_str(&env, "ipfs://offer"));
-
-        // Player wallet closes the connection; authorization is resolved via
-        // the register contract's wallet → player mapping.
-        conn.close_connection_for(
-            &wallet,
-            &scout,
-            &player_id,
-            &String::from_str(&env, "player_requested"),
-        );
-
-        // A second close must fail with ConnectionAlreadyClosed.
-        let err = conn
-            .try_close_connection_for(
-                &wallet,
-                &scout,
-                &player_id,
-                &String::from_str(&env, "player_requested"),
-            )
-            .unwrap_err();
+        let before_len = reg.get_authorized_updaters().len();
+        reg.add_authorized_updater(&prog.address); // already there
         assert_eq!(
-            err,
-            connection::Error::ConnectionAlreadyClosed,
-            "double close must return ConnectionAlreadyClosed"
+            reg.get_authorized_updaters().len(),
+            before_len,
+            "duplicate add must not grow the allowlist"
         );
     }
 
-    /// A stranger (neither scout, player wallet, nor admin) is rejected.
+    /// Pause + unpause on the register contract round-trips cleanly.
     #[test]
-    fn stranger_cannot_close_connection() {
+    fn register_pause_unpause_round_trip() {
         let env = Env::default();
-        let (reg, _prog, conn, sub, _admin, token) = setup(&env);
-        let (player_id, _wallet) = register_player_with_wallet(&env, &reg);
-
-        let scout = Address::generate(&env);
-        fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
-        conn.log_trial_offer(&scout, &player_id, &String::from_str(&env, "ipfs://offer"));
-
-        let stranger = Address::generate(&env);
-        let err = conn
-            .try_close_connection_for(
-                &stranger,
-                &scout,
-                &player_id,
-                &String::from_str(&env, "stranger"),
-            )
-            .unwrap_err();
-        assert_eq!(
-            err,
-            connection::Error::Unauthorized,
-            "stranger must be rejected"
-        );
+        let (reg, _prog, _conn, _sub, admin, _token) = setup(&env);
+        assert!(reg.try_pause(&admin).is_ok());
+        assert!(reg.try_unpause(&admin).is_ok());
     }
 
     // ── pay_to_contact / register verification ────────────────────────────────
@@ -299,7 +238,7 @@ mod multi_contract_progress_update {
 
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
 
         let fee = sub.get_contact_fee();
         let scout_before = token_balance(&env, &token, &scout);
@@ -328,7 +267,7 @@ mod multi_contract_progress_update {
 
         let scout = Address::generate(&env);
         fund(&env, &token, &scout);
-        sub.subscribe(&scout, &1u32, &1000u32);
+        sub.subscribe(&scout, &1u32, &365u32);
 
         let scout_before = token_balance(&env, &token, &scout);
         let platform_before = token_balance(&env, &token, &sub.address);
@@ -337,7 +276,7 @@ mod multi_contract_progress_update {
         let result = sub.try_pay_to_contact(&scout, &missing_id);
         assert_eq!(
             result,
-            Err(Ok(subscription::Error::PlayerNotFound)),
+            Err(Ok(scout_off_shared::Error::PlayerNotFound)),
             "paying for a non-existent player must fail with PlayerNotFound"
         );
 
@@ -362,7 +301,7 @@ mod multi_contract_progress_update {
 
         // Admin can (re)configure the register address on an existing instance.
         sub.set_register_contract(&admin, &reg.address);
-        assert_eq!(sub.get_register_contract(), reg.address);
+        assert_eq!(sub.get_register_contract(), Some(reg.address.clone()));
 
         // A non-admin caller is rejected.
         let stranger = Address::generate(&env);

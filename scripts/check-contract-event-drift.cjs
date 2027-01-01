@@ -33,7 +33,8 @@ function collectRustFiles(dir) {
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === 'target' || entry.name === 'node_modules' || entry.name === '.git') continue;
+      if (entry.name === 'target' || entry.name === 'node_modules' || entry.name === '.git')
+        continue;
       out.push(...collectRustFiles(full));
     } else if (entry.isFile() && entry.name.endsWith('.rs')) {
       out.push(full);
@@ -207,9 +208,12 @@ function splitTopLevelArgs(args) {
  */
 function extractSymbolLiteral(expr) {
   const trimmed = expr.trim();
-  const shortMatch = /^symbol_short!\s*\(\s*"([^"]*)"\s*\)$/.exec(trimmed);
+  const shortMatch = /^(?:soroban_sdk::)?symbol_short!\s*\(\s*"([^"]*)"\s*\)$/.exec(trimmed);
   if (shortMatch) return shortMatch[1];
-  const newMatch = /^Symbol::new\s*\(\s*&?\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*"([^"]*)"/.exec(trimmed);
+  const newMatch =
+    /^(?:soroban_sdk::)?Symbol::new\s*\(\s*&?\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*"([^"]*)"/.exec(
+      trimmed,
+    );
   if (newMatch) return newMatch[1];
   return null;
 }
@@ -607,7 +611,9 @@ function formatReport(result) {
   } else {
     for (const s of result.drift.emittedButUnknown) {
       const allowed = Object.prototype.hasOwnProperty.call(result.allowlist.emittedButUnknown, s);
-      const reason = allowed ? ` [allowlisted: ${result.allowlist.emittedButUnknown[s]}]` : ' [UNEXPLAINED]';
+      const reason = allowed
+        ? ` [allowlisted: ${result.allowlist.emittedButUnknown[s]}]`
+        : ' [UNEXPLAINED]';
       lines.push(`  - ${s}${reason}`);
     }
   }
@@ -618,8 +624,13 @@ function formatReport(result) {
     lines.push('  (none)');
   } else {
     for (const s of result.drift.knownButNeverEmitted) {
-      const allowed = Object.prototype.hasOwnProperty.call(result.allowlist.knownButNeverEmitted, s);
-      const reason = allowed ? ` [allowlisted: ${result.allowlist.knownButNeverEmitted[s]}]` : ' [UNEXPLAINED]';
+      const allowed = Object.prototype.hasOwnProperty.call(
+        result.allowlist.knownButNeverEmitted,
+        s,
+      );
+      const reason = allowed
+        ? ` [allowlisted: ${result.allowlist.knownButNeverEmitted[s]}]`
+        : ' [UNEXPLAINED]';
       lines.push(`  - ${s}${reason}`);
     }
   }

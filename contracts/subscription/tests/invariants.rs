@@ -20,11 +20,24 @@
 mod subscription_invariants {
     use proptest::prelude::*;
     use soroban_sdk::{
+        contract, contractimpl,
         testutils::{Address as _, Ledger},
         token::StellarAssetClient,
         Address, Env,
     };
     use subscription::{SubscriptionContract, SubscriptionContractClient};
+
+    /// Register stub that knows every player: these properties are about fee and
+    /// expiry bookkeeping, so any generated player ID must be payable.
+    #[contract]
+    pub struct AnyPlayerRegister;
+
+    #[contractimpl]
+    impl AnyPlayerRegister {
+        pub fn player_exists(_env: Env, _player_id: u64) -> bool {
+            true
+        }
+    }
 
     /// Any scout balance used in these tests only needs to cover subscribe()/
     /// pay_to_contact() fees — one mint per scout is enough per test case.
@@ -63,6 +76,7 @@ mod subscription_invariants {
             .register_stellar_asset_contract_v2(admin.clone())
             .address();
         client.initialize(&admin, &token, &100u32);
+        client.set_register_contract(&admin, &env.register_contract(None, AnyPlayerRegister));
         (client, admin, token)
     }
 
@@ -321,11 +335,11 @@ mod subscription_invariants {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(proptest_cases()))]
 
-        /// For any `duration_ledgers` that would not overflow the current sequence,
+        /// For any accepted duration (1..=365 days),
         /// the stored expiry is always strictly greater than the starting sequence.
         #[test]
         fn prop_subscription_expiry_is_strictly_after_start(
-            duration in 1u32..=100_000u32,
+            duration in 1u32..=365u32,
         ) {
             let env = Env::default();
             let (client, _, token) = setup(&env);

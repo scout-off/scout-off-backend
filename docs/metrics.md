@@ -79,6 +79,7 @@ Histograms expose the usual `_bucket{le=…}`, `_sum` and `_count` series.
 | ----------------------------------------------- | ------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `webhook_delivery_total`                        | counter | `status` (`success`, `failure`, `dead_letter`) | Webhook delivery outcomes                                                                             |
 | `scout_off_webhook_dead_letters_total`          | gauge   | `subscription_id`                              | Current dead-letter queue depth per subscription (#1131). Despite the `_total` suffix this is a gauge |
+| `scout_off_webhook_retry_after_clamped_total`   | counter | —                                              | Receiver `Retry-After` values clamped to the in-process cap                                           |
 | `scout_off_webhook_dead_letters_inserted_total` | counter | —                                              | Lifetime dead-letter inserts                                                                          |
 | `scout_off_webhook_subscriptions`               | gauge   | `status`                                       | Webhook subscriptions by health status (`active`, `degraded`, `suspended`)                            |
 | `scout_off_webhook_circuit_open_total`          | counter | —                                              | Deliveries skipped because the subscription's circuit breaker was open                                |
@@ -94,19 +95,24 @@ Histograms expose the usual `_bucket{le=…}`, `_sum` and `_count` series.
 
 ### Security and streaming
 
-| Metric                                    | Type    | Labels                                              | Description                                                                        |
-| ----------------------------------------- | ------- | --------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `evidence_download_rejected_total`        | counter | `reason` (`budget_exceeded`, `unsupported_content`) | Rejected milestone-evidence downloads                                              |
-| `ip_reputation_blocked_total`             | counter | —                                                   | Requests blocked by IP reputation scoring                                          |
-| `ip_reputation_penalised_total`           | counter | —                                                   | Requests that got a reputation penalty (delay or rate restriction)                 |
-| `sse_connections_active`                  | gauge   | —                                                   | Open SSE connections on this process                                               |
-| `scout_off_auth_failures_total`           | counter | `reason`                                            | Authentication failures by reason                                                  |
-| `scout_off_rate_limit_rejected_total`     | counter | `limiter`                                           | Requests rejected with 429, by limiter namespace                                   |
-| `scout_off_rate_limit_store_errors_total` | counter | —                                                   | Rate-limit store errors (requests were allowed through: fail-open)                 |
-| `scout_off_audit_chain_valid`             | gauge   | —                                                   | 1 when the last audit-log hash-chain verification passed, 0 after a break is found |
-| `scout_off_audit_chain_breaks_total`      | counter | —                                                   | Audit-log hash-chain breaks detected since process start                           |
-| `scout_off_legacy_admin_calls_total`      | counter | `route`                                             | Calls to deprecated admin routes. Non-zero means clients still use a legacy path   |
-| `profile_view_record_failures_total`      | counter | —                                                   | Failures while recording a player profile view (the view itself is still served)   |
+| Metric                                        | Type    | Labels                                              | Description                                                                                                                                  |
+| --------------------------------------------- | ------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `evidence_download_rejected_total`            | counter | `reason` (`budget_exceeded`, `unsupported_content`) | Rejected milestone-evidence downloads                                                                                                        |
+| `ip_reputation_restricted_rate_limited_total` | counter | —                                                   | Requests rejected by the restricted-tier rate limit                                                                                          |
+| `scout_off_db_replica_healthy`                | gauge   | `replica`                                           | `1` when a read replica passed its latest health probe. Only exported when replicas are configured; see [read-replicas.md](read-replicas.md) |
+| `scout_off_db_replica_lag_seconds`            | gauge   | `replica`                                           | Replication lag at the latest probe (`+Inf` when the probe failed)                                                                           |
+| `scout_off_contract_paused`                   | gauge   | `contract`                                          | `1` when the contract is paused on-chain                                                                                                     |
+| `scout_off_legacy_scout_notes_calls_total`    | counter | `route`                                             | Calls to the deprecated scout-notes routes                                                                                                   |
+| `ip_reputation_blocked_total`                 | counter | —                                                   | Requests blocked by IP reputation scoring                                                                                                    |
+| `ip_reputation_penalised_total`               | counter | —                                                   | Requests that got a reputation penalty (delay or rate restriction)                                                                           |
+| `sse_connections_active`                      | gauge   | —                                                   | Open SSE connections on this process                                                                                                         |
+| `scout_off_auth_failures_total`               | counter | `reason`                                            | Authentication failures by reason                                                                                                            |
+| `scout_off_rate_limit_rejected_total`         | counter | `limiter`                                           | Requests rejected with 429, by limiter namespace                                                                                             |
+| `scout_off_rate_limit_store_errors_total`     | counter | —                                                   | Rate-limit store errors (requests were allowed through: fail-open)                                                                           |
+| `scout_off_audit_chain_valid`                 | gauge   | —                                                   | 1 when the last audit-log hash-chain verification passed, 0 after a break is found                                                           |
+| `scout_off_audit_chain_breaks_total`          | counter | —                                                   | Audit-log hash-chain breaks detected since process start                                                                                     |
+| `scout_off_legacy_admin_calls_total`          | counter | `route`                                             | Calls to deprecated admin routes. Non-zero means clients still use a legacy path                                                             |
+| `profile_view_record_failures_total`          | counter | —                                                   | Failures while recording a player profile view (the view itself is still served)                                                             |
 
 ### Indexer events
 
