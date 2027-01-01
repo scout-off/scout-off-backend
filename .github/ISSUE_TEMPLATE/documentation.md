@@ -38,3 +38,20 @@ What should it say instead?
 ## Additional Context
 
 Any other details? (e.g., which users are affected, related PRs/issues, or what action you tried that failed)
+name: Documentation request
+title: "docs: "
+assignees: ''
+
+Provide the affected file path or URL.
+
+## Problem
+Choose the best fit: missing, incorrect, unclear, or outdated. Explain what is wrong or missing.
+
+## Current content
+Quote the relevant text, or describe the missing content.
+
+## Suggested change
+Describe the correction or provide proposed replacement text.
+
+## Additional context
+Add any relevant context, links, or examples.
